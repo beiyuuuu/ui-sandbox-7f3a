@@ -1033,6 +1033,25 @@ export function togglePostLike(chatState, postId) {
   return next;
 }
 
+export function toggleCommentLike(chatState, { postId, commentId } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanPostId = clampString(postId, 64, '');
+  const cleanCommentId = clampString(commentId, 64, '');
+  if (!cleanPostId || !cleanCommentId) return next;
+  const post = next.apps.weibo.posts.find((p) => p.id === cleanPostId);
+  if (!post || !Array.isArray(post.comments)) return next;
+  const comment = post.comments.find((c) => c && c.id === cleanCommentId);
+  if (!comment) return next;
+  if (comment.likedByMe) {
+    comment.likedByMe = false;
+    comment.likes = Math.max(0, clampInt(comment.likes, 0, 99999999, 0) - 1);
+  } else {
+    comment.likedByMe = true;
+    comment.likes = clampInt(comment.likes, 0, 99999999, 0) + 1;
+  }
+  return next;
+}
+
 export function appendPlayerPost(chatState, { content, topicTag = '', accountMode = 'main', fallbackUserName = '我' } = {}) {
   const next = normalizeChatState(chatState);
   const cleanContent = clampString(content, 1200, '');
@@ -1257,64 +1276,87 @@ function moveIMessageContactToFront(imState, name) {
   }
 }
 
+function normalizeIMessageCompareText(text) {
+  return String(text ?? '')
+    .replace(/#cp:[A-Za-z0-9_-]+(?:\|[^\]]*)?(?=\]$)/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function mergeSingleIMessageChat(contact, incomingMessages, { commitPending = false } = {}) {
-  const adoptedIds = new Set();
+  const adoptedByCachedId = new Map();
+  const absorbedIncomingIndices = new Set();
   const enrichedIncoming = incomingMessages.map((m) => ({ ...m }));
 
-  for (const incoming of enrichedIncoming) {
+  for (let idx = 0; idx < enrichedIncoming.length; idx += 1) {
+    const incoming = enrichedIncoming[idx];
+    const incomingCmp = normalizeIMessageCompareText(incoming.original);
+    if (!incomingCmp) continue;
     for (const cached of contact.messages) {
       if (
         cached.pending
-        && !adoptedIds.has(cached.id)
-        && cached.side === incoming.side
-        && cached.original === incoming.original
+        && !adoptedByCachedId.has(cached.id)
+        && normalizeIMessageCompareText(cached.original) === incomingCmp
+        && (cached.side === incoming.side || cached.side === 'me')
       ) {
-        adoptedIds.add(cached.id);
-        if (!sanitizeIMessageImageUrl(incoming.imageUrl) && sanitizeIMessageImageUrl(cached.imageUrl)) {
-          incoming.imageUrl = sanitizeIMessageImageUrl(cached.imageUrl);
-        }
-        if (!incoming.moneyStatus && cached.moneyStatus) {
-          incoming.moneyStatus = cached.moneyStatus;
-        }
+        adoptedByCachedId.set(cached.id, incoming);
+        absorbedIncomingIndices.add(idx);
         break;
       }
     }
   }
 
   const existingCommitted = contact.messages.filter((m) => !m.pending);
-  const remainingPending = contact.messages.filter((m) => m.pending && !adoptedIds.has(m.id));
+  const allPending = contact.messages.filter((m) => m.pending);
   const shouldCommitRemaining = Boolean(
     commitPending || enrichedIncoming.some((m) => m.side !== 'me')
   );
 
-  // Merge existing committed history + incoming AI messages without losing history (cap 80).
+  // Merge existing committed history + pending player messages + incoming AI messages without losing history (cap 80).
   const merged = [];
   const seenIds = new Set();
   const seenSigs = new Set();
+  const recentMeCmpTexts = new Set();
 
-  const pushUnique = (msg) => {
+  const pushUnique = (msg, { checkRecentMeEcho = false } = {}) => {
     const clean = normalizeIMessageItem(msg, contact.name, merged.length);
     if (!clean) return false;
+    const cmpText = normalizeIMessageCompareText(clean.original);
+    if (checkRecentMeEcho && clean.side === 'me' && cmpText && recentMeCmpTexts.has(cmpText)) {
+      return false;
+    }
     const sig = `${clean.side}\u001f${clean.time}\u001f${clean.original}`;
     if (seenIds.has(clean.id) || seenSigs.has(sig)) return false;
     seenIds.add(clean.id);
     seenSigs.add(sig);
+    if (clean.side === 'me' && cmpText) recentMeCmpTexts.add(cmpText);
     merged.push(clean);
     return true;
   };
 
   for (const m of existingCommitted) pushUnique(m);
-  if (shouldCommitRemaining && remainingPending.length > 0) {
-    for (const m of remainingPending) {
-      pushUnique({ ...m, pending: false });
+  for (const m of allPending) {
+    const matchedIncoming = adoptedByCachedId.get(m.id);
+    if (matchedIncoming || shouldCommitRemaining) {
+      pushUnique({
+        ...m,
+        translation: m.translation || clampString(matchedIncoming?.translation, 1500, ''),
+        pending: false,
+      });
     }
   }
   let added = 0;
-  for (const m of enrichedIncoming) {
-    if (pushUnique({ ...m, pending: false })) added += 1;
+  for (let idx = 0; idx < enrichedIncoming.length; idx += 1) {
+    if (absorbedIncomingIndices.has(idx)) continue;
+    const m = enrichedIncoming[idx];
+    if (pushUnique({ ...m, pending: false }, { checkRecentMeEcho: shouldCommitRemaining })) {
+      added += 1;
+    }
   }
-  if (!shouldCommitRemaining && remainingPending.length > 0) {
-    for (const m of remainingPending) pushUnique(m);
+  if (!shouldCommitRemaining) {
+    for (const m of allPending) {
+      if (!adoptedByCachedId.has(m.id)) pushUnique(m);
+    }
   }
 
   // Flip the most recent unsettled player money card when the other side sends a receipt

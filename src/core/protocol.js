@@ -1,5 +1,7 @@
 export const WEIBO_START_MARKER = '<!--CYBER_PHONE_WEIBO_START';
 export const WEIBO_END_MARKER = 'CYBER_PHONE_WEIBO_END-->';
+export const WEIBO_OPEN_TAG = '<weibo>';
+export const WEIBO_CLOSE_TAG = '</weibo>';
 
 const ACCOUNT_VERIFY_TYPES = new Set(['gold_v', 'red_v', 'blue_v', 'none']);
 const POST_VERIFY_TYPES = new Set(['gold_v', 'red_v', 'blue_v', 'marketing', 'fan', 'passerby']);
@@ -7,19 +9,24 @@ const HOT_BADGES = new Set(['爆', '沸', '热', '新', '']);
 const ACCOUNT_MODES = new Set(['main', 'alt']);
 const CONTACT_RELATIONS = new Set(['mutual', 'following', 'follower', 'none']);
 
+const THINK_BLOCK_REGEX = /<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi;
+
 const COMPLETE_BLOCK_PATTERNS = [
+  /<weibo(?:-app)?>([\s\S]*?)<\/weibo(?:-app)?>/gi,
   /<!--\s*CYBER_PHONE_WEIBO_START\b([\s\S]*?)CYBER_PHONE_WEIBO_END\s*-->/gi,
   /<cyber_phone_weibo>([\s\S]*?)<\/cyber_phone_weibo>/gi,
-  /```weibo-json\s*([\s\S]*?)```/gi,
+  /```weibo(?:-json)?\s*([\s\S]*?)```/gi,
 ];
 
 const DISPLAY_STRIP_PATTERNS = [
+  /(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<weibo(?:-app)?>[\s\S]*?<\/weibo(?:-app)?>(?:[ \t]*\r?\n[ \t]*```)?/gi,
   /<!--\s*CYBER_PHONE_WEIBO_START\b[\s\S]*?CYBER_PHONE_WEIBO_END\s*-->/gi,
   /<cyber_phone_weibo>[\s\S]*?<\/cyber_phone_weibo>/gi,
-  /```weibo-json[\s\S]*?```/gi,
+  /```weibo(?:-json)?[\s\S]*?```/gi,
+  /(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<weibo(?:-app)?>[\s\S]*$/i,
   /<!--\s*CYBER_PHONE_WEIBO_START\b[\s\S]*$/i,
   /<cyber_phone_weibo>[\s\S]*$/i,
-  /```weibo-json[\s\S]*$/i,
+  /```weibo(?:-json)?[\s\S]*$/i,
 ];
 
 function isPlainObject(value) {
@@ -253,6 +260,7 @@ function normalizeComment(raw, fallbackIndex = 0) {
   const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '吃瓜路人');
   const badgeText = clampString(raw.badgeText ?? raw.badge ?? '', 24, '');
   const likes = clampInt(raw.likes, 0, 99999999, 0);
+  const likedByMe = Boolean(raw.likedByMe);
   const isPlayerReply = Boolean(raw.isPlayerReply);
   const rawId = clampString(raw.id, 64, '');
   const id = rawId || `c_${stableShortHash(`${authorName}|${content}|${fallbackIndex}`)}`;
@@ -262,6 +270,7 @@ function normalizeComment(raw, fallbackIndex = 0) {
     badgeText,
     content,
     likes,
+    likedByMe,
     isPlayerReply,
   };
 }
@@ -437,8 +446,363 @@ function normalizeWeiboPayload(raw) {
   };
 }
 
+function unescapePipeText(val) {
+  return String(val ?? '')
+    .replace(/\\n/g, '\n')
+    .replace(/\\\|/g, '|')
+    .trim();
+}
+
+function splitWeiboPipeRow(line) {
+  let trimmed = String(line || '').trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[') && trimmed.endsWith(']') && /[|｜]/.test(trimmed)) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  const normalized = trimmed.replace(/\\\|/g, '\uE000');
+  return normalized.split(/[|｜]/).map((col) => col.replace(/\uE000/g, '|').trim());
+}
+
+function extractInlineTopicTag(text) {
+  const m = String(text || '').match(/#([^#\n]{1,48})#/);
+  return m ? `#${m[1].trim()}#` : '';
+}
+
+function parseCountsTuple(rawTuple) {
+  const text = String(rawTuple || '').trim();
+  if (!text) return null;
+  if (!/^\d+(?:\.\d+)?\s*[万wW]?(?:\s*[,，/]\s*\d+(?:\.\d+)?\s*[万wW]?){0,2}$/.test(text)) {
+    return null;
+  }
+  const parts = text.split(/[,，/]/).map((s) => {
+    const clean = s.trim().replace(/[wW]$/i, '万');
+    return clampInt(clean, 0, 99999999, 0);
+  });
+  if (parts.length === 1) return { reposts: 0, commentsCount: 0, likes: parts[0] };
+  if (parts.length === 2) return { reposts: parts[0], commentsCount: 0, likes: parts[1] };
+  return { reposts: parts[0], commentsCount: parts[1], likes: parts[2] };
+}
+
+function parseKeyValueMap(cols) {
+  const hasKv = cols.slice(1).some((c) => /^[a-zA-Z_\u4e00-\u9fa5]{1,18}\s*=/.test(c));
+  if (!hasKv) return null;
+  const map = {};
+  let lastTextKey = '';
+  for (let i = 1; i < cols.length; i += 1) {
+    const seg = cols[i];
+    const eq = seg.indexOf('=');
+    if (eq > 0 && /^[a-zA-Z_\u4e00-\u9fa5]{1,18}$/.test(seg.slice(0, eq).trim())) {
+      const k = seg.slice(0, eq).trim().toLowerCase();
+      const v = seg.slice(eq + 1).trim();
+      map[k] = v;
+      if (k === 'text' || k === 'content' || k === 'bio' || k === 'summary') {
+        lastTextKey = k;
+      } else {
+        lastTextKey = '';
+      }
+    } else if (lastTextKey) {
+      map[lastTextKey] = `${map[lastTextKey]}|${seg}`;
+    }
+  }
+  return map;
+}
+
+const WEIBO_PIPE_KINDS = new Map([
+  ['hot', 'hot'], ['热搜', 'hot'], ['h', 'hot'],
+  ['post', 'post'], ['微博', 'post'], ['动态', 'post'], ['p', 'post'],
+  ['comment', 'comment'], ['reply', 'comment'], ['评论', 'comment'], ['热评', 'comment'], ['c', 'comment'],
+  ['summary', 'summary'], ['风向', 'summary'], ['热议风向', 'summary'], ['s', 'summary'],
+  ['delta', 'delta'], ['涨粉', 'delta'], ['粉丝变化', 'delta'], ['followerdelta', 'delta'],
+  ['profile', 'profile'], ['user', 'profile'], ['大号', 'profile'], ['账号', 'profile'], ['init', 'profile'],
+  ['contact', 'contact'], ['人脉', 'contact'], ['联系人', 'contact'], ['关注', 'contact'], ['relation', 'contact'],
+]);
+
+function tryParseWeiboPipeBlock(rawBlock) {
+  const stripped = stripInnerCodeFences(rawBlock);
+  if (!stripped) {
+    return { ok: false, value: null, error: '微博同步块内容为空' };
+  }
+  if (stripped.startsWith('{')) {
+    return { ok: false, isJsonCandidate: true, value: null, error: null };
+  }
+
+  const lines = stripped.split(/\r?\n/);
+  const payload = {
+    userProfileInit: null,
+    followerDeltaText: '',
+    hotSearches: [],
+    newPosts: [],
+    newComments: [],
+    contacts: [],
+    summary: '',
+  };
+  const postMap = new Map();
+  let lastAppendTarget = null;
+  let parsedRows = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^```/.test(trimmed) || /^<!--/.test(trimmed) || /^<\/?(?:weibo|cyber_phone_weibo)/i.test(trimmed)) {
+      continue;
+    }
+    const cols = splitWeiboPipeRow(trimmed);
+    const kindKey = String(cols[0] || '').replace(/^#+/, '').trim().toLowerCase();
+    const kind = cols.length >= 2 ? WEIBO_PIPE_KINDS.get(kindKey) : undefined;
+
+    if (!kind) {
+      if (lastAppendTarget && typeof lastAppendTarget.content === 'string') {
+        lastAppendTarget.content = `${lastAppendTarget.content}\n${unescapePipeText(trimmed)}`;
+      }
+      continue;
+    }
+
+    const kv = parseKeyValueMap(cols);
+    parsedRows += 1;
+
+    if (kind === 'hot') {
+      lastAppendTarget = null;
+      if (kv) {
+        payload.hotSearches.push({
+          rank: kv.rank ?? kv['排名'] ?? payload.hotSearches.length + 1,
+          tag: kv.tag ?? kv.title ?? kv.topic ?? kv['词条'] ?? kv['话题'] ?? '',
+          heat: (kv.heat ?? kv['热度'] ?? '').replace(/[wW]$/i, '万'),
+          badge: kv.badge ?? kv['标'] ?? kv['标签'] ?? '',
+        });
+      } else {
+        const hasNumericRank = /^\d{1,2}$/.test(cols[1] || '');
+        const rank = hasNumericRank ? Number(cols[1]) : payload.hotSearches.length + 1;
+        const offset = hasNumericRank ? 2 : 1;
+        const topic = cols[offset] || '';
+        let heat = cols[offset + 1] || '';
+        let badge = cols[offset + 2] || '';
+        if (NON_EMPTY_HOT_BADGES.has(heat.replace(/^#+|#+$/g, '').trim()) && !NON_EMPTY_HOT_BADGES.has(badge)) {
+          const tmp = badge;
+          badge = heat.replace(/^#+|#+$/g, '').trim();
+          heat = tmp;
+        }
+        payload.hotSearches.push({ rank, tag: topic, heat, badge });
+      }
+      continue;
+    }
+
+    if (kind === 'summary') {
+      lastAppendTarget = null;
+      const text = kv
+        ? (kv.text ?? kv.summary ?? kv.content ?? '')
+        : cols.slice(1).join('|');
+      if (text.trim()) payload.summary = unescapePipeText(text);
+      continue;
+    }
+
+    if (kind === 'delta') {
+      lastAppendTarget = null;
+      const val = kv ? (kv.delta ?? kv.value ?? kv.text ?? '') : (cols[1] || '');
+      if (val.trim()) payload.followerDeltaText = val.trim();
+      continue;
+    }
+
+    if (kind === 'profile') {
+      lastAppendTarget = null;
+      if (kv) {
+        payload.userProfileInit = {
+          handle: kv.handle ?? kv.name ?? kv['昵称'] ?? '',
+          verifyType: kv.verify ?? kv.verifytype ?? kv['认证'] ?? 'none',
+          verifyLabel: kv.label ?? kv.verifylabel ?? kv.badge ?? kv['头衔'] ?? '',
+          followers: String(kv.followers ?? kv['粉丝'] ?? '0').replace(/[wW]$/i, '万'),
+          following: String(kv.following ?? kv['关注'] ?? '12').replace(/[wW]$/i, '万'),
+          bio: unescapePipeText(kv.bio ?? kv.text ?? kv['简介'] ?? ''),
+        };
+      } else {
+        payload.userProfileInit = {
+          handle: cols[1] || '',
+          verifyType: cols[2] || 'none',
+          verifyLabel: cols[3] || '',
+          followers: String(cols[4] || '0').replace(/[wW]$/i, '万'),
+          following: String(cols[5] || '12').replace(/[wW]$/i, '万'),
+          bio: unescapePipeText(cols.slice(6).join('|')),
+        };
+      }
+      continue;
+    }
+
+    if (kind === 'post') {
+      let postObj;
+      if (kv) {
+        const text = unescapePipeText(kv.text ?? kv.content ?? kv['正文'] ?? '');
+        const counts = parseCountsTuple(kv.counts ?? kv.stats ?? '');
+        postObj = {
+          id: kv.id || `p_${payload.newPosts.length + 1}`,
+          authorName: kv.author ?? kv.authorname ?? kv.name ?? kv['博主'] ?? '内娱观察员',
+          authorHandle: kv.handle ?? kv.authorhandle ?? '',
+          verifyType: kv.verify ?? kv.verifytype ?? kv['认证'] ?? 'passerby',
+          badgeText: kv.badge ?? kv.badgetext ?? kv['头衔'] ?? '',
+          createdAtLabel: kv.time ?? kv['时间'] ?? '刚刚',
+          topicTag: kv.topic ?? kv.topictag ?? extractInlineTopicTag(text),
+          content: text,
+          reposts: kv.reposts ?? (counts ? counts.reposts : 0),
+          commentsCount: kv.comments ?? kv.commentscount ?? (counts ? counts.commentsCount : 0),
+          likes: kv.likes ?? (counts ? counts.likes : 0),
+          comments: [],
+        };
+      } else if (cols.length <= 4) {
+        const looksLikeId = /^[A-Za-z0-9_-]{1,24}$/.test(cols[1] || '') && cols.length === 4;
+        const id = looksLikeId ? cols[1] : `p_${payload.newPosts.length + 1}`;
+        const authorName = looksLikeId ? cols[2] : cols[1];
+        const content = unescapePipeText(cols.slice(looksLikeId ? 3 : 2).join('|'));
+        postObj = {
+          id,
+          authorName,
+          content,
+          topicTag: extractInlineTopicTag(content),
+          comments: [],
+        };
+      } else {
+        const id = cols[1] || `p_${payload.newPosts.length + 1}`;
+        const authorName = cols[2] || '内娱观察员';
+        let idx = 3;
+        let verifyType = 'passerby';
+        if (POST_VERIFY_TYPES.has((cols[idx] || '').toLowerCase())) {
+          verifyType = cols[idx].toLowerCase();
+          idx += 1;
+        }
+        let badgeText = '';
+        if (idx < cols.length - 1 && !parseCountsTuple(cols[idx]) && !(cols[idx] || '').startsWith('#')) {
+          badgeText = cols[idx];
+          idx += 1;
+        }
+        let createdAtLabel = '刚刚';
+        if (idx < cols.length - 1 && !parseCountsTuple(cols[idx]) && !(cols[idx] || '').startsWith('#') && (cols[idx] || '').length <= 20) {
+          createdAtLabel = cols[idx];
+          idx += 1;
+        }
+        let explicitTopic = '';
+        if (idx < cols.length - 1 && /^#[^#]+#$/.test((cols[idx] || '').trim())) {
+          explicitTopic = cols[idx].trim();
+          idx += 1;
+        }
+        let counts = { reposts: 0, commentsCount: 0, likes: 0 };
+        const maybeCounts = idx < cols.length - 1 ? parseCountsTuple(cols[idx]) : null;
+        if (maybeCounts) {
+          counts = maybeCounts;
+          idx += 1;
+        }
+        const content = unescapePipeText(cols.slice(idx).join('|'));
+        postObj = {
+          id,
+          authorName,
+          verifyType,
+          badgeText,
+          createdAtLabel,
+          topicTag: explicitTopic || extractInlineTopicTag(content),
+          content,
+          reposts: counts.reposts,
+          commentsCount: counts.commentsCount,
+          likes: counts.likes,
+          comments: [],
+        };
+      }
+      if (postObj && postObj.content) {
+        payload.newPosts.push(postObj);
+        postMap.set(postObj.id, postObj);
+        lastAppendTarget = postObj;
+      }
+      continue;
+    }
+
+    if (kind === 'comment') {
+      let postId = '';
+      let commentObj = null;
+      if (kv) {
+        postId = kv.post ?? kv.postid ?? kv.target ?? '';
+        commentObj = {
+          id: kv.id || '',
+          authorName: kv.author ?? kv.authorname ?? kv.name ?? '吃瓜路人',
+          badgeText: kv.badge ?? kv.badgetext ?? '',
+          likes: String(kv.likes ?? '0').replace(/[wW]$/i, '万'),
+          content: unescapePipeText(kv.text ?? kv.content ?? ''),
+        };
+      } else {
+        postId = cols[1] || '';
+        const authorName = cols[2] || '吃瓜路人';
+        let badgeText = '';
+        let likes = '0';
+        let contentStart = 3;
+        if (cols.length >= 6) {
+          badgeText = cols[3] || '';
+          const likeCandidate = (cols[4] || '').replace(/[wW]$/i, '万');
+          if (/^\d+(?:\.\d+)?\s*万?$/.test(likeCandidate)) {
+            likes = likeCandidate;
+            contentStart = 5;
+          } else {
+            contentStart = 4;
+          }
+        } else if (cols.length === 5) {
+          const thirdAsLike = (cols[3] || '').replace(/[wW]$/i, '万');
+          if (/^\d+(?:\.\d+)?\s*万?$/.test(thirdAsLike)) {
+            likes = thirdAsLike;
+          } else {
+            badgeText = cols[3] || '';
+          }
+          contentStart = 4;
+        }
+        commentObj = {
+          authorName,
+          badgeText,
+          likes,
+          content: unescapePipeText(cols.slice(contentStart).join('|')),
+        };
+      }
+      if (commentObj && commentObj.content) {
+        const inlinePost = postId ? postMap.get(postId) : (payload.newPosts[payload.newPosts.length - 1] || null);
+        if (inlinePost && (!postId || postMap.has(postId))) {
+          inlinePost.comments.push(commentObj);
+        } else {
+          payload.newComments.push({ postId: postId || 'latest', ...commentObj });
+        }
+        lastAppendTarget = commentObj;
+      }
+      continue;
+    }
+
+    if (kind === 'contact') {
+      lastAppendTarget = null;
+      if (kv) {
+        payload.contacts.push({
+          name: kv.name ?? kv['姓名'] ?? '',
+          handle: kv.handle ?? kv['账号'] ?? '',
+          verifyType: kv.verify ?? kv.verifytype ?? 'none',
+          badgeText: kv.badge ?? kv.badgetext ?? kv['头衔'] ?? '',
+          followers: String(kv.followers ?? kv['粉丝'] ?? '0').replace(/[wW]$/i, '万'),
+          relation: kv.relation ?? kv['关系'] ?? 'none',
+          accountMode: kv.mode ?? kv.accountmode ?? 'main',
+          relationNote: kv.note ?? kv.relationnote ?? '',
+          bio: unescapePipeText(kv.bio ?? kv.text ?? ''),
+        });
+      } else {
+        payload.contacts.push({
+          name: cols[1] || '',
+          handle: cols[2] || '',
+          verifyType: cols[3] || 'none',
+          badgeText: cols[4] || '',
+          followers: String(cols[5] || '0').replace(/[wW]$/i, '万'),
+          relation: cols[6] || 'none',
+          accountMode: cols[7] || 'main',
+          relationNote: cols[8] || '',
+          bio: unescapePipeText(cols.slice(9).join('|')),
+        });
+      }
+    }
+  }
+
+  if (parsedRows === 0) {
+    return { ok: false, value: null, error: '未识别到有效的 <weibo> 行格式记录' };
+  }
+  return { ok: true, value: payload, error: null };
+}
+
 /**
  * Extract and normalize hidden Weibo payload from an LLM reply.
+ * Supports lightweight line-based `<weibo>` pipe format (primary) and legacy JSON blocks.
  * Never throws uncaught on malformed or non-string input.
  */
 export function extractWeiboPayload(rawText) {
@@ -446,11 +810,12 @@ export function extractWeiboPayload(rawText) {
     return { found: false, ok: false, data: null, error: null };
   }
 
+  const cleanedSource = rawText.replace(THINK_BLOCK_REGEX, '');
   const candidates = [];
   for (const pattern of COMPLETE_BLOCK_PATTERNS) {
     pattern.lastIndex = 0;
     let match;
-    while ((match = pattern.exec(rawText)) !== null) {
+    while ((match = pattern.exec(cleanedSource)) !== null) {
       candidates.push(match[1]);
     }
     if (candidates.length > 0) break;
@@ -462,16 +827,26 @@ export function extractWeiboPayload(rawText) {
 
   let lastError = null;
   for (let i = candidates.length - 1; i >= 0; i -= 1) {
-    const parsed = tryParseTolerantJson(candidates[i]);
-    if (!parsed.ok) {
-      lastError = parsed.error;
-      continue;
+    const candidate = candidates[i];
+    const pipeParsed = tryParseWeiboPipeBlock(candidate);
+    if (pipeParsed.ok) {
+      const normalized = normalizeWeiboPayload(pipeParsed.value);
+      if (normalized.ok) {
+        return { found: true, ok: true, data: normalized.data, error: null };
+      }
+      lastError = normalized.error;
     }
-    const normalized = normalizeWeiboPayload(parsed.value);
-    if (normalized.ok) {
-      return { found: true, ok: true, data: normalized.data, error: null };
+
+    const jsonParsed = tryParseTolerantJson(candidate);
+    if (jsonParsed.ok) {
+      const normalized = normalizeWeiboPayload(jsonParsed.value);
+      if (normalized.ok) {
+        return { found: true, ok: true, data: normalized.data, error: null };
+      }
+      lastError = normalized.error;
+    } else {
+      lastError = pipeParsed.isJsonCandidate ? jsonParsed.error : (pipeParsed.error || jsonParsed.error);
     }
-    lastError = normalized.error;
   }
 
   return {
@@ -484,10 +859,12 @@ export function extractWeiboPayload(rawText) {
 
 export function hasWeiboBlockMarkup(text) {
   if (typeof text !== 'string' || !text) return false;
+  const cleaned = text.replace(THINK_BLOCK_REGEX, '');
   return (
-    /<!--\s*CYBER_PHONE_WEIBO_START\b/i.test(text)
-    || /<cyber_phone_weibo>/i.test(text)
-    || /```weibo-json/i.test(text)
+    /<weibo(?:-app)?>/i.test(cleaned)
+    || /<!--\s*CYBER_PHONE_WEIBO_START\b/i.test(cleaned)
+    || /<cyber_phone_weibo>/i.test(cleaned)
+    || /```weibo(?:-json)?\b/i.test(cleaned)
   );
 }
 
@@ -672,16 +1049,26 @@ export function buildStandaloneSquarePrompt({
 
   const systemParts = [
     '你是「赛博小手机 · 内娱微博」后台舆论生成引擎。',
-    '只输出一个合法的隐形 JSON 块，严禁输出任何多余解释、寒暄或剧情旁白。',
-    `输出格式必须严格包裹在 ${WEIBO_START_MARKER} 与 ${WEIBO_END_MARKER} 之间，内部为标准 JSON（不能有注释或尾逗号）。`,
+    '只输出一个 <weibo>...</weibo> 纯文本数据块，严禁输出 JSON、代码块围栏、多余解释或剧情旁白。',
+    '块内采用极简「按行竖线 | 分隔」格式（无需转义引号，正文放在每行最后一列；换行用 \\n）：',
   ];
   if (includeBuiltinFormat) {
     systemParts.push(
-      '文风贴近真实中国内娱微博生态：包含热搜榜（爆/沸/热/新）、营销号爆料、工作室/官方号回应、唯粉/CP粉/路人吃瓜热评、自然口语与内娱梗，避免机械模板句。',
-      '顶层 JSON 结构模板（按需提供非空字段）：',
-      '{"userProfileInit":{"handle":"","verifyType":"gold_v","verifyLabel":"","bio":"","followers":0,"following":12},"followerDeltaText":"+1.2万","hotSearches":[{"rank":1,"tag":"#具体热搜词条#","heat":"518万","badge":"爆"}],"newPosts":[{"id":"p1","authorName":"昵称","authorHandle":"@id","avatarText":"娱","verifyType":"marketing","badgeText":"娱乐博主","createdAtLabel":"刚刚","topicTag":"#具体热搜词条#","content":"正文","reposts":120,"commentsCount":340,"likes":1800,"comments":[{"id":"c1","authorName":"网友","badgeText":"钻粉","content":"热评","likes":230}]}],"newComments":[{"postId":"已有帖子id","id":"c2","authorName":"网友","badgeText":"CP粉","content":"回复","likes":88}],"contacts":[{"id":"ct1","name":"人物名","handle":"@id","verifyType":"gold_v","badgeText":"顶流演员","bio":"简介","relationNote":"合作搭档","followers":28000000,"relation":"mutual","accountMode":"main"}],"summary":"一句简短舆论进展"}',
-      '注意：hotSearches 中 tag 必须是完整热搜话题词条（如 "#金港赛道破纪录#"），爆/沸/热/新 只能填在 badge 字段，严禁把 "爆/沸/热/新" 填进 tag！',
-      '所有字段值必须是纯文本，不要使用 HTML 标签。'
+      '<weibo>',
+      'profile|微博昵称|gold_v|认证头衔|128万|86|个人简介（仅首次初始化大号时输出一行）',
+      'delta|+1.2万',
+      'hot|1|#具体热搜词条#|518万|爆',
+      'hot|2|#另一条热搜词条#|320万|热',
+      'summary|一句简短舆论风向速报',
+      'post|p1|博主昵称|marketing|娱乐博主|刚刚|120,340,1800|#具体热搜词条# 微博正文内容（直接写自然口语与引号）',
+      'comment|p1|网友昵称|CP粉|230|热评内容',
+      'comment|已有帖子id|网友昵称|唯粉|88|追加到已有帖子下的回复',
+      'contact|人物名|@账号|gold_v|顶流演员|2800万|mutual|main|合作搭档|人物简介（仅同步人脉或关系变化时按需输出）',
+      '</weibo>',
+      '字段约定：',
+      '1. hot 行第 2 列必须是完整热搜词条（如 #金港赛道破纪录#），第 4 列才是 爆/沸/热/新（无标可留空），严禁把 "爆/沸/热/新" 填进词条列！',
+      '2. post 行认证可选 gold_v / red_v / blue_v / marketing / fan / passerby；第 6 列「转,评,赞」用英文逗号写三个数字（如 120,340,1800）。',
+      '3. 文风贴近真实中国内娱微博生态（营销号爆料、工作室回应、唯粉/CP粉/路人吃瓜热评、自然口语与内娱梗），纯文本勿用 HTML。'
     );
   }
   if (worldbookText && String(worldbookText).trim()) {
@@ -698,7 +1085,7 @@ export function buildStandaloneSquarePrompt({
         `帖子 ID：${playerAction.postId || ''}`,
         `话题：${playerAction.topicTag || '无'}`,
         `内容：${clampString(playerAction.content, 300)}`,
-        '请生成 3–5 条贴合身份的网友/粉丝/营销号评论（放入 newComments，postId 指向上述帖子 ID），如引发讨论可补充 1–2 条衍生微博（newPosts）、更新热搜与 followerDeltaText（若为匿名小号则不要轻易掉马，大号则按内容触发涨粉/争议）。'
+        `请输出 3–5 条 comment|${playerAction.postId || 'latest'}|网友昵称|粉籍|赞数|评论内容，如引发讨论可补充 1–2 条衍生 post 行、更新 hot 热搜行与 delta 行（若为匿名小号则不要轻易掉马，大号则按内容触发涨粉/争议）。`
       );
     } else if (playerAction.type === 'comment') {
       const accLabel = playerAction.accountMode === 'alt' ? '匿名吃瓜小号' : '实名大号';
@@ -706,7 +1093,7 @@ export function buildStandaloneSquarePrompt({
         `【本次触发：玩家刚用${accLabel}在帖子 ${playerAction.postId || ''} 下发表评论】`,
         `原帖摘要：${clampString(playerAction.targetPostSnippet || '', 120)}`,
         `玩家评论：${clampString(playerAction.content, 240)}`,
-        '请生成 2–4 条楼中楼网友/粉丝互动回复（放入 newComments，postId 指向同一帖子 ID），以及必要的舆论 summary。'
+        `请输出 2–4 条 comment|${playerAction.postId || 'latest'}|网友昵称|粉籍|赞数|互动回复，以及一行舆论 summary|...。`
       );
     } else if (playerAction.type === 'relation_change') {
       const isAlt = playerAction.accountMode === 'alt';
@@ -717,27 +1104,27 @@ export function buildStandaloneSquarePrompt({
       taskLines.push(
         `【本次触发：玩家刚用${accLabel}调整了对 @${targetName} 的微博关注关系（${prevRel} → ${nextRel}）】`,
         isAlt
-          ? '这是匿名吃瓜小号的操作：请生成贴合粉圈/吃瓜姐妹的轻松有趣反应（如小号偷偷关注正主、与CP粉头互关或手滑取关的调侃，不要轻易让小号掉马），包含 1–2 条广场动态或评论及简洁 summary。'
-          : '这是实名大号的公开变动：若是取关顶流/核心角色，请引爆内娱吃瓜热搜（如 #玩家取关角色# [爆]）并生成营销号截屏爆料、CP粉破防与唯粉开香槟等 2–3 条动态与热评；若是新关注/回关互关，请生成发现新互关的营销号热搜与粉丝热议，并更新 followerDeltaText 与 summary。'
+          ? '这是匿名吃瓜小号的操作：请生成贴合粉圈/吃瓜姐妹的轻松有趣反应（如小号偷偷关注正主、与CP粉头互关或手滑取关的调侃，不要轻易让小号掉马），包含 1–2 条 post/comment 行及简洁 summary。'
+          : '这是实名大号的公开变动：若是取关顶流/核心角色，请引爆内娱吃瓜热搜（如 hot|1|#玩家取关角色#|380万|爆）并生成营销号截屏爆料、CP粉破防与唯粉开香槟等 2–3 条 post 与 comment；若是新关注/回关互关，请生成发现新互关的营销号热搜与粉丝热议，并更新 delta 与 summary。'
       );
     } else if (playerAction.type === 'sync_contacts') {
       const targetMode = playerAction.accountMode === 'alt' ? 'alt' : 'main';
       taskLines.push(
         `【本次触发：玩家点击同步「${targetMode === 'alt' ? '匿名吃瓜小号' : '本人大号'}」的微博人脉列表】`,
         targetMode === 'alt'
-          ? '请在 contacts 数组中生成 4–6 位适合匿名吃瓜小号的人脉（accountMode 必须为 "alt"）：包括悄悄单向关注的重点角色（following）、活跃 CP 粉头或吃瓜姐妹（mutual）、代拍/路透博主（following/mutual），字段齐全（name、handle、verifyType、badgeText、bio、relationNote、followers、relation、accountMode），并附简洁 summary。'
-          : '请在 contacts 数组中生成 4–6 位贴合当前剧情与内娱关系的本人大号人脉（accountMode 必须为 "main"）：包括核心角色、工作室/官方号、导演或同组演员、娱乐营销号等（合理分布 mutual / following / follower），字段齐全（name、handle、verifyType、badgeText、bio、relationNote、followers、relation、accountMode），并附简洁 summary。'
+          ? '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|alt|关系备注|简介（第 8 列账号模式必须为 "alt"，包含悄悄关注的重点角色、活跃 CP 粉头或吃瓜姐妹、代拍博主），并附一行 summary|...。'
+          : '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|main|关系备注|简介（第 8 列账号模式必须为 "main"，包含核心角色、工作室/官方号、导演或同组演员、娱乐营销号），并附一行 summary|...。'
       );
     }
   } else if (topicTag) {
     taskLines.push(
       `【本次触发：玩家点击深挖热搜话题 ${normalizeTopicTag(topicTag)}】`,
-      '请围绕该热搜词条生成 2–3 条不同立场的微博动态（如营销号长文/现场路透/粉丝控评/工作室或业内分析，每条带 2–3 条高赞热评），并更新相关热搜榜与 summary。'
+      '请围绕该热搜词条生成 2–3 条不同立场的 post 行（如营销号长文/现场路透/粉丝控评/工作室或业内分析，每条紧跟 2–3 行 comment 热评），并更新 hot 热搜榜与 summary。'
     );
   } else {
     taskLines.push(
       '【本次触发：玩家刷新内娱微博广场】',
-      '请结合近期剧情与人物关系，生成 5–8 条热搜词条（hotSearches）和 2–3 条新鲜广场动态（newPosts，每条附带 2–3 条热评），并给出简洁 summary。'
+      '请结合近期剧情与人物关系，输出 5–8 行 hot 热搜词条、一行 summary 风向速报，以及 2–3 条新鲜 post 动态（每条紧跟 2–3 行 comment 热评）。'
     );
   }
 
@@ -745,13 +1132,13 @@ export function buildStandaloneSquarePrompt({
     taskLines.push(
       '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
       ...pendingWeiboItems,
-      '请务必在 newComments 中针对上述对应 postId 补充自然网友/粉丝/角色评论回复（也可在对应帖子下生成衍生讨论），同时正常刷出新动态与热搜！'
+      '请务必用 comment|对应postId|网友昵称|粉籍|赞数|回复内容 针对上述 postId 补充自然网友/粉丝/角色评论回复，同时正常刷出新动态与热搜！'
     );
   }
 
   if (!initialized) {
     taskLines.push(
-      `【必填初始化】：玩家大号尚未初始化，请务必根据玩家「${userName}」${personaSnippet ? `的人设「${personaSnippet}」` : ''}在 JSON 中输出 userProfileInit。`
+      `【必填初始化】：玩家大号尚未初始化，请务必根据玩家「${userName}」${personaSnippet ? `的人设「${personaSnippet}」` : ''}输出一行 profile|微博昵称|认证(gold_v/red_v/blue_v/none)|认证头衔|粉丝数|关注数|个人简介。`
     );
   }
 

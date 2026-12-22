@@ -222,6 +222,7 @@ export function createCyberPhoneUI(callbacks) {
       badgeText: str(c.badgeText),
       content: str(c.content),
       likes: num(c.likes),
+      likedByMe: c.likedByMe === true,
       isPlayerReply: c.isPlayerReply === true,
       accountMode: oneOf(c.accountMode, ['main', 'alt'], ''),
     };
@@ -1462,6 +1463,22 @@ export function createCyberPhoneUI(callbacks) {
     paint(true);
     emit('onToggleLike', post.id);
   }
+  function toggleCommentLike(postId, comment) {
+    const p = vm.weibo.posts.find((x) => x.id === postId);
+    const c = p && Array.isArray(p.comments) ? p.comments.find((x) => x.id === comment.id) : null;
+    const pulseKey = `c:${postId}:${comment.id}`;
+    if (c) {
+      c.likedByMe = !c.likedByMe;
+      const base = c.likes === null ? 0 : c.likes;
+      c.likes = Math.max(0, base + (c.likedByMe ? 1 : -1));
+      if (c.likedByMe) {
+        ui.likePulse.add(pulseKey);
+        if (win) win.setTimeout(() => ui.likePulse.delete(pulseKey), 700);
+      }
+    }
+    paint(true);
+    emit('onToggleCommentLike', { postId, commentId: comment.id });
+  }
 
   async function refreshSquare() {
     if (ui.pending.refresh || vm.isGenerating) return;
@@ -2376,6 +2393,7 @@ export function createCyberPhoneUI(callbacks) {
     s.classList.toggle('st-cp-shell--fullscreen', isFullscreen);
     s.classList.toggle('st-cp-shell--floating', !isFullscreen);
     s.setAttribute('data-cp-open', vm.isOpen ? 'true' : 'false');
+    s.setAttribute('data-cp-busy', vm.isGenerating ? 'true' : 'false');
     s.setAttribute('aria-modal', isFullscreen ? 'true' : 'false');
     s.setAttribute('aria-hidden', vm.isOpen ? 'false' : 'true');
     try { s.inert = !vm.isOpen; } catch (_) { /* ignore */ }
@@ -2462,8 +2480,16 @@ export function createCyberPhoneUI(callbacks) {
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', onclick: () => switchScreen('home') }, '回到桌面')));
     }
     const overlay = ui.shareSheet ? buildShareSheetOverlay() : null;
-    if (overlay) host.replaceChildren(view, overlay);
-    else host.replaceChildren(view);
+    if (overlay) {
+      if (host.firstChild === view) {
+        while (host.childNodes.length > 1) host.removeChild(host.lastChild);
+        host.appendChild(overlay);
+      } else {
+        host.replaceChildren(view, overlay);
+      }
+    } else if (host.childNodes.length !== 1 || host.firstChild !== view) {
+      host.replaceChildren(view);
+    }
     for (const el of host.querySelectorAll('[data-cp-scroll-key]')) {
       const k = el.getAttribute('data-cp-scroll-key');
       if (ui.imAutoScroll && k && k.startsWith('imessage:chat:')) {
@@ -3353,16 +3379,26 @@ export function createCyberPhoneUI(callbacks) {
     const acc = activeAccount();
 
     const list = p.comments.length
-      ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}` },
-        h('span', { class: `st-cp-avatar st-cp-avatar--sm st-cp-avatar--c${hashIndex(c.authorName, 6)}`, 'aria-hidden': 'true', text: firstChar(c.authorName, '友') }),
-        h('div', { class: 'st-cp-comment__main' },
-          h('div', { class: 'st-cp-comment__nameline' },
-            h('span', { class: 'st-cp-comment__name', text: c.authorName }),
-            fanTag(c.badgeText),
-            c.isPlayerReply ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: c.accountMode ? `我 · ${modeLabel(c.accountMode)}` : '我' }) : null),
-          richText(c.content || '（空评论）', 'st-cp-comment__content'),
-          h('div', { class: 'st-cp-comment__foot' },
-            h('span', { class: 'st-cp-comment__likes' }, icon('heart'), h('span', { text: fmtCount(c.likes, '赞') })))))))
+      ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => {
+        const cPulse = ui.likePulse.has(`c:${pid}:${c.id}`);
+        return h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}` },
+          h('span', { class: `st-cp-avatar st-cp-avatar--sm st-cp-avatar--c${hashIndex(c.authorName, 6)}`, 'aria-hidden': 'true', text: firstChar(c.authorName, '友') }),
+          h('div', { class: 'st-cp-comment__main' },
+            h('div', { class: 'st-cp-comment__nameline' },
+              h('span', { class: 'st-cp-comment__name', text: c.authorName }),
+              fanTag(c.badgeText),
+              c.isPlayerReply ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: c.accountMode ? `我 · ${modeLabel(c.accountMode)}` : '我' }) : null),
+            richText(c.content || '（空评论）', 'st-cp-comment__content'),
+            h('div', { class: 'st-cp-comment__foot' },
+              h('button', {
+                type: 'button',
+                class: `st-cp-comment__likes${c.likedByMe ? ' is-liked' : ''}${cPulse ? ' is-pulse' : ''}`,
+                'aria-pressed': c.likedByMe ? 'true' : 'false',
+                'aria-label': `${c.likedByMe ? '取消点赞评论' : '点赞评论'}，${fmtCount(c.likes, '0')} 人赞过`,
+                'data-cp-focus': `clike:${pid}:${c.id}`,
+                onclick: () => toggleCommentLike(pid, c),
+              }, icon('heart', c.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(c.likes, '赞') })))));
+      }))
       : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
 
     const inputEl = h('input', {
@@ -4301,22 +4337,28 @@ export function createCyberPhoneUI(callbacks) {
     const draft = getImDraft(contactName);
     const snapText = draft.text;
     const snapParts = draft.parts.slice();
+    const prevContact = vm.imessage.contacts.find((c) => c.name === contactName);
+    const prevMsgCount = prevContact && Array.isArray(prevContact.messages) ? prevContact.messages.length : 0;
+    draft.text = '';
+    draft.parts = [];
     ui.pending.imessage = true;
     ui.imAutoScroll = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onSendIMessage', { contactName, parts, deliveryMode });
-      if (draft.text === snapText && draft.parts.length === snapParts.length) {
-        draft.text = '';
-        draft.parts = [];
-      }
       ui.imAutoScroll = true;
       if (ui.islandSeq === seq) {
         notifyIsland('已发送', 'success');
       }
     } catch (err) {
-      notifyIsland(errText(err, '消息没发出去，草稿帮你留着'), 'error');
+      const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
+      const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
+      if (afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
+        draft.text = snapText;
+        draft.parts = snapParts;
+      }
+      notifyIsland(errText(err, '消息没发出去，稍后再试'), 'error');
     } finally {
       ui.pending.imessage = false;
       paint(true);
@@ -4329,21 +4371,29 @@ export function createCyberPhoneUI(callbacks) {
     const draft = getImDraft(contactName);
     const snapText = draft.text;
     const snapParts = draft.parts.slice();
+    const prevContact = vm.imessage.contacts.find((c) => c.name === contactName);
+    const prevMsgCount = prevContact && Array.isArray(prevContact.messages) ? prevContact.messages.length : 0;
+    if (parts.length) {
+      draft.text = '';
+      draft.parts = [];
+    }
     ui.pending.imessage = true;
     ui.imAutoScroll = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onSendIMessageFaceTime', { contactName, parts, deliveryMode });
-      if (parts.length && draft.text === snapText && draft.parts.length === snapParts.length) {
-        draft.text = '';
-        draft.parts = [];
-      }
       ui.imAutoScroll = true;
       if (ui.islandSeq === seq) {
         notifyIsland(`已向 ${contactName} 发起 FaceTime`, 'info');
       }
     } catch (err) {
+      const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
+      const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
+      if (parts.length && afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
+        draft.text = snapText;
+        draft.parts = snapParts;
+      }
       notifyIsland(errText(err, 'FaceTime 没发出去，稍后再试'), 'error');
     } finally {
       ui.pending.imessage = false;

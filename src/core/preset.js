@@ -10,7 +10,7 @@ const MAX_ENTRY_CONTENT_LEN = 24000;
 const MAX_TOTAL_INJECTED_CHARS = 24000;
 
 const PROTOCOL_ANCHOR_TAGS = {
-  weibo: '<!--CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END-->（或 <cyber_phone_weibo>）',
+  weibo: '<weibo>...</weibo>（兼容旧版 CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END）',
   wechat: '<wechat-moments>...</wechat-moments>（微信朋友圈）',
   imessage: '<imessage-app>...</imessage-app>',
   forum: '<reddit_home>...</reddit_home> 或 <reddit_post>...</reddit_post>',

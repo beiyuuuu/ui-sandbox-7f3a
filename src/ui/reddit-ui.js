@@ -458,7 +458,9 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function restoreScroll(scrollEl, key) {
     lastScrollEl = scrollEl;
     lastScrollKey = key;
+    scrollEl.setAttribute('data-cp-scroll-key', `reddit:${key}`);
     const saved = local.scrollPositions.get(key) || 0;
+    let restoring = saved > 0;
     scrollEl.scrollTop = saved;
     const win = resolveWin();
     if (win && typeof win.requestAnimationFrame === 'function') {
@@ -466,9 +468,15 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
         if (lastScrollEl === scrollEl) {
           scrollEl.scrollTop = local.scrollPositions.get(key) || 0;
         }
+        restoring = false;
       });
+    } else {
+      restoring = false;
     }
     scrollEl.addEventListener('scroll', () => {
+      if (restoring && (scrollEl.scrollTop || 0) === 0 && (local.scrollPositions.get(key) || 0) > 0) {
+        return;
+      }
       local.scrollPositions.set(key, scrollEl.scrollTop || 0);
     }, { passive: true });
   }
@@ -1101,6 +1109,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     upBtn.setAttribute('aria-pressed', String(row.voteDir === 1));
     upBtn.appendChild(createSvgIcon(doc, 'up', 16, 2));
     upBtn.addEventListener('click', () => {
+      saveCurrentScroll();
       const nextDir = row.voteDir === 1 ? 0 : 1;
       emit('onVoteForum', { postId: post.id, commentId: row.id, dir: nextDir });
     });
@@ -1118,6 +1127,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     downBtn.setAttribute('aria-pressed', String(row.voteDir === -1));
     downBtn.appendChild(createSvgIcon(doc, 'down', 16, 2));
     downBtn.addEventListener('click', () => {
+      saveCurrentScroll();
       const nextDir = row.voteDir === -1 ? 0 : -1;
       emit('onVoteForum', { postId: post.id, commentId: row.id, dir: nextDir });
     });

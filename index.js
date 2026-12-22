@@ -102,6 +102,7 @@ import {
   switchWeiboAccount,
   updateWeiboProfile,
   togglePostLike,
+  toggleCommentLike,
   appendPlayerPost,
   appendPlayerComment,
   clearUnreadCount,
@@ -536,7 +537,7 @@ function hideWeiboMarkupInElement(mesRoot) {
                   ? /<\/(?:wechat[-_]?moments|moments|pyq)>/i
                   : hidingTailKind === 'contacts'
                     ? /<\/(?:contacts[-_]?app|phone[-_]?contacts)>/i
-                    : /CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>/i;
+                    : /<\/weibo(?:-app)?>|CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>/i;
       const endMatch = value.match(endRe);
       if (endMatch) {
         const endIdx = (endMatch.index ?? 0) + endMatch[0].length;
@@ -558,8 +559,8 @@ function hideWeiboMarkupInElement(mesRoot) {
     const hasContacts = hasContactsBlockMarkup(value);
     if (hasWeibo || hasIMsg || hasReddit || hasFacebook || hasLive || hasX || hasWeChat || hasContacts) {
       const weiboUnclosed = hasWeibo
-        && /<!--\s*CYBER_PHONE_WEIBO_START\b|<cyber_phone_weibo>|```weibo-json/i.test(value)
-        && !/CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>|```weibo-json[\s\S]*```/i.test(value);
+        && /<weibo(?:-app)?>|<!--\s*CYBER_PHONE_WEIBO_START\b|<cyber_phone_weibo>|```weibo(?:-json)?\b/i.test(value)
+        && !/<\/weibo(?:-app)?>|CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>|```weibo(?:-json)?[\s\S]*```/i.test(value);
       const imsgUnclosed = hasIMsg
         && /<imessage-app>|<!--\s*CYBER_PHONE_IMESSAGE_START\b/i.test(value)
         && !/<\/imessage-app>|CYBER_PHONE_IMESSAGE_END\s*-->/i.test(value);
@@ -1963,6 +1964,12 @@ function createUICallbacks() {
 
     onToggleLike: (postId) => {
       runtimeState.chatState = togglePostLike(runtimeState.chatState, postId);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onToggleCommentLike: ({ postId, commentId } = {}) => {
+      runtimeState.chatState = toggleCommentLike(runtimeState.chatState, { postId, commentId });
       saveChatState(getHostContext(), runtimeState.chatState);
       renderAll();
     },

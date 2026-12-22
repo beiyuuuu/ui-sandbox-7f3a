@@ -774,8 +774,13 @@ export function buildStandaloneIMessagePrompt({
   const summaryLines = buildIMessageMemorySummary(imessageState);
   const existingContacts = Array.isArray(imessageState?.contacts) ? imessageState.contacts : [];
   const targetRecord = existingContacts.find((c) => c.name === targetContact);
+  const cleanParts = (Array.isArray(playerParts) ? playerParts : [])
+    .map(extractIMessagePartText)
+    .filter(Boolean);
+
   const recentHistory = Array.isArray(targetRecord?.messages)
     ? targetRecord.messages
+        .filter((m) => !(cleanParts.length > 0 && m?.pending))
         .slice(-12)
         .map((m) => {
           const cleanOrig = stripShareAnchorForPrompt(m.original);
@@ -817,7 +822,7 @@ export function buildStandaloneIMessagePrompt({
       '[时间|Today 20:15]',
       `[iMessage|${targetContact}：自然口语回复（若为外语可附 ⟡中文译文⟡）]`,
       '</imessage-app>',
-      '如需连续发送 2–3 条短气泡，可连续写多行 [iMessage|发送者：内容]；如需发送照片/截图，可单独写一条 [iMessage|发送者：[图片：画面描述]]，界面会渲染为独立 iOS 照片框气泡；不要编造玩家未说的话。',
+      '如需连续发送 2–3 条短气泡，可连续写多行 [iMessage|发送者：内容]；如需发送照片/截图，可单独写一条 [iMessage|发送者：[图片：画面描述]]，界面会渲染为独立 iOS 照片框气泡；严禁在 <imessage-app> 中重复复读玩家刚发出的原话，也不要编造玩家未说的话。',
       '支持富媒体卡片：[分享｜平台｜作者｜摘要]、[转账｜¥52000｜备注]、[红包｜¥8888｜祝福语]（支持 ¥/$/€/£）。',
       `当玩家发来转账或红包且你决定收下/退回时，请先输出一行 [iMessage|${targetContact}：[已收款｜金额]] / [iMessage|${targetContact}：[已领红包｜金额]] 或 [iMessage|${targetContact}：[已退回｜金额]]，再另起一行写贴合人设的口语回复。`
     );
@@ -827,22 +832,18 @@ export function buildStandaloneIMessagePrompt({
     systemLines.push('\n【挂载的 iMessage 世界书规则】\n' + String(worldbookText).trim());
   }
 
-  const cleanParts = (Array.isArray(playerParts) ? playerParts : [])
-    .map(extractIMessagePartText)
-    .filter(Boolean);
-
   const actionLines = [];
   if (isFaceTime) {
     actionLines.push(
       `【本次触发：玩家向「${targetContact}」发起了 FaceTime 通话】`,
       cleanParts.length > 0 ? `玩家附带发送了消息：${cleanParts.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
-      `请以「${targetContact}」的口吻在 <imessage-app> 中回复接听前/挂断后或正在通话时的 1–3 条自然 iMessage 消息。`
+      `请以「${targetContact}」的口吻在 <imessage-app> 中回复接听前/挂断后或正在通话时的 1–3 条自然 iMessage 消息（不要重复输出玩家消息）。`
     );
   } else if (cleanParts.length > 0) {
     actionLines.push(
-      `【本次触发：玩家刚给「${targetContact}」发送了 iMessage】`,
+      `【本次触发：玩家刚给「${targetContact}」发送了 iMessage（已显示在玩家屏幕上）】`,
       ...cleanParts.map((p, i) => `消息${i + 1}：${p}`),
-      `请保持「${targetContact}」的人设与当下情绪，在 <imessage-app> 中回复 1–3 条贴近真实手机聊天节奏的消息（包含本次玩家消息的衔接与对方回复）。`
+      `请保持「${targetContact}」的人设与当下情绪，在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家刚发的原话！`
     );
   } else {
     actionLines.push(

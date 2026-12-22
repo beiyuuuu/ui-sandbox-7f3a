@@ -1,0 +1,4162 @@
+import { createCyberPhoneUI } from './src/ui/phone-ui.js';
+import {
+  extractWeiboPayload,
+  hasWeiboBlockMarkup,
+  stripWeiboBlockForDisplay,
+  buildStandaloneSquarePrompt,
+} from './src/core/protocol.js';
+import {
+  extractIMessagePayload,
+  hasIMessageBlockMarkup,
+  stripIMessageBlockForDisplay,
+  sanitizeIMessageImageUrl,
+  buildIMessageReplyText,
+  buildIMessageFaceTimeText,
+  buildStandaloneIMessagePrompt,
+} from './src/core/imessage-protocol.js';
+import {
+  extractRedditPayload,
+  hasRedditBlockMarkup,
+  stripRedditBlockForDisplay,
+  buildRedditOpenCommand,
+  buildRedditReplyCommand,
+  buildStandaloneRedditPrompt,
+} from './src/core/reddit-protocol.js';
+import {
+  extractFacebookPayload,
+  hasFacebookBlockMarkup,
+  stripFacebookBlockForDisplay,
+  buildFacebookRoutePrompt,
+  buildStandaloneFacebookPrompt,
+} from './src/core/facebook-protocol.js';
+import {
+  extractLivePayload,
+  hasLiveBlockMarkup,
+  stripLiveBlockForDisplay,
+  buildStandaloneLivePrompt,
+  extractLiveLobbyPayload,
+  buildStandaloneLiveLobbyPrompt,
+  buildLiveStoryActionText,
+} from './src/core/live-protocol.js';
+import {
+  extractXPayload,
+  hasXBlockMarkup,
+  stripXBlockForDisplay,
+  buildStandaloneXPrompt,
+  buildXStoryActionText,
+} from './src/core/x-protocol.js';
+import {
+  extractWeChatPayload,
+  hasWeChatBlockMarkup,
+  stripWeChatBlockForDisplay,
+  buildStandaloneWeChatPrompt,
+  buildWeChatStoryActionText,
+} from './src/core/wechat-protocol.js';
+import {
+  extractContactsPayload,
+  hasContactsBlockMarkup,
+  stripContactsBlockForDisplay,
+  buildStandaloneContactsPrompt,
+} from './src/core/contacts-protocol.js';
+import { buildStandaloneAiPrompt } from './src/core/ai-protocol.js';
+import {
+  buildPublicDigest,
+  buildContactsPoolSummary,
+  buildAiPhoneSummary,
+} from './src/core/public-digest.js';
+import {
+  createDefaultAppWorldbooks,
+  loadWorldbooks,
+  saveWorldbooks,
+  evaluateAppWorldbooks,
+  toWorldbookViewModel,
+  importBookIntoApp,
+  setAppWorldbookEnabled,
+  toggleWorldbookBook,
+  toggleWorldbookEntry,
+  removeWorldbookBook,
+} from './src/core/worldbook.js';
+import {
+  createDefaultOnlinePresets,
+  loadOnlinePresets,
+  saveOnlinePresets,
+  importPresetForScope,
+  removePresetForScope,
+  setPresetScopeEnabled,
+  setPresetScopeUseSampling,
+  setPresetEntryEnabled,
+  buildPresetsViewModel,
+  applyOnlinePresetToOrderedPrompts,
+} from './src/core/preset.js';
+import {
+  createDefaultPrefs,
+  createDefaultChatState,
+  loadPrefs,
+  savePrefs,
+  loadChatState,
+  saveChatState,
+  cancelPendingMetadataSave,
+  getCharacterKey,
+  isEnabledForCharacter,
+  mergeWeiboUpdate,
+  switchWeiboAccount,
+  updateWeiboProfile,
+  togglePostLike,
+  appendPlayerPost,
+  appendPlayerComment,
+  clearUnreadCount,
+  updateContactRelation,
+  addManualContact,
+  mergeIMessageUpdate,
+  selectIMessageContact,
+  setIMessageFilter,
+  markAllIMessageRead,
+  createIMessageContact,
+  toggleIMessageTranslation,
+  resetAllIMessageTranslations,
+  appendPendingIMessage,
+  resolveIMessageMoney,
+  mergeRedditUpdate,
+  selectForumPost,
+  voteForum,
+  toggleJoinForumCommunity,
+  appendPlayerForumPost,
+  appendPlayerForumReply,
+  clearForumUnread,
+  mergeFacebookUpdate,
+  publishPlayerFacebook,
+  commentPlayerFacebook,
+  reactFacebookContent,
+  updateFacebookRelationState,
+  markFacebookNotificationsRead,
+  editFacebookCacheState,
+  mergeLiveUpdate,
+  sendPlayerLiveInteraction,
+  togglePlayerLiveFollow,
+  likePlayerLiveRoom,
+  sharePlayerLiveRoom,
+  setPlayerLiveRoomStatus,
+  clearLiveUnread,
+  mergeXUpdate,
+  switchXAccount,
+  updateXProfile,
+  publishPlayerX,
+  replyPlayerX,
+  interactPlayerX,
+  updatePlayerXFollow,
+  markPlayerXNotificationsRead,
+  mergeWeChatUpdate,
+  publishPlayerWeChatMoment,
+  togglePlayerWeChatLike,
+  commentPlayerWeChatMoment,
+  deletePlayerWeChatMoment,
+  editPlayerWeChatMoment,
+  clearWeChatUnreadCount,
+  mergeContactsUpdate,
+  saveManualContactEntry,
+  removeContactEntry,
+  saveMyContactCard,
+  toggleContactsAutoSyncState,
+  clearContactsUnreadCount,
+  toggleDesktopAppState,
+  selectDesktopAiBrandState,
+  createPlayerAiThread,
+  selectPlayerAiThread,
+  deletePlayerAiThread,
+  setPlayerAiMode,
+  appendPlayerAiMessage,
+  appendAssistantAiReply,
+  replaceAssistantAiReply,
+  setAiChatError,
+  mergeLiveLobbyUpdate,
+  selectLiveRoom,
+  summarizeChatStateCounts,
+  buildPhoneDataExportPayload,
+  parsePhoneDataImportPayload,
+  clearPhoneChatData,
+} from './src/core/storage.js';
+import {
+  describeApiConfig,
+  describeAiApiConfig,
+  resolveAiApiConfig,
+  redactSensitiveText,
+  discoverHostApiCatalog,
+  runBackgroundGeneration,
+  testModelConnection,
+  dispatchStoryTurnAction,
+} from './src/core/api-engine.js';
+import {
+  PROMPT_INSPECTOR_CATALOG,
+  inspectActionPrompt,
+} from './src/core/prompt-inspector.js';
+
+const EXTENSION_ID = 'st_cyber_phone';
+const PROMPT_KEY = 'st_cyber_phone_context';
+const LEGACY_PROMPT_KEY = 'st_cyber_phone_weibo';
+const SETTINGS_CONTAINER_ID = 'st_cyber_phone_settings';
+
+let initialized = false;
+let isActivated = false;
+let uiInstance = null;
+let disposers = [];
+
+const runtimeState = {
+  prefs: createDefaultPrefs(),
+  chatState: createDefaultChatState(),
+  worldbooks: createDefaultAppWorldbooks(),
+  presets: createDefaultOnlinePresets(),
+  isOpen: false,
+  activeScreen: 'home',
+  isGenerating: false,
+  generatingLabel: '',
+  statusBanner: null,
+  statusBannerTimer: null,
+  apiCatalog: {
+    source: '',
+    currentModel: '',
+    models: [],
+    proxyPresets: [],
+    byPreset: {},
+  },
+  lastPromptTrace: null,
+};
+
+function getHostContext() {
+  try {
+    return globalThis.SillyTavern?.getContext?.() || null;
+  } catch {
+    return null;
+  }
+}
+
+function getCharName(context) {
+  if (!context) return '角色';
+  const charId = context.characterId;
+  const charObj = Array.isArray(context.characters) && charId !== undefined && charId !== null
+    ? context.characters[charId]
+    : null;
+  return String(charObj?.name || context.name2 || '角色');
+}
+
+function getUserName(context) {
+  if (!context) return '玩家';
+  return String(context.name1 || '玩家');
+}
+
+function getUserPersona(context) {
+  if (!context) return '';
+  const personaDesc = context.powerUserSettings?.persona_description;
+  if (typeof personaDesc === 'string' && personaDesc.trim()) {
+    return personaDesc.trim();
+  }
+  const textarea = globalThis.document?.querySelector?.('#persona_description');
+  if (textarea && typeof textarea.value === 'string' && textarea.value.trim()) {
+    return textarea.value.trim();
+  }
+  return '';
+}
+
+function getChatKey(context) {
+  if (!context) return 'no-chat';
+  if (typeof context.getCurrentChatId === 'function') {
+    const id = context.getCurrentChatId();
+    if (id) return String(id);
+  }
+  if (context.chatId) return String(context.chatId);
+  return `${getCharacterKey(context) || 'default'}`;
+}
+
+function stableFingerprintHash(text) {
+  let hash = 2166136261;
+  const str = String(text || '');
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function recordPromptTrace({ appId = 'weibo', label = '', routeSummary = '', orderedPrompts = [] } = {}) {
+  const safePrompts = (Array.isArray(orderedPrompts) ? orderedPrompts : []).map((m) => ({
+    role: String(m?.role || 'user'),
+    content: redactSensitiveText(String(m?.content || '')),
+  }));
+  const totalChars = safePrompts.reduce((sum, item) => sum + item.content.length, 0);
+  runtimeState.lastPromptTrace = {
+    timestamp: new Date().toISOString(),
+    appId: String(appId || 'weibo'),
+    label: String(label || appId || '后台生成'),
+    routeSummary: redactSensitiveText(String(routeSummary || '')),
+    totalChars,
+    orderedPrompts: safePrompts,
+  };
+}
+
+function buildViewModel() {
+  const context = getHostContext();
+  const charKey = getCharacterKey(context);
+  const enabled = isEnabledForCharacter(runtimeState.prefs, charKey);
+  const injectEnabled = runtimeState.prefs.injectMainContext !== false;
+  const charName = getCharName(context);
+  const userName = getUserName(context);
+  const mainDigest = enabled && injectEnabled
+    ? buildPublicDigest(runtimeState.chatState, { charName, userName })
+    : '';
+
+  return {
+    charName,
+    userName,
+    isEnabledForCurrentChar: enabled,
+    isOpen: runtimeState.isOpen,
+    activeScreen: runtimeState.activeScreen,
+    isGenerating: runtimeState.isGenerating,
+    generatingLabel: runtimeState.generatingLabel,
+    statusBanner: runtimeState.statusBanner,
+    prefs: {
+      theme: runtimeState.prefs.theme,
+      defaultLanguage: runtimeState.prefs.defaultLanguage,
+      shellMode: runtimeState.prefs.shellMode,
+      orbPosition: { ...runtimeState.prefs.orbPosition },
+      enabledScope: runtimeState.prefs.enabledScope,
+      refreshTriggerMode: runtimeState.prefs.refreshTriggerMode,
+      injectMainContext: injectEnabled,
+      apiConfig: { ...runtimeState.prefs.apiConfig },
+      aiApiConfig: { ...runtimeState.prefs.aiApiConfig },
+    },
+    desktop: {
+      installedApps: runtimeState.chatState.desktop.installedApps.slice(),
+      aiBrand: runtimeState.chatState.desktop.aiBrand,
+    },
+    chatState: runtimeState.chatState,
+    dataStats: summarizeChatStateCounts(runtimeState.chatState),
+    appWorldbooks: toWorldbookViewModel(runtimeState.worldbooks),
+    onlinePresets: buildPresetsViewModel(runtimeState.presets),
+    apiCatalog: {
+      source: runtimeState.apiCatalog.source,
+      currentModel: runtimeState.apiCatalog.currentModel,
+      models: runtimeState.apiCatalog.models.slice(),
+      proxyPresets: runtimeState.apiCatalog.proxyPresets.slice(),
+      byPreset: { ...runtimeState.apiCatalog.byPreset },
+    },
+    promptInspector: {
+      mainChatInjection: !injectEnabled
+        ? {
+            key: PROMPT_KEY,
+            positionLabel: '测试隔离已开启（暂停向主聊天注入）',
+            active: false,
+            pausedByIsolation: true,
+            charCount: 0,
+            text: '',
+          }
+        : {
+            key: PROMPT_KEY,
+            positionLabel: '系统提示词内 · 深度 2（零协议防天眼）',
+            active: Boolean(enabled && mainDigest),
+            pausedByIsolation: false,
+            charCount: mainDigest.length,
+            text: mainDigest,
+          },
+      catalog: PROMPT_INSPECTOR_CATALOG,
+      lastDispatched: runtimeState.lastPromptTrace,
+    },
+  };
+}
+
+function renderAll() {
+  const vm = buildViewModel();
+  if (uiInstance && typeof uiInstance.render === 'function') {
+    uiInstance.render(vm);
+  }
+  syncSettingsDrawerUI(vm);
+}
+
+function setStatusBanner(text, kind = 'info', autoClearMs = 4500) {
+  if (runtimeState.statusBannerTimer !== null) {
+    clearTimeout(runtimeState.statusBannerTimer);
+    runtimeState.statusBannerTimer = null;
+  }
+  runtimeState.statusBanner = text ? { kind, text } : null;
+  renderAll();
+  if (text && autoClearMs > 0) {
+    runtimeState.statusBannerTimer = setTimeout(() => {
+      runtimeState.statusBannerTimer = null;
+      runtimeState.statusBanner = null;
+      renderAll();
+    }, autoClearMs);
+  }
+}
+
+function notifyIsland(text, kind = 'info') {
+  if (uiInstance && typeof uiInstance.notifyIsland === 'function' && text) {
+    uiInstance.notifyIsland(text, kind);
+  }
+}
+
+function stripAllPhoneBlocks(raw) {
+  let text = String(raw || '');
+  text = stripWeiboBlockForDisplay(text);
+  text = stripIMessageBlockForDisplay(text);
+  text = stripRedditBlockForDisplay(text);
+  text = stripFacebookBlockForDisplay(text);
+  text = stripLiveBlockForDisplay(text);
+  text = stripXBlockForDisplay(text);
+  text = stripWeChatBlockForDisplay(text);
+  text = stripContactsBlockForDisplay(text);
+  return text;
+}
+
+function getRecentChatText(context) {
+  if (!context || !Array.isArray(context.chat)) return '';
+  return context.chat
+    .slice(-8)
+    .map((msg) => stripAllPhoneBlocks(msg?.mes))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function getRecentChatMessagesForAi(context) {
+  if (!context || !Array.isArray(context.chat)) return [];
+  return context.chat.slice(-8).map((msg) => ({
+    name: msg?.name,
+    is_user: Boolean(msg?.is_user),
+    mes: stripAllPhoneBlocks(msg?.mes),
+  }));
+}
+
+function injectContactsPool(orderedPrompts, contactsState) {
+  const summary = buildContactsPoolSummary(contactsState);
+  if (!summary || !Array.isArray(orderedPrompts)) return orderedPrompts;
+  const list = orderedPrompts.slice();
+  const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
+  list.splice(firstNonSystem < 0 ? list.length : firstNonSystem, 0, { role: 'system', content: summary });
+  return list;
+}
+
+function syncExtensionPrompt() {
+  const context = getHostContext();
+  if (!context || typeof context.setExtensionPrompt !== 'function') return;
+
+  const charKey = getCharacterKey(context);
+  const enabled = isEnabledForCharacter(runtimeState.prefs, charKey);
+  const injectEnabled = runtimeState.prefs.injectMainContext !== false;
+  const position = context.extension_prompt_types?.IN_PROMPT ?? 1;
+  const depth = 2;
+
+  context.setExtensionPrompt(LEGACY_PROMPT_KEY, '', position, depth);
+  if (!enabled || !injectEnabled) {
+    context.setExtensionPrompt(PROMPT_KEY, '', position, depth);
+    return;
+  }
+
+  // 主对话零协议污染 + 严格防天眼：仅注入 {{char}} 合理可知的「线上公开近况」，
+  // 绝不包含任何 XML/JSON 输出格式协议、匿名小号、锁推小号、与他人私聊或 AI 助手内容。
+  const digest = buildPublicDigest(runtimeState.chatState, {
+    charName: getCharName(context),
+    userName: getUserName(context),
+  });
+  context.setExtensionPrompt(PROMPT_KEY, digest, position, depth);
+}
+
+function clearExtensionPrompt() {
+  const context = getHostContext();
+  if (!context || typeof context.setExtensionPrompt !== 'function') return;
+  const position = context.extension_prompt_types?.IN_PROMPT ?? 1;
+  context.setExtensionPrompt(PROMPT_KEY, '', position, 2);
+  context.setExtensionPrompt(LEGACY_PROMPT_KEY, '', position, 2);
+}
+
+/**
+ * Visually hides raw or half-streamed Weibo & iMessage sync markers inside rendered .mes_text DOM ONLY.
+ * NEVER mutates context.chat[id].mes or sets is_hidden.
+ */
+function hideWeiboMarkupInElement(mesRoot) {
+  if (!mesRoot || typeof mesRoot.querySelector !== 'function') return;
+  const mesText = mesRoot.classList?.contains('mes_text')
+    ? mesRoot
+    : mesRoot.querySelector('.mes_text');
+  if (!mesText) return;
+
+  // 1. Hide custom protocol elements if rendered directly.
+  const customTags = mesText.querySelectorAll(
+    'cyber_phone_weibo, imessage-app, reddit_home, reddit_post, facebook, live-room, live_room, livestream, x-app, x_app, twitter, wechat-moments, wechat_moments, moments, pyq, contacts-app, phone-contacts, contacts_app, phone_contacts'
+  );
+  for (const el of customTags) {
+    el.style.display = 'none';
+  }
+
+  // 2. Hide fenced ```weibo-json``` or protocol code blocks if rendered as <pre>/<code>.
+  const codeBlocks = mesText.querySelectorAll('pre');
+  for (const pre of codeBlocks) {
+    const code = pre.querySelector('code');
+    const cls = code?.className || '';
+    const txt = pre.textContent || '';
+    if (
+      /\blanguage-weibo-json\b/i.test(cls)
+      || hasWeiboBlockMarkup(txt)
+      || hasIMessageBlockMarkup(txt)
+      || hasRedditBlockMarkup(txt)
+      || hasFacebookBlockMarkup(txt)
+      || hasLiveBlockMarkup(txt)
+      || hasXBlockMarkup(txt)
+      || hasWeChatBlockMarkup(txt)
+      || hasContactsBlockMarkup(txt)
+    ) {
+      pre.style.display = 'none';
+    }
+  }
+
+  // 3. Visually strip marker text in text nodes (complete or half-streamed).
+  const doc = mesText.ownerDocument;
+  const NodeFilterRef = doc?.defaultView?.NodeFilter || globalThis.NodeFilter;
+  if (!doc || typeof doc.createTreeWalker !== 'function' || !NodeFilterRef) return;
+
+  let hidingTailKind = null;
+  const walker = doc.createTreeWalker(mesText, NodeFilterRef.SHOW_TEXT);
+  const textNodes = [];
+  let current = walker.nextNode();
+  while (current) {
+    textNodes.push(current);
+    current = walker.nextNode();
+  }
+
+  for (const node of textNodes) {
+    let value = node.nodeValue || '';
+    if (hidingTailKind) {
+      const endRe = hidingTailKind === 'imessage'
+        ? /<\/imessage-app>|CYBER_PHONE_IMESSAGE_END\s*-->/i
+        : hidingTailKind === 'reddit'
+          ? /<\/reddit_home>|<\/reddit_post>/i
+          : hidingTailKind === 'facebook'
+            ? /<\/facebook>/i
+            : hidingTailKind === 'live'
+              ? /<\/(?:live[-_]?room|livestream)>/i
+              : hidingTailKind === 'x'
+                ? /<\/(?:x[-_]?app|twitter)>/i
+                : hidingTailKind === 'wechat'
+                  ? /<\/(?:wechat[-_]?moments|moments|pyq)>/i
+                  : hidingTailKind === 'contacts'
+                    ? /<\/(?:contacts[-_]?app|phone[-_]?contacts)>/i
+                    : /CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>/i;
+      const endMatch = value.match(endRe);
+      if (endMatch) {
+        const endIdx = (endMatch.index ?? 0) + endMatch[0].length;
+        value = value.slice(endIdx);
+        hidingTailKind = null;
+      } else {
+        node.nodeValue = '';
+        continue;
+      }
+    }
+
+    const hasWeibo = hasWeiboBlockMarkup(value);
+    const hasIMsg = hasIMessageBlockMarkup(value);
+    const hasReddit = hasRedditBlockMarkup(value);
+    const hasFacebook = hasFacebookBlockMarkup(value);
+    const hasLive = hasLiveBlockMarkup(value);
+    const hasX = hasXBlockMarkup(value);
+    const hasWeChat = hasWeChatBlockMarkup(value);
+    const hasContacts = hasContactsBlockMarkup(value);
+    if (hasWeibo || hasIMsg || hasReddit || hasFacebook || hasLive || hasX || hasWeChat || hasContacts) {
+      const weiboUnclosed = hasWeibo
+        && /<!--\s*CYBER_PHONE_WEIBO_START\b|<cyber_phone_weibo>|```weibo-json/i.test(value)
+        && !/CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>|```weibo-json[\s\S]*```/i.test(value);
+      const imsgUnclosed = hasIMsg
+        && /<imessage-app>|<!--\s*CYBER_PHONE_IMESSAGE_START\b/i.test(value)
+        && !/<\/imessage-app>|CYBER_PHONE_IMESSAGE_END\s*-->/i.test(value);
+      const redditUnclosed = hasReddit
+        && /<reddit_home>|<reddit_post>/i.test(value)
+        && !/<\/reddit_home>|<\/reddit_post>/i.test(value);
+      const fbUnclosed = hasFacebook
+        && /<facebook>/i.test(value)
+        && !/<\/facebook>/i.test(value);
+      const liveUnclosed = hasLive
+        && /<(?:live[-_]?room|livestream)\b/i.test(value)
+        && !/<\/(?:live[-_]?room|livestream)>/i.test(value);
+      const xUnclosed = hasX
+        && /<(?:x[-_]?app|twitter)\b/i.test(value)
+        && !/<\/(?:x[-_]?app|twitter)>/i.test(value);
+      const wechatUnclosed = hasWeChat
+        && /<(?:wechat[-_]?moments|moments|pyq)\b/i.test(value)
+        && !/<\/(?:wechat[-_]?moments|moments|pyq)>/i.test(value);
+      const contactsUnclosed = hasContacts
+        && /<(?:contacts[-_]?app|phone[-_]?contacts)\b/i.test(value)
+        && !/<\/(?:contacts[-_]?app|phone[-_]?contacts)>/i.test(value);
+
+      let cleaned = value;
+      if (hasWeibo) cleaned = stripWeiboBlockForDisplay(cleaned);
+      if (hasIMsg) cleaned = stripIMessageBlockForDisplay(cleaned);
+      if (hasReddit) cleaned = stripRedditBlockForDisplay(cleaned);
+      if (hasFacebook) cleaned = stripFacebookBlockForDisplay(cleaned);
+      if (hasLive) cleaned = stripLiveBlockForDisplay(cleaned);
+      if (hasX) cleaned = stripXBlockForDisplay(cleaned);
+      if (hasWeChat) cleaned = stripWeChatBlockForDisplay(cleaned);
+      if (hasContacts) cleaned = stripContactsBlockForDisplay(cleaned);
+      node.nodeValue = cleaned;
+
+      if (contactsUnclosed) hidingTailKind = 'contacts';
+      else if (wechatUnclosed) hidingTailKind = 'wechat';
+      else if (xUnclosed) hidingTailKind = 'x';
+      else if (liveUnclosed) hidingTailKind = 'live';
+      else if (fbUnclosed) hidingTailKind = 'facebook';
+      else if (redditUnclosed) hidingTailKind = 'reddit';
+      else if (imsgUnclosed) hidingTailKind = 'imessage';
+      else if (weiboUnclosed) hidingTailKind = 'weibo';
+    } else if (value !== node.nodeValue) {
+      node.nodeValue = value;
+    }
+  }
+}
+
+function hideAllVisibleWeiboMarkup() {
+  const doc = globalThis.document;
+  if (!doc) return;
+  const nodes = doc.querySelectorAll('#chat .mes');
+  for (const mes of nodes) {
+    hideWeiboMarkupInElement(mes);
+  }
+}
+
+function processChatMessageAt(messageIndex) {
+  const context = getHostContext();
+  if (!context || !Array.isArray(context.chat) || context.chat.length === 0) return;
+
+  const charKey = getCharacterKey(context);
+  if (!isEnabledForCharacter(runtimeState.prefs, charKey)) return;
+
+  const idx = typeof messageIndex === 'number' && messageIndex >= 0 && messageIndex < context.chat.length
+    ? messageIndex
+    : context.chat.length - 1;
+
+  const msg = context.chat[idx];
+  if (!msg || msg.is_user || typeof msg.mes !== 'string') return;
+
+  const swipeId = msg.swipe_id ?? 0;
+  const chatKey = getChatKey(context);
+  const userName = getUserName(context);
+  let stateChanged = false;
+  let islandToast = null;
+
+  // 1. Parse Weibo payload if present
+  const extractedWeibo = extractWeiboPayload(msg.mes);
+  if (extractedWeibo.found) {
+    if (!extractedWeibo.ok) {
+      runtimeState.chatState.apps.weibo.lastError = extractedWeibo.error || '微博同步块格式异常';
+      stateChanged = true;
+    } else {
+      const fingerprint = `weibo:${chatKey}:${idx}:${swipeId}:${stableFingerprintHash(JSON.stringify(extractedWeibo.data))}`;
+      const result = mergeWeiboUpdate(runtimeState.chatState, extractedWeibo.data, fingerprint, {
+        isOpen: runtimeState.isOpen && runtimeState.activeScreen === 'weibo',
+      });
+      if (result.applied) {
+        runtimeState.chatState = result.state;
+        stateChanged = true;
+        if (result.addedPosts > 0) {
+          islandToast = { text: `内娱微博有 ${result.addedPosts} 条新动态`, kind: 'info' };
+        } else if (result.addedComments > 0) {
+          islandToast = { text: `微博收到 ${result.addedComments} 条新评论`, kind: 'info' };
+        } else if (result.addedContacts > 0) {
+          islandToast = { text: `微博人脉已更新 (+${result.addedContacts})`, kind: 'info' };
+        } else if (result.profileInitialized) {
+          islandToast = { text: '已按人设自动初始化你的微博大号', kind: 'success' };
+        } else if (extractedWeibo.data.hotSearches?.length > 0) {
+          islandToast = { text: '微博热搜榜已更新', kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 2. Parse <imessage-app> payload if present
+  const extractedIMsg = extractIMessagePayload(msg.mes, { userName });
+  if (extractedIMsg.found) {
+    if (!extractedIMsg.ok) {
+      runtimeState.chatState.apps.imessage.lastError = extractedIMsg.error || 'iMessage 同步块格式异常';
+      stateChanged = true;
+    } else {
+      const fingerprint = `imsg:${chatKey}:${idx}:${swipeId}:${stableFingerprintHash(JSON.stringify(extractedIMsg.blocks))}`;
+      const imResult = mergeIMessageUpdate(runtimeState.chatState, extractedIMsg.blocks, fingerprint, {
+        isOpen: runtimeState.isOpen,
+        activeScreen: runtimeState.activeScreen,
+      });
+      if (imResult.applied) {
+        runtimeState.chatState = imResult.state;
+        stateChanged = true;
+        if (imResult.addedMessages > 0) {
+          const contactLabel = extractedIMsg.data?.contact ? `${extractedIMsg.data.contact} 发来新 iMessage` : `收到 ${imResult.addedMessages} 条新 iMessage`;
+          islandToast = { text: contactLabel, kind: 'info' };
+        } else if (imResult.updatedContacts > 0 && !islandToast) {
+          islandToast = { text: 'iMessage 会话列表已更新', kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 3. Parse <reddit_home> / <reddit_post> payload if present
+  const extractedReddit = extractRedditPayload(msg.mes);
+  if (extractedReddit.found) {
+    if (!extractedReddit.ok) {
+      runtimeState.chatState.apps.forum.lastError = extractedReddit.error || 'Reddit 协议块格式异常';
+      stateChanged = true;
+    } else {
+      const fingerprint = `reddit:${chatKey}:${idx}:${swipeId}:${stableFingerprintHash(JSON.stringify({ homes: extractedReddit.homes, posts: extractedReddit.posts }))}`;
+      const rdResult = mergeRedditUpdate(runtimeState.chatState, extractedReddit, fingerprint, {
+        isOpen: runtimeState.isOpen,
+        activeScreen: runtimeState.activeScreen,
+        selectDetailPost: extractedReddit.posts.length > 0 && runtimeState.activeScreen === 'forum',
+      });
+      if (rdResult.applied) {
+        runtimeState.chatState = rdResult.state;
+        stateChanged = true;
+        if (rdResult.updatedDetailPosts > 0) {
+          islandToast = { text: 'Reddit 帖子与楼中楼已更新', kind: 'info' };
+        } else if (rdResult.addedPosts > 0) {
+          islandToast = { text: `Reddit 新增 ${rdResult.addedPosts} 条热帖`, kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 4. Parse <facebook> payload if present
+  const extractedFb = extractFacebookPayload(msg.mes);
+  if (extractedFb.found) {
+    if (!extractedFb.ok) {
+      runtimeState.chatState.apps.facebook.lastError = extractedFb.error || 'Facebook 协议块格式异常';
+      stateChanged = true;
+    } else {
+      const fbHash = stableFingerprintHash(JSON.stringify({ blocks: extractedFb.blocks, legacy: extractedFb.legacy }));
+      const fingerprint = `fb:${chatKey}:${idx}:${swipeId}:${fbHash}`;
+      const fbResult = mergeFacebookUpdate(runtimeState.chatState, extractedFb, fingerprint, {
+        viewerName: userName,
+        strict: false,
+      });
+      if (fbResult.applied) {
+        runtimeState.chatState = fbResult.state;
+        stateChanged = true;
+        if (fbResult.addedPosts.length > 0) {
+          islandToast = { text: `Facebook 有 ${fbResult.addedPosts.length} 条新动态`, kind: 'info' };
+        } else if (fbResult.addedComments.length > 0) {
+          islandToast = { text: `Facebook 收到 ${fbResult.addedComments.length} 条新评论`, kind: 'info' };
+        } else if (fbResult.addedNotifications.length > 0) {
+          islandToast = { text: `Facebook 有 ${fbResult.addedNotifications.length} 条新通知`, kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 5. Parse <live-room> / <live_room> / <livestream> payload if present
+  const extractedLive = extractLivePayload(msg.mes);
+  if (extractedLive.found) {
+    if (!extractedLive.ok) {
+      runtimeState.chatState.apps.live.lastError = extractedLive.error || '直播间协议块格式异常';
+      stateChanged = true;
+    } else {
+      const liveHash = stableFingerprintHash(JSON.stringify(extractedLive.items));
+      const fingerprint = `live:${chatKey}:${idx}:${swipeId}:${liveHash}`;
+      const liveResult = mergeLiveUpdate(runtimeState.chatState, extractedLive, fingerprint, {
+        charName: getCharName(context),
+        userName,
+        isOpen: runtimeState.isOpen,
+        activeScreen: runtimeState.activeScreen,
+      });
+      if (liveResult.applied) {
+        runtimeState.chatState = liveResult.state;
+        stateChanged = true;
+        if (liveResult.addedGifts > 0) {
+          islandToast = { text: `直播间收到 ${liveResult.addedGifts} 份新礼物`, kind: 'info' };
+        } else if (liveResult.addedScenes > 0) {
+          islandToast = { text: '小剧场直播间画面已更新', kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 6. Parse <x-app> / <x_app> / <twitter> payload if present
+  const extractedX = extractXPayload(msg.mes);
+  if (extractedX.found) {
+    if (!extractedX.ok) {
+      runtimeState.chatState.apps.x.lastError = extractedX.error || 'X 协议块格式异常';
+      stateChanged = true;
+    } else {
+      const xHash = stableFingerprintHash(JSON.stringify(extractedX.items));
+      const fingerprint = `x:${chatKey}:${idx}:${swipeId}:${xHash}`;
+      const xResult = mergeXUpdate(runtimeState.chatState, extractedX, fingerprint, { userName });
+      if (xResult.applied) {
+        runtimeState.chatState = xResult.state;
+        stateChanged = true;
+        if (xResult.addedNotifications > 0) {
+          islandToast = { text: `X 收到 ${xResult.addedNotifications} 条新通知`, kind: 'info' };
+        } else if (xResult.addedPosts > 0) {
+          islandToast = { text: `X 时间线新增 ${xResult.addedPosts} 条推文`, kind: 'info' };
+        } else if (xResult.addedReplies > 0) {
+          islandToast = { text: `X 推文收到 ${xResult.addedReplies} 条新回复`, kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 7. Parse <wechat-moments> / <moments> / <pyq> payload if present
+  const extractedWeChat = extractWeChatPayload(msg.mes);
+  if (extractedWeChat.found) {
+    if (!extractedWeChat.ok) {
+      runtimeState.chatState.apps.wechat.lastError = extractedWeChat.error || '微信朋友圈协议块格式异常';
+      stateChanged = true;
+    } else {
+      const wxHash = stableFingerprintHash(JSON.stringify(extractedWeChat.items));
+      const fingerprint = `wx:${chatKey}:${idx}:${swipeId}:${wxHash}`;
+      const wxResult = mergeWeChatUpdate(runtimeState.chatState, extractedWeChat, fingerprint, {
+        charName: getCharName(context),
+        userName,
+        isOpen: runtimeState.isOpen,
+        activeScreen: runtimeState.activeScreen,
+      });
+      if (wxResult.applied) {
+        runtimeState.chatState = wxResult.state;
+        stateChanged = true;
+        if (wxResult.addedMoments > 0) {
+          islandToast = { text: `朋友圈新增 ${wxResult.addedMoments} 条新动态`, kind: 'info' };
+        } else if (wxResult.addedComments > 0) {
+          islandToast = { text: `朋友圈收到 ${wxResult.addedComments} 条新评论`, kind: 'info' };
+        }
+      }
+    }
+  }
+
+  // 8. Parse <contacts-app> / <phone-contacts> payload if present (respecting autoSyncFromStory)
+  if (runtimeState.chatState.apps.contacts?.autoSyncFromStory !== false) {
+    const extractedContacts = extractContactsPayload(msg.mes);
+    if (extractedContacts.found) {
+      if (!extractedContacts.ok) {
+        runtimeState.chatState.apps.contacts.lastError = extractedContacts.error || '通讯录协议块格式异常';
+        stateChanged = true;
+      } else {
+        const ctHash = stableFingerprintHash(JSON.stringify(extractedContacts.contacts || []));
+        const fingerprint = `ct:${chatKey}:${idx}:${swipeId}:${ctHash}`;
+        const ctResult = mergeContactsUpdate(runtimeState.chatState, extractedContacts, fingerprint, {
+          userName,
+          isOpen: runtimeState.isOpen,
+          activeScreen: runtimeState.activeScreen,
+          respectAutoSync: true,
+        });
+        if (ctResult.applied) {
+          runtimeState.chatState = ctResult.state;
+          stateChanged = true;
+          if (ctResult.addedCount > 0) {
+            islandToast = { text: `通讯录自动收录 ${ctResult.addedCount} 位新联系人`, kind: 'info' };
+          }
+        }
+      }
+    }
+  }
+
+  if (!stateChanged) return;
+
+  saveChatState(context, runtimeState.chatState);
+  syncExtensionPrompt();
+  renderAll();
+  if (islandToast) {
+    notifyIsland(islandToast.text, islandToast.kind);
+  }
+}
+
+async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label = '正在刷热搜广场…' } = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.weibo.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const weiboWb = evaluateAppWorldbooks(runtimeState.worldbooks.weibo, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneSquarePrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      weiboState: runtimeState.chatState.apps.weibo,
+      topicTag,
+      playerAction,
+      worldbookText: weiboWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'weibo', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'weibo',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractWeiboPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的微博数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.weibo.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('刷帖解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeWeiboUpdate(runtimeState.chatState, extracted.data, fingerprint, {
+      isOpen: runtimeState.isOpen && runtimeState.activeScreen === 'weibo',
+      fallbackToLatestPost: Boolean(playerAction?.type === 'comment'),
+      defaultContactAccountMode: playerAction?.accountMode || runtimeState.chatState.apps.weibo.activeAccount,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = playerAction?.type === 'sync_contacts' && merged.addedContacts > 0
+      ? `已同步 ${merged.addedContacts} 位微博人脉`
+      : merged.addedPosts > 0
+        ? `广场已刷新，新增 ${merged.addedPosts} 条动态`
+        : merged.addedComments > 0
+          ? `已收到 ${merged.addedComments} 条网友评论`
+          : merged.addedContacts > 0
+            ? `已同步 ${merged.addedContacts} 位微博人脉`
+            : '微博热搜与舆论已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.weibo.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('后台刷帖出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentIMessageUpdate({
+  contactName = '',
+  playerParts = [],
+  isFaceTime = false,
+  label = '正在等待对方回复…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.imessage.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const imsgWb = evaluateAppWorldbooks(runtimeState.worldbooks.imessage, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneIMessagePrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      imessageState: runtimeState.chatState.apps.imessage,
+      contactName,
+      playerParts,
+      isFaceTime,
+      worldbookText: imsgWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(
+      injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts),
+      runtimeState.presets,
+      'imessage',
+      {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'imessage',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractIMessagePayload(rawText, { userName });
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <imessage-app> 数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.imessage.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('iMessage 解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_imsg:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeIMessageUpdate(runtimeState.chatState, extracted.blocks, fingerprint, {
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+      commitPending: true,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedMessages > 0
+      ? `收到 ${contactName || '对方'} 的新回复`
+      : 'iMessage 已刷新';
+    setStatusBanner(okMsg, 'success', 3000);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.imessage.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('iMessage 后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentRedditUpdate({
+  action = { type: 'refresh_home' },
+  label = '正在刷新 Reddit…',
+  selectDetailPost = false,
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.forum.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const forumWb = evaluateAppWorldbooks(runtimeState.worldbooks.forum, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneRedditPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      forumState: runtimeState.chatState.apps.forum,
+      action,
+      worldbookText: forumWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'forum', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'forum',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractRedditPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <reddit_home> / <reddit_post> 数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.forum.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('论坛解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_rd:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeRedditUpdate(runtimeState.chatState, extracted, fingerprint, {
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+      selectDetailPost,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.updatedDetailPosts > 0
+      ? '帖子详情与楼中楼已更新'
+      : merged.addedPosts > 0
+        ? `Reddit 已刷新，新增 ${merged.addedPosts} 条热帖`
+        : 'Reddit 已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.forum.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('论坛后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentFacebookUpdate({
+  request = { kind: 'refresh' },
+  label = '正在刷新 Facebook…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.facebook.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const fbWb = evaluateAppWorldbooks(runtimeState.worldbooks.facebook, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneFacebookPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      fbState: runtimeState.chatState.apps.facebook,
+      request,
+      worldbookText: fbWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'facebook', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'facebook',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractFacebookPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <facebook> 数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.facebook.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('Facebook 解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_fb:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeFacebookUpdate(runtimeState.chatState, extracted, fingerprint, {
+      viewerName: userName,
+      request,
+      strict: false,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedPosts.length > 0
+      ? `Facebook 新增 ${merged.addedPosts.length} 条动态`
+      : merged.addedComments.length > 0
+        ? `Facebook 收到 ${merged.addedComments.length} 条评论`
+        : merged.addedNotifications.length > 0
+          ? `Facebook 收到 ${merged.addedNotifications.length} 条通知`
+          : 'Facebook 已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.facebook.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('Facebook 后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentLiveUpdate({
+  action = 'continue',
+  playerInteraction = null,
+  label = '正在续写直播间画面…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.live.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const liveWb = evaluateAppWorldbooks(runtimeState.worldbooks.live, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneLivePrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      liveState: runtimeState.chatState.apps.live,
+      action,
+      playerInteraction,
+      worldbookText: liveWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'live', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'live',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractLivePayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <live-room> 数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.live.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('直播间解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_live:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeLiveUpdate(runtimeState.chatState, extracted, fingerprint, {
+      charName,
+      userName,
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedGifts > 0
+      ? `直播间收到 ${merged.addedGifts} 份礼物`
+      : merged.addedScenes > 0
+        ? '直播间画面与弹幕已更新'
+        : '直播间已刷新';
+    setStatusBanner(okMsg, 'success', 3000);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.live.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('直播间后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentXUpdate({
+  action = { kind: 'timeline' },
+  label = '正在刷新 X 时间线…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.x.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const xWb = evaluateAppWorldbooks(runtimeState.worldbooks.x, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneXPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      xState: runtimeState.chatState.apps.x,
+      action,
+      worldbookText: xWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'x', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'x',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractXPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <x-app> 数据块，请重试或检查刷帖模型设置。';
+      runtimeState.chatState.apps.x.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('X 解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_x:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeXUpdate(runtimeState.chatState, extracted, fingerprint, { userName });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedPosts > 0
+      ? `X 时间线新增 ${merged.addedPosts} 条推文`
+      : merged.addedReplies > 0
+        ? `X 推文收到 ${merged.addedReplies} 条新回复`
+        : merged.addedNotifications > 0
+          ? `X 收到 ${merged.addedNotifications} 条新通知`
+          : 'X 时间线已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.x.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('X 后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentWeChatUpdate({
+  action = { kind: 'refresh' },
+  label = '正在刷新微信朋友圈…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.wechat.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const wxWb = evaluateAppWorldbooks(runtimeState.worldbooks.wechat, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneWeChatPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      wechatState: runtimeState.chatState.apps.wechat,
+      action,
+      worldbookText: wxWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(
+      injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts),
+      runtimeState.presets,
+      'wechat',
+      {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'wechat',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractWeChatPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <wechat-moments> 数据块，请重试或检查钱包中的 API 设置。';
+      runtimeState.chatState.apps.wechat.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('朋友圈解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_wx:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeWeChatUpdate(runtimeState.chatState, extracted, fingerprint, {
+      charName,
+      userName,
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedMoments > 0
+      ? `朋友圈新增 ${merged.addedMoments} 条新动态`
+      : merged.addedComments > 0
+        ? `朋友圈收到 ${merged.addedComments} 条新评论`
+        : merged.addedLikes > 0
+          ? `朋友圈收到 ${merged.addedLikes} 个新赞`
+          : '微信朋友圈已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.wechat.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('朋友圈后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentContactsSync({
+  reason = 'sync',
+  label = '正在从最近剧情提取联系人…',
+} = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  runtimeState.chatState.apps.contacts.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const ctWb = evaluateAppWorldbooks(runtimeState.worldbooks.contacts, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneContactsPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-8) : [],
+      contactsState: runtimeState.chatState.apps.contacts,
+      reason,
+      worldbookText: ctWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'contacts', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'contacts',
+      label: label,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractContactsPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <contacts-app> 数据块，请重试或检查钱包中的 API 设置。';
+      runtimeState.chatState.apps.contacts.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('通讯录提取失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_ct:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeContactsUpdate(runtimeState.chatState, extracted, fingerprint, {
+      userName,
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+      respectAutoSync: false,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedCount > 0
+      ? `从剧情新增了 ${merged.addedCount} 位联系人`
+      : merged.updatedCount > 0
+        ? `更新了 ${merged.updatedCount} 位联系人备注`
+        : '剧情里的人物都已在通讯录中';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.contacts.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('通讯录后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+function getAiBrandLabel() {
+  return runtimeState.chatState.desktop?.aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
+}
+
+async function runSilentAiChat({
+  threadId = '',
+  mode = '',
+  text = '',
+  includeContext = true,
+  skillId = '',
+  regenerate = false,
+} = {}) {
+  const context = getHostContext();
+  const cleanText = String(text || '').trim();
+  if (!regenerate && !cleanText) {
+    throw new Error('先输入想问的内容吧');
+  }
+  if (runtimeState.isGenerating) {
+    throw new Error('上一条还在回复，稍等一下');
+  }
+
+  const brandLabel = getAiBrandLabel();
+  let targetThreadId = String(threadId || '').trim();
+  const requestedMode = mode === 'meta' || mode === 'user' ? mode : runtimeState.chatState.apps.ai.mode;
+
+  if (!regenerate) {
+    const appended = appendPlayerAiMessage(runtimeState.chatState, {
+      threadId: targetThreadId,
+      mode: requestedMode,
+      text: cleanText,
+    });
+    if (!appended.applied) {
+      throw new Error('这条消息没能发出去，请再试一次');
+    }
+    runtimeState.chatState = appended.state;
+    targetThreadId = appended.threadId;
+    saveChatState(context, runtimeState.chatState);
+  } else {
+    const aiState = runtimeState.chatState.apps.ai;
+    const found = aiState.threads.find((t) => t.id === (targetThreadId || aiState.activeThreadId));
+    if (!found || !found.messages.some((m) => m.role === 'user')) return;
+    targetThreadId = found.id;
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`;
+  runtimeState.chatState.apps.ai.lastError = null;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const aiState = runtimeState.chatState.apps.ai;
+    const thread = aiState.threads.find((t) => t.id === targetThreadId);
+    if (!thread) throw new Error('找不到这个对话了，请新建一个再试');
+
+    const aiWb = evaluateAppWorldbooks(runtimeState.worldbooks.ai, { recentText, charName, userName });
+    const useContext = includeContext !== false;
+    const baseOrderedPrompts = buildStandaloneAiPrompt({
+      mode: thread.mode,
+      brand: runtimeState.chatState.desktop.aiBrand,
+      charName,
+      userName,
+      userPersona: useContext ? getUserPersona(context) : '',
+      recentMessages: useContext ? getRecentChatMessagesForAi(context) : [],
+      phoneSummary: useContext ? buildAiPhoneSummary(runtimeState.chatState, { userName }) : '',
+      threadMessages: thread.messages,
+      includeContext: useContext,
+      worldbookText: aiWb.text,
+      skillId,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'ai', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'ai',
+      label: runtimeState.generatingLabel,
+      routeSummary: describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: resolveAiApiConfig(runtimeState.prefs),
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const replyPayload = { threadId: thread.id, content: rawText };
+    const result = regenerate
+      ? replaceAssistantAiReply(runtimeState.chatState, replyPayload)
+      : appendAssistantAiReply(runtimeState.chatState, replyPayload);
+    if (!result.applied) {
+      throw new Error(`${brandLabel} 这次没有返回内容，请再试一次或到钱包检查 AI 助手模型设置。`);
+    }
+    runtimeState.chatState = result.state;
+    saveChatState(context, runtimeState.chatState);
+    notifyIsland(regenerate ? `${brandLabel} 已重新生成` : `${brandLabel} 已回复`, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState = setAiChatError(runtimeState.chatState, errMsg);
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland(`${brandLabel} 回复出错`, 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+
+  const cleanDirection = String(direction || '').trim().slice(0, 160);
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = cleanDirection
+    ? `正在按「${cleanDirection.slice(0, 14)}」刷直播大厅…`
+    : '正在刷新 TikTok 直播大厅…';
+  runtimeState.chatState.apps.live.lastError = null;
+  runtimeState.chatState.apps.live.directionDraft = cleanDirection;
+  renderAll();
+
+  try {
+    const charName = getCharName(context);
+    const userName = getUserName(context);
+    const recentText = getRecentChatText(context);
+    const liveWb = evaluateAppWorldbooks(runtimeState.worldbooks.live, { recentText, charName, userName });
+
+    const baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
+      charName,
+      userName,
+      userPersona: getUserPersona(context),
+      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      liveState: runtimeState.chatState.apps.live,
+      direction: cleanDirection,
+      worldbookText: liveWb.text,
+      includeBuiltinFormat: true,
+    });
+    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'live', {
+      charName,
+      userName,
+    });
+    recordPromptTrace({
+      appId: 'live',
+      label: runtimeState.generatingLabel,
+      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: runtimeState.prefs.apiConfig,
+      sampling: presetApplied.sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const extracted = extractLiveLobbyPayload(rawText);
+    if (!extracted.found || !extracted.ok) {
+      const errMsg = extracted.error || '后台模型未返回可解析的 <live-lobby> 数据块，请重试或到钱包检查刷帖模型设置。';
+      runtimeState.chatState.apps.live.lastError = errMsg;
+      saveChatState(context, runtimeState.chatState);
+      setStatusBanner(errMsg, 'error', 6500);
+      notifyIsland('直播大厅解析失败，请查看提示', 'error');
+      return;
+    }
+
+    const fingerprint = `bg_lobby:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
+    const merged = mergeLiveLobbyUpdate(runtimeState.chatState, extracted, fingerprint, {
+      charName,
+      direction: cleanDirection,
+      isOpen: runtimeState.isOpen,
+      activeScreen: runtimeState.activeScreen,
+    });
+
+    runtimeState.chatState = merged.state;
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+
+    const okMsg = merged.addedRooms > 0
+      ? (cleanDirection ? '已按你的方向刷出新直播间' : `直播大厅已刷新，共 ${merged.totalRooms} 个直播间`)
+      : '直播大厅已刷新';
+    setStatusBanner(okMsg, 'success', 3500);
+    notifyIsland(okMsg, 'success');
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.live.lastError = errMsg;
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 6500);
+    notifyIsland('直播大厅后台生成出错', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
+function isManualRefreshOnly() {
+  return runtimeState.prefs.refreshTriggerMode === 'manual_only';
+}
+
+function createUICallbacks() {
+  return {
+    getState: () => buildViewModel(),
+
+    onToggleOpen: (nextOpen) => {
+      runtimeState.isOpen = Boolean(nextOpen);
+      if (runtimeState.isOpen && runtimeState.chatState.apps.weibo.unreadCount > 0) {
+        runtimeState.chatState = clearUnreadCount(runtimeState.chatState);
+        saveChatState(getHostContext(), runtimeState.chatState);
+      }
+      renderAll();
+    },
+
+    onSwitchScreen: (screen) => {
+      if (
+        screen === 'home'
+        || screen === 'weibo'
+        || screen === 'wechat'
+        || screen === 'imessage'
+        || screen === 'forum'
+        || screen === 'facebook'
+        || screen === 'live'
+        || screen === 'x'
+        || screen === 'wallet'
+        || screen === 'appstore'
+        || screen === 'ai'
+        || screen === 'contacts'
+        || screen === 'settings'
+      ) {
+        runtimeState.activeScreen = screen;
+        if (screen === 'weibo' && runtimeState.chatState.apps.weibo.unreadCount > 0) {
+          runtimeState.chatState = clearUnreadCount(runtimeState.chatState);
+          saveChatState(getHostContext(), runtimeState.chatState);
+        } else if (screen === 'wechat' && runtimeState.chatState.apps.wechat.unreadCount > 0) {
+          runtimeState.chatState = clearWeChatUnreadCount(runtimeState.chatState);
+          saveChatState(getHostContext(), runtimeState.chatState);
+        } else if (screen === 'forum' && runtimeState.chatState.apps.forum.unreadCount > 0) {
+          runtimeState.chatState = clearForumUnread(runtimeState.chatState);
+          saveChatState(getHostContext(), runtimeState.chatState);
+        } else if (screen === 'live' && runtimeState.chatState.apps.live.unreadCount > 0) {
+          runtimeState.chatState = clearLiveUnread(runtimeState.chatState);
+          saveChatState(getHostContext(), runtimeState.chatState);
+        } else if (screen === 'contacts' && runtimeState.chatState.apps.contacts.unreadCount > 0) {
+          runtimeState.chatState = clearContactsUnreadCount(runtimeState.chatState, {
+            userName: getUserName(getHostContext()),
+          });
+          saveChatState(getHostContext(), runtimeState.chatState);
+        }
+        renderAll();
+      }
+    },
+
+    onChangeTheme: (theme) => {
+      if (theme !== 'day' && theme !== 'night') return;
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        theme,
+      });
+      renderAll();
+    },
+
+    onChangeDefaultLanguage: (lang) => {
+      if (lang !== 'zh' && lang !== 'en') return;
+      const context = getHostContext();
+      runtimeState.prefs = savePrefs(context, {
+        ...runtimeState.prefs,
+        defaultLanguage: lang,
+      });
+      runtimeState.chatState = resetAllIMessageTranslations(runtimeState.chatState);
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(lang === 'zh' ? '默认显示语言已切换为中文' : '默认显示语言已切换为英文', 'info');
+      renderAll();
+    },
+
+    onChangeShellMode: (shellMode) => {
+      if (shellMode !== 'auto' && shellMode !== 'floating' && shellMode !== 'fullscreen') return;
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        shellMode,
+      });
+      renderAll();
+    },
+
+    onChangeRefreshTriggerMode: (mode) => {
+      if (mode !== 'manual_only' && mode !== 'auto_on_post') return;
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        refreshTriggerMode: mode,
+      });
+      notifyIsland(
+        mode === 'manual_only'
+          ? '已切为手动点 ↻ 刷新（发帖/评论不耗 API）'
+          : '已切为发帖/评论即刷',
+        'info'
+      );
+      renderAll();
+    },
+
+    onSaveOrbPosition: (pos) => {
+      if (!pos || typeof pos !== 'object') return;
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        orbPosition: {
+          side: pos.side === 'left' ? 'left' : 'right',
+          topRatio: Number(pos.topRatio),
+        },
+      });
+      renderAll();
+    },
+
+    onToggleEnabledForChar: (enabledBool, scope) => {
+      const context = getHostContext();
+      const charKey = getCharacterKey(context);
+      const nextEnabledCharacters = { ...runtimeState.prefs.enabledCharacters };
+      const nextScope = scope === 'all' || scope === 'per_character'
+        ? scope
+        : runtimeState.prefs.enabledScope;
+
+      if (charKey && typeof enabledBool === 'boolean') {
+        nextEnabledCharacters[charKey] = enabledBool;
+      }
+
+      runtimeState.prefs = savePrefs(context, {
+        ...runtimeState.prefs,
+        enabledScope: nextScope,
+        enabledCharacters: nextEnabledCharacters,
+      });
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onSwitchAccount: (accountMode) => {
+      runtimeState.chatState = switchWeiboAccount(runtimeState.chatState, accountMode);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(accountMode === 'alt' ? '已切换至匿名吃瓜小号' : '已切换回本人大号', 'info');
+      renderAll();
+    },
+
+    onUpdateProfile: (accountMode, patch) => {
+      runtimeState.chatState = updateWeiboProfile(runtimeState.chatState, accountMode, patch);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('微博资料已保存', 'success');
+      renderAll();
+    },
+
+    onToggleLike: (postId) => {
+      runtimeState.chatState = togglePostLike(runtimeState.chatState, postId);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onCreatePost: async ({ content, topicTag = '', accountMode, deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const cleanContent = String(content || '').trim();
+      if (!cleanContent) return;
+
+      const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
+      const { state, post } = appendPlayerPost(runtimeState.chatState, {
+        content: cleanContent,
+        topicTag,
+        accountMode: mode,
+        fallbackUserName: getUserName(context),
+      });
+      if (!post) return;
+
+      runtimeState.chatState = state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const accDesc = mode === 'alt'
+          ? `匿名吃瓜小号「@${post.authorName}」`
+          : `微博大号「@${post.authorName}」`;
+        const topicPrefix = post.topicTag ? `${post.topicTag} ` : '';
+        const actionText = `*我打开微博，用${accDesc}发了一条动态：*「${topicPrefix}${post.content}」`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已发博并推送至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentWeiboUpdate({
+        playerAction: {
+          type: 'post',
+          postId: post.id,
+          content: post.content,
+          topicTag: post.topicTag,
+          accountMode: mode,
+        },
+        label: '正在生成网友与粉丝反馈…',
+      });
+    },
+
+    onCreateComment: async ({ postId, content, accountMode, deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const cleanContent = String(content || '').trim();
+      if (!cleanContent || !postId) return;
+
+      const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
+      const { state, comment, targetPost } = appendPlayerComment(runtimeState.chatState, {
+        postId,
+        content: cleanContent,
+        accountMode: mode,
+        fallbackUserName: getUserName(context),
+      });
+      if (!comment || !targetPost) return;
+
+      runtimeState.chatState = state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const accDesc = mode === 'alt'
+          ? `匿名吃瓜小号「@${comment.authorName}」`
+          : `微博大号「@${comment.authorName}」`;
+        const actionText = `*我在 @${targetPost.authorName} 的微博下，用${accDesc}留了条评论：*「${comment.content}」`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已发评并推送至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentWeiboUpdate({
+        playerAction: {
+          type: 'comment',
+          postId: targetPost.id,
+          targetPostSnippet: `${targetPost.authorName}：${targetPost.content.slice(0, 100)}`,
+          content: comment.content,
+          accountMode: mode,
+        },
+        label: '正在刷评论区互动回复…',
+      });
+    },
+
+    onRefreshSquare: async ({ topicTag = '' } = {}) => {
+      const cleanTopic = String(topicTag || '').trim();
+      await runSilentWeiboUpdate({
+        topicTag: cleanTopic,
+        label: cleanTopic ? `正在深挖 ${cleanTopic} …` : '正在刷热搜广场…',
+      });
+    },
+
+    onUpdateRelation: async ({ contactId, accountMode, nextRelation, deliveryMode = 'local' } = {}) => {
+      const context = getHostContext();
+      const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
+      const updated = updateContactRelation(runtimeState.chatState, {
+        contactId,
+        accountMode: mode,
+        nextRelation,
+      });
+      if (!updated.contact) return;
+
+      runtimeState.chatState = updated.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const accDesc = mode === 'alt' ? '匿名吃瓜小号' : '微博大号';
+        const actionText = `*我打开微博，用${accDesc}${updated.verb}了 @${updated.contact.name}。*`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(`${updated.actionDesc}，已推进剧情回合`, 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (deliveryMode === 'silent_refresh') {
+        await runSilentWeiboUpdate({
+          playerAction: {
+            type: 'relation_change',
+            accountMode: mode,
+            contactName: updated.contact.name,
+            prevRelation: updated.prevRelation,
+            nextRelation: updated.nextRelation,
+          },
+          label: '正在生成网友吃瓜反应…',
+        });
+        return;
+      }
+
+      notifyIsland(`已更新关系：${updated.actionDesc}`, 'success');
+    },
+
+    onAddContact: ({ accountMode, name, handle, verifyType, badgeText, bio, relationNote, relation, followers } = {}) => {
+      const context = getHostContext();
+      const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
+      const added = addManualContact(runtimeState.chatState, {
+        accountMode: mode,
+        name,
+        handle,
+        verifyType,
+        badgeText,
+        bio,
+        relationNote,
+        relation,
+        followers,
+      });
+      if (!added.contact) return;
+
+      runtimeState.chatState = added.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(
+        added.duplicated ? `已更新联系人 @${added.contact.name}` : `已添加联系人 @${added.contact.name}`,
+        'success'
+      );
+      renderAll();
+    },
+
+    onSyncContacts: async ({ accountMode } = {}) => {
+      const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
+      await runSilentWeiboUpdate({
+        playerAction: {
+          type: 'sync_contacts',
+          accountMode: mode,
+        },
+        label: '正在同步圈内人脉…',
+      });
+    },
+
+    onSaveApiConfig: (apiConfig) => {
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        apiConfig: {
+          mode: apiConfig?.mode || 'main',
+          customModel: String(apiConfig?.customModel || '').trim(),
+          proxyPreset: String(apiConfig?.proxyPreset || '').trim(),
+        },
+      });
+      setStatusBanner(`刷帖模型配置已保存：${describeApiConfig(runtimeState.prefs.apiConfig)}`, 'success', 3500);
+      notifyIsland('刷帖模型已保存', 'success');
+      renderAll();
+    },
+
+    onTestApiConfig: async (apiConfigOverride) => {
+      const targetConfig = apiConfigOverride || runtimeState.prefs.apiConfig;
+      setStatusBanner('正在测试刷帖模型连通性…', 'info', 0);
+      const result = await testModelConnection(targetConfig, {
+        context: getHostContext(),
+        tavernHelper: globalThis.TavernHelper,
+      });
+      setStatusBanner(result.message, result.ok ? 'success' : 'error', 6500);
+      notifyIsland(result.ok ? `模型连通（${result.latencyMs}ms）` : '模型连通测试失败', result.ok ? 'success' : 'error');
+      return result;
+    },
+
+    onSelectIMessageContact: (contactName) => {
+      runtimeState.chatState = selectIMessageContact(runtimeState.chatState, contactName);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onSetIMessageFilter: (filter) => {
+      runtimeState.chatState = setIMessageFilter(runtimeState.chatState, filter);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onMarkAllIMessageRead: () => {
+      runtimeState.chatState = markAllIMessageRead(runtimeState.chatState);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      notifyIsland('已全部标为已读', 'info');
+      renderAll();
+    },
+
+    onCreateIMessageContact: ({ name } = {}) => {
+      const res = createIMessageContact(runtimeState.chatState, { name });
+      if (!res.contact) return;
+      runtimeState.chatState = res.state;
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(res.created ? `已新建与 ${res.contact.name} 的会话` : `已打开 ${res.contact.name} 的会话`, 'success');
+      renderAll();
+    },
+
+    onToggleIMessageTranslation: ({ contactName, messageId } = {}) => {
+      runtimeState.chatState = toggleIMessageTranslation(runtimeState.chatState, { contactName, messageId });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onResolveIMessageMoney: ({ contactName, messageId, action } = {}) => {
+      const context = getHostContext();
+      const res = resolveIMessageMoney(runtimeState.chatState, {
+        contactName,
+        messageId,
+        action,
+        fallbackUserName: getUserName(context),
+      });
+      if (!res.updated) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(res.status === 'returned' ? '已退回给对方' : '已收下对方款项', 'success');
+      renderAll();
+    },
+
+    onSendIMessage: async ({ contactName, parts = [], deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const target = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '').trim();
+      const structuredParts = (Array.isArray(parts) ? parts : [])
+        .map((p) => {
+          if (typeof p === 'string') {
+            const text = p.trim();
+            return text ? { text, imageUrl: '' } : null;
+          }
+          if (p && typeof p === 'object') {
+            const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
+            const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
+            return text ? { text, imageUrl } : null;
+          }
+          return null;
+        })
+        .filter(Boolean);
+      if (!target || structuredParts.length === 0) return;
+      const textOnlyParts = structuredParts.map((p) => p.text);
+
+      const appended = appendPendingIMessage(runtimeState.chatState, {
+        contactName: target,
+        parts: structuredParts,
+        isFaceTime: false,
+        fallbackUserName: getUserName(context),
+      });
+      runtimeState.chatState = appended.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildIMessageReplyText(target, textOnlyParts)}\n请继续使用<imessage-app>输出该联系人的完整聊天记录。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已发送 iMessage 并推进剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      await runSilentIMessageUpdate({
+        contactName: target,
+        playerParts: textOnlyParts,
+        isFaceTime: false,
+        label: `正在等待 ${target} 回复…`,
+      });
+    },
+
+    onSendIMessageFaceTime: async ({ contactName, parts = [], deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const target = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '').trim();
+      if (!target) return;
+      const structuredParts = (Array.isArray(parts) ? parts : [])
+        .map((p) => {
+          if (typeof p === 'string') {
+            const text = p.trim();
+            return text ? { text, imageUrl: '' } : null;
+          }
+          if (p && typeof p === 'object') {
+            const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
+            const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
+            return text ? { text, imageUrl } : null;
+          }
+          return null;
+        })
+        .filter(Boolean);
+      const textOnlyParts = structuredParts.map((p) => p.text);
+
+      const appended = appendPendingIMessage(runtimeState.chatState, {
+        contactName: target,
+        parts: structuredParts,
+        isFaceTime: true,
+        fallbackUserName: getUserName(context),
+      });
+      runtimeState.chatState = appended.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = buildIMessageFaceTimeText(target, textOnlyParts);
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(`已向 ${target} 发起 FaceTime`, 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发起 FaceTime 失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      await runSilentIMessageUpdate({
+        contactName: target,
+        playerParts: textOnlyParts,
+        isFaceTime: true,
+        label: `正在接通 ${target} 的 FaceTime…`,
+      });
+    },
+
+    onImportWorldbook: async ({ appId, fileName = '', jsonText = '' } = {}) => {
+      const res = importBookIntoApp(runtimeState.worldbooks, { appId, fileName, jsonText });
+      if (!res.ok) {
+        setStatusBanner(res.message, 'error', 6000);
+        notifyIsland('世界书导入失败', 'error');
+        return { ok: false, message: res.message };
+      }
+
+      runtimeState.worldbooks = saveWorldbooks(getHostContext(), res.state);
+      syncExtensionPrompt();
+      setStatusBanner(res.message, 'success', 5000);
+      notifyIsland(`已挂载「${res.bookName}」(${res.entryCount} 条)`, 'success');
+      renderAll();
+      return {
+        ok: true,
+        message: res.message,
+        bookName: res.bookName,
+        entryCount: res.entryCount,
+      };
+    },
+
+    onToggleAppWorldbookEnabled: ({ appId, enabled } = {}) => {
+      runtimeState.worldbooks = saveWorldbooks(
+        getHostContext(),
+        setAppWorldbookEnabled(runtimeState.worldbooks, { appId, enabled })
+      );
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onToggleWorldbookBook: ({ appId, bookId, enabled } = {}) => {
+      runtimeState.worldbooks = saveWorldbooks(
+        getHostContext(),
+        toggleWorldbookBook(runtimeState.worldbooks, { appId, bookId, enabled })
+      );
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onToggleWorldbookEntry: ({ appId, bookId, entryUid, enabled } = {}) => {
+      runtimeState.worldbooks = saveWorldbooks(
+        getHostContext(),
+        toggleWorldbookEntry(runtimeState.worldbooks, { appId, bookId, entryUid, enabled })
+      );
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onRemoveWorldbook: ({ appId, bookId } = {}) => {
+      runtimeState.worldbooks = saveWorldbooks(
+        getHostContext(),
+        removeWorldbookBook(runtimeState.worldbooks, { appId, bookId })
+      );
+      syncExtensionPrompt();
+      notifyIsland('已移除挂载的世界书', 'info');
+      renderAll();
+    },
+
+    onImportOnlinePreset: async ({ scopeId, fileName = '', jsonText = '' } = {}) => {
+      const res = importPresetForScope(runtimeState.presets, { scopeId, fileName, jsonText });
+      if (!res.ok) {
+        setStatusBanner(res.message, 'error', 6000);
+        notifyIsland('线上预设导入失败', 'error');
+        return { ok: false, message: res.message, presetName: '', entryCount: 0 };
+      }
+
+      runtimeState.presets = saveOnlinePresets(getHostContext(), res.state);
+      setStatusBanner(res.message, 'success', 5000);
+      notifyIsland(`已挂载线上预设「${res.presetName}」(${res.entryCount} 条)`, 'success');
+      renderAll();
+      return {
+        ok: true,
+        message: res.message,
+        presetName: res.presetName,
+        entryCount: res.entryCount,
+      };
+    },
+
+    onRemoveOnlinePreset: ({ scopeId } = {}) => {
+      runtimeState.presets = saveOnlinePresets(
+        getHostContext(),
+        removePresetForScope(runtimeState.presets, { scopeId })
+      );
+      notifyIsland('已移除该作用域的线上预设', 'info');
+      renderAll();
+    },
+
+    onToggleOnlinePresetEnabled: ({ scopeId, enabled } = {}) => {
+      runtimeState.presets = saveOnlinePresets(
+        getHostContext(),
+        setPresetScopeEnabled(runtimeState.presets, { scopeId, enabled })
+      );
+      renderAll();
+    },
+
+    onToggleOnlinePresetSampling: ({ scopeId, useSampling } = {}) => {
+      runtimeState.presets = saveOnlinePresets(
+        getHostContext(),
+        setPresetScopeUseSampling(runtimeState.presets, { scopeId, useSampling })
+      );
+      renderAll();
+    },
+
+    onToggleOnlinePresetEntry: ({ scopeId, entryUid, enabled } = {}) => {
+      runtimeState.presets = saveOnlinePresets(
+        getHostContext(),
+        setPresetEntryEnabled(runtimeState.presets, { scopeId, entryUid, enabled })
+      );
+      renderAll();
+    },
+
+    onSelectForumPost: async ({ postId = '', deliveryMode = 'open_cached_or_silent' } = {}) => {
+      const cleanId = String(postId || '').trim();
+      runtimeState.chatState = selectForumPost(runtimeState.chatState, cleanId);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+      if (!cleanId) return;
+
+      const targetPost = runtimeState.chatState.apps.forum.posts.find((p) => p.id === cleanId);
+      if (!targetPost) return;
+
+      if (deliveryMode === 'story_turn') {
+        const cmd = buildRedditOpenCommand(targetPost);
+        const sent = dispatchStoryTurnAction(cmd);
+        if (sent.ok) {
+          notifyIsland('已推送开帖指令至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (deliveryMode === 'silent_refresh' || (deliveryMode === 'open_cached_or_silent' && !targetPost.commentsLoaded)) {
+        if (deliveryMode === 'open_cached_or_silent' && isManualRefreshOnly()) {
+          notifyIsland('已打开帖子 · 点右上角 ↻ 加载楼中楼评论', 'info');
+          return;
+        }
+        await runSilentRedditUpdate({
+          action: { type: 'open_post', postId: cleanId, post: targetPost },
+          label: '正在加载楼中楼评论…',
+          selectDetailPost: true,
+        });
+      }
+    },
+
+    onRefreshForumHome: async ({ community = '' } = {}) => {
+      const cleanCommunity = String(community || '').trim();
+      await runSilentRedditUpdate({
+        action: { type: 'refresh_home', community: cleanCommunity },
+        label: cleanCommunity ? `正在刷新 ${cleanCommunity} …` : '正在刷新 Reddit 首页…',
+        selectDetailPost: false,
+      });
+    },
+
+    onCreateForumPost: async ({ community = 'r/CpopGossip', title = '', body = '', deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) return;
+
+      const appended = appendPlayerForumPost(runtimeState.chatState, {
+        community,
+        title: cleanTitle,
+        body,
+        fallbackUserName: getUserName(context),
+      });
+      if (!appended.post) return;
+
+      runtimeState.chatState = appended.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const post = appended.post;
+        const actionText = `*我在 Reddit ${post.community} 发了一条新帖《${post.title}》：*${post.body ? `\n${post.body}` : ''}\n请使用 <reddit_post> 输出该帖子与社区楼中楼回复。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已发帖并推送至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentRedditUpdate({
+        action: {
+          type: 'create_post',
+          community: appended.post.community,
+          title: appended.post.title,
+          body: appended.post.body,
+        },
+        label: '正在等待社区网友回帖…',
+        selectDetailPost: true,
+      });
+    },
+
+    onReplyForum: async ({ postId, parentCommentId = null, content = '', deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const cleanContent = String(content || '').trim();
+      if (!postId || !cleanContent) return;
+
+      const appended = appendPlayerForumReply(runtimeState.chatState, {
+        postId,
+        parentCommentId,
+        content: cleanContent,
+        fallbackUserName: getUserName(context),
+      });
+      if (!appended.comment || !appended.targetPost) return;
+
+      runtimeState.chatState = appended.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const cmd = buildRedditReplyCommand({
+          postTitle: appended.targetPost.title,
+          postId: appended.targetPost.id,
+          parentId: parentCommentId,
+          targetAuthor: appended.targetAuthor,
+          content: cleanContent,
+        });
+        const sent = dispatchStoryTurnAction(cmd);
+        if (sent.ok) {
+          notifyIsland('已回复并推送至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentRedditUpdate({
+        action: {
+          type: 'reply',
+          postId: appended.targetPost.id,
+          post: appended.targetPost,
+          parentCommentId,
+          content: cleanContent,
+        },
+        label: '正在等待楼中楼回复…',
+        selectDetailPost: true,
+      });
+    },
+
+    onVoteForum: ({ postId, commentId = '', dir = 0 } = {}) => {
+      runtimeState.chatState = voteForum(runtimeState.chatState, { postId, commentId, dir });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onToggleJoinForumCommunity: ({ community = '' } = {}) => {
+      const res = toggleJoinForumCommunity(runtimeState.chatState, { community });
+      if (!res.community) return;
+      runtimeState.chatState = res.state;
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(res.joined ? `已加入 ${res.community}` : `已退出 ${res.community}`, 'info');
+      renderAll();
+    },
+
+    onRefreshFacebook: async ({
+      kind = 'refresh',
+      target = '',
+      personId = '',
+      postId = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const request = { kind, target, personId, postId };
+      if (deliveryMode === 'story_turn') {
+        try {
+          const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
+          const sent = dispatchStoryTurnAction(cmd);
+          if (sent.ok) {
+            notifyIsland('已推送 Facebook 指令至主剧情回合', 'success');
+            runtimeState.isOpen = false;
+            renderAll();
+          } else {
+            const errMsg = sent.reason || '发送剧情回合失败';
+            setStatusBanner(errMsg, 'error', 5000);
+            notifyIsland(errMsg, 'error');
+          }
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      const labelMap = {
+        refresh: '正在刷新 Facebook…',
+        feed: '正在加载 Facebook 首页…',
+        profile: '正在加载 Facebook 主页…',
+        post: '正在加载 Facebook 评论…',
+      };
+      await runSilentFacebookUpdate({
+        request,
+        label: labelMap[kind] || '正在刷新 Facebook…',
+      });
+    },
+
+    onPublishFacebook: async ({
+      storyMode = false,
+      text = '',
+      image = '',
+      audience = 'public',
+      music = '',
+      taggedPeople = '',
+      location = '',
+      feeling = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      let published;
+      try {
+        published = publishPlayerFacebook(runtimeState.chatState, {
+          storyMode,
+          text,
+          image,
+          audience,
+          music,
+          taggedPeople,
+          location,
+          feeling,
+          viewerName: getUserName(context),
+        });
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+        return;
+      }
+
+      runtimeState.chatState = published.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const request = storyMode
+        ? { kind: 'publish', storyId: published.story?.id || '' }
+        : { kind: 'publish', postId: published.post?.id || '' };
+
+      if (deliveryMode === 'story_turn') {
+        try {
+          const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
+          const sent = dispatchStoryTurnAction(cmd);
+          if (sent.ok) {
+            notifyIsland(storyMode ? '已发布 Story 并推进剧情回合' : '已发布 Facebook 动态并推进剧情回合', 'success');
+            runtimeState.isOpen = false;
+            renderAll();
+          } else {
+            const errMsg = sent.reason || '发送剧情回合失败';
+            setStatusBanner(errMsg, 'error', 5000);
+            notifyIsland(errMsg, 'error');
+          }
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentFacebookUpdate({
+        request,
+        label: storyMode ? '正在生成 Story 好友互动…' : '正在生成 Facebook 好友互动…',
+      });
+    },
+
+    onCommentFacebook: async ({
+      postId,
+      parentCommentId = null,
+      text = '',
+      image = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      let added;
+      try {
+        added = commentPlayerFacebook(runtimeState.chatState, {
+          postId,
+          parentCommentId,
+          text,
+          image,
+          viewerName: getUserName(context),
+        });
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+        return;
+      }
+
+      runtimeState.chatState = added.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const request = {
+        kind: 'comment',
+        postId: added.post?.id || postId,
+        commentId: added.comment?.id || '',
+      };
+
+      if (deliveryMode === 'story_turn') {
+        try {
+          const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
+          const sent = dispatchStoryTurnAction(cmd);
+          if (sent.ok) {
+            notifyIsland('已评论并推送至主剧情回合', 'success');
+            runtimeState.isOpen = false;
+            renderAll();
+          } else {
+            const errMsg = sent.reason || '发送剧情回合失败';
+            setStatusBanner(errMsg, 'error', 5000);
+            notifyIsland(errMsg, 'error');
+          }
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentFacebookUpdate({
+        request,
+        label: '正在等待 Facebook 评论回复…',
+      });
+    },
+
+    onReactFacebook: ({ postId, commentId = null, reaction = null } = {}) => {
+      runtimeState.chatState = reactFacebookContent(runtimeState.chatState, { postId, commentId, reaction });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onUpdateFacebookRelation: async ({ personId, action, deliveryMode = 'local' } = {}) => {
+      const context = getHostContext();
+      let updated;
+      try {
+        updated = updateFacebookRelationState(runtimeState.chatState, { personId, action });
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+        return;
+      }
+
+      runtimeState.chatState = updated.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const request = {
+        kind: 'relation',
+        personId: updated.person?.id || personId,
+        action,
+        previousRelation: updated.previousRelation,
+      };
+
+      if (deliveryMode === 'story_turn') {
+        try {
+          const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
+          const sent = dispatchStoryTurnAction(cmd);
+          if (sent.ok) {
+            notifyIsland('已更新 Facebook 好友关系并推进剧情', 'success');
+            runtimeState.isOpen = false;
+            renderAll();
+          } else {
+            const errMsg = sent.reason || '发送剧情回合失败';
+            setStatusBanner(errMsg, 'error', 5000);
+            notifyIsland(errMsg, 'error');
+          }
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (deliveryMode === 'silent_refresh') {
+        await runSilentFacebookUpdate({
+          request,
+          label: '正在同步对方 Facebook 反应…',
+        });
+        return;
+      }
+
+      notifyIsland(`已更新与 ${updated.person?.name || '对方'} 的 Facebook 关系`, 'success');
+    },
+
+    onMarkFacebookNotificationRead: ({ notificationId = '', all = false } = {}) => {
+      runtimeState.chatState = markFacebookNotificationsRead(runtimeState.chatState, { notificationId, all });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onEditFacebookCache: ({ type, key, base, values, coverColor } = {}) => {
+      try {
+        runtimeState.chatState = editFacebookCacheState(runtimeState.chatState, {
+          type,
+          key,
+          base,
+          values,
+          coverColor,
+        });
+        saveChatState(getHostContext(), runtimeState.chatState);
+        syncExtensionPrompt();
+        if (type !== 'coverColor') {
+          notifyIsland('Facebook 资料与缓存已保存', 'success');
+        }
+        renderAll();
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+      }
+    },
+
+    onRefreshLiveRoom: async ({ action = 'continue', deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const hostName = runtimeState.chatState.apps.live.streamerName || getCharName(context);
+      const userName = getUserName(context);
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildLiveStoryActionText({ charName: hostName, userName, action })}\n请继续使用 <live-room> 输出直播间画面与实时弹幕。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已推送直播续写至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      await runSilentLiveUpdate({
+        action,
+        label: action === 'open' || action === 'start' ? '正在进入直播间…' : '正在续写直播间画面…',
+      });
+    },
+
+    onSendLiveComment: async ({
+      text = '',
+      giftId = '',
+      qty = 1,
+      deliveryMode = 'silent_refresh',
+      triggerAi = true,
+    } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const hostName = runtimeState.chatState.apps.live.streamerName || getCharName(context);
+
+      const res = sendPlayerLiveInteraction(runtimeState.chatState, {
+        userName,
+        text,
+        giftId,
+        qty,
+      });
+      if (!res.comment && !res.gift) return;
+
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (triggerAi === false) return;
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildLiveStoryActionText({
+          charName: hostName,
+          userName,
+          text,
+          gift: res.gift,
+          qty,
+        })}\n请使用 <live-room> 输出主播现场回应与弹幕反应。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(res.gift ? `已送出 ${res.gift.name} 并推进剧情` : '已发弹幕并推进剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentLiveUpdate({
+        action: 'interact',
+        playerInteraction: {
+          text,
+          gift: res.gift,
+          giftId,
+          qty,
+        },
+        label: res.gift ? `正在等待 ${hostName} 回应礼物…` : `正在等待 ${hostName} 回应弹幕…`,
+      });
+    },
+
+    onToggleLiveFollow: async ({ followed, deliveryMode = 'local' } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const hostName = runtimeState.chatState.apps.live.streamerName || getCharName(context);
+
+      runtimeState.chatState = togglePlayerLiveFollow(runtimeState.chatState, { userName, followed });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      const nowFollowed = runtimeState.chatState.apps.live.followed;
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `*${userName}在「${hostName}」的直播间${nowFollowed ? '点击了关注' : '取消了关注'}。*`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(nowFollowed ? '已关注主播并推进剧情' : '已取消关注并推进剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (deliveryMode === 'silent_refresh' && nowFollowed) {
+        await runSilentLiveUpdate({
+          action: 'interact',
+          playerInteraction: { text: `${userName} 刚刚关注了主播` },
+          label: '正在同步直播间反应…',
+        });
+        return;
+      }
+
+      notifyIsland(nowFollowed ? `已关注 ${hostName}` : `已取消关注 ${hostName}`, 'info');
+    },
+
+    onLikeLiveRoom: ({ countDelta = 1 } = {}) => {
+      runtimeState.chatState = likePlayerLiveRoom(runtimeState.chatState, countDelta);
+      saveChatState(getHostContext(), runtimeState.chatState);
+    },
+
+    onShareLiveRoom: () => {
+      const context = getHostContext();
+      runtimeState.chatState = sharePlayerLiveRoom(runtimeState.chatState, { userName: getUserName(context) });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已分享直播间链接', 'success');
+      renderAll();
+    },
+
+    onSetLiveStatus: ({ status, ambientOn, streamerName, title } = {}) => {
+      runtimeState.chatState = setPlayerLiveRoomStatus(runtimeState.chatState, {
+        status,
+        ambientOn,
+        streamerName,
+        title,
+      });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onSwitchXAccount: (accountMode) => {
+      runtimeState.chatState = switchXAccount(runtimeState.chatState, accountMode);
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(accountMode === 'priv' ? '已切到 🔒 锁推私密小号' : '已切回公开蓝标大号', 'info');
+      renderAll();
+    },
+
+    onUpdateXProfile: ({ accountMode = 'main', patch = {} } = {}) => {
+      runtimeState.chatState = updateXProfile(runtimeState.chatState, { accountMode, patch });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('X 账号资料已保存', 'success');
+      renderAll();
+    },
+
+    onRefreshX: async ({
+      kind = 'timeline',
+      topic = '',
+      handle = '',
+      postId = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const xState = runtimeState.chatState.apps.x;
+      const acct = xState.accounts[xState.activeAccount] || xState.accounts.main;
+      const accountLabel = xState.activeAccount === 'priv'
+        ? `🔒 锁推小号(${acct.handle})`
+        : `公开大号(${acct.handle || getUserName(getHostContext())})`;
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildXStoryActionText({ accountLabel, action: kind })}${topic ? `（话题：${topic}）` : ''}\n请使用 <x-app> 输出最新 X 动态或世趋。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已推送 X 刷新指令至主剧情回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      const labelMap = {
+        timeline: '正在刷新 X 时间线…',
+        trend: topic ? `正在深挖 ${topic} …` : '正在刷新 X 世趋榜…',
+        profile: handle ? `正在加载 ${handle} 主页…` : '正在刷新 X 主页…',
+        post: '正在加载 X 评论区…',
+      };
+      await runSilentXUpdate({
+        action: { kind, topic, handle, postId },
+        label: labelMap[kind] || '正在刷新 X…',
+      });
+    },
+
+    onPublishX: async ({
+      accountMode = 'main',
+      texts = [],
+      quotePostId = '',
+      mediaUrl = '',
+      mediaAlt = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const quoteTarget = quotePostId
+        ? runtimeState.chatState.apps.x.posts.find((p) => p.id === quotePostId) || null
+        : null;
+
+      const published = publishPlayerX(runtimeState.chatState, {
+        accountMode,
+        texts,
+        quotePostId,
+        mediaUrl,
+        mediaAlt,
+        userName,
+      });
+      if (!published.posts || published.posts.length === 0) return;
+
+      runtimeState.chatState = published.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const acct = runtimeState.chatState.apps.x.accounts[accountMode === 'priv' ? 'priv' : 'main'];
+      const accountLabel = accountMode === 'priv'
+        ? `🔒 锁推小号(${acct.handle})`
+        : `公开大号(${acct.handle || userName})`;
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildXStoryActionText({
+          accountLabel,
+          texts,
+          quotePost: quoteTarget,
+        })}\n请使用 <x-app> 输出 X 评论区及角色反应。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(published.posts.length > 1 ? '串推已发出并推进剧情' : '推文已发出并推进剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentXUpdate({
+        action: {
+          kind: 'publish',
+          accountMode,
+          texts,
+          quotePostId,
+        },
+        label: published.posts.length > 1 ? '正在等待串推评论区反应…' : '正在等待推文互动反馈…',
+      });
+    },
+
+    onReplyX: async ({
+      postId,
+      parentReplyId = null,
+      accountMode = 'main',
+      text = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = replyPlayerX(runtimeState.chatState, {
+        postId,
+        parentReplyId,
+        accountMode,
+        text,
+        userName,
+      });
+      if (!res.reply || !res.post) return;
+
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const acct = runtimeState.chatState.apps.x.accounts[accountMode === 'priv' ? 'priv' : 'main'];
+      const accountLabel = accountMode === 'priv'
+        ? `🔒 锁推小号(${acct.handle})`
+        : `公开大号(${acct.handle || userName})`;
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildXStoryActionText({
+          accountLabel,
+          texts: [text],
+          replyTarget: res.post,
+        })}\n请使用 <x-app> 输出推文后续回复。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已回复推文并推进剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentXUpdate({
+        action: {
+          kind: 'reply',
+          postId: res.post.id,
+          parentReplyId,
+          accountMode,
+          text,
+        },
+        label: '正在等待推文评论区回复…',
+      });
+    },
+
+    onInteractX: ({ postId, replyId = null, action = 'like' } = {}) => {
+      runtimeState.chatState = interactPlayerX(runtimeState.chatState, { postId, replyId, action });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onUpdateXFollow: async ({ handle, action = 'follow', deliveryMode = 'local' } = {}) => {
+      const context = getHostContext();
+      const res = updatePlayerXFollow(runtimeState.chatState, { handle, action });
+      if (!res.profile) return;
+
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      const actionLabelMap = {
+        follow: `关注了 ${res.profile.handle}`,
+        unfollow: `取关了 ${res.profile.handle}`,
+        approve_request: `批准了 ${res.profile.handle} 关注你的锁推小号`,
+        reject_request: `忽略了 ${res.profile.handle} 的锁推关注请求`,
+      };
+      const desc = actionLabelMap[action] || `更新了与 ${res.profile.handle} 的关系`;
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `*我在 X 上${desc}。*\n请使用 <x-app> 输出后续动态或互动反应。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland(`已${desc}并推进剧情`, 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (deliveryMode === 'silent_refresh') {
+        await runSilentXUpdate({
+          action: { kind: 'profile', handle: res.profile.handle },
+          label: '正在同步对方 X 反应…',
+        });
+        return;
+      }
+
+      notifyIsland(`已${desc}`, 'success');
+    },
+
+    onMarkXNotificationsRead: ({ notificationId = '', all = false } = {}) => {
+      runtimeState.chatState = markPlayerXNotificationsRead(runtimeState.chatState, { notificationId, all });
+      saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onRefreshWeChat: async ({ deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildWeChatStoryActionText({ userName, action: 'refresh' })}\n请使用 <wechat-moments> 输出最新的微信朋友圈动态与评论。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已推送朋友圈刷新回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      await runSilentWeChatUpdate({
+        action: { kind: 'refresh' },
+        label: '正在刷朋友圈动态…',
+      });
+    },
+
+    onPublishWeChatMoment: async ({
+      text = '',
+      images = [],
+      location = '',
+      visibility = 'public',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = publishPlayerWeChatMoment(runtimeState.chatState, {
+        userName,
+        text,
+        images,
+        location,
+        visibility,
+      });
+      if (!res.moment) return;
+
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildWeChatStoryActionText({
+          userName,
+          action: 'publish',
+          text: res.moment.text,
+          images: res.moment.images,
+          location: res.moment.location,
+        })}\n请使用 <wechat-moments> 输出好友们对该条朋友圈（动态=${res.moment.id}）的点赞与评论反应。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('朋友圈已发给主剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (visibility === 'private') {
+        notifyIsland('已发布（仅自己可见）', 'success');
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentWeChatUpdate({
+        action: {
+          kind: 'publish',
+          momentId: res.moment.id,
+          text: res.moment.text,
+        },
+        label: '好友们正在刷到你的朋友圈…',
+      });
+    },
+
+    onToggleWeChatLike: ({ momentId } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = togglePlayerWeChatLike(runtimeState.chatState, { momentId, userName });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onCommentWeChatMoment: async ({
+      momentId,
+      content = '',
+      target = '',
+      deliveryMode = 'silent_refresh',
+    } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = commentPlayerWeChatMoment(runtimeState.chatState, {
+        momentId,
+        author: userName,
+        target,
+        content,
+      });
+      if (!res.comment || !res.moment) return;
+
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `${buildWeChatStoryActionText({
+          userName,
+          action: 'comment',
+          targetMoment: res.moment,
+          replyTarget: target,
+          commentText: content,
+        })}\n请使用 <wechat-moments> 输出动态=${res.moment.id} 的后续好友回复。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('评论已发给主剧情', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      if (isManualRefreshOnly()) {
+        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return;
+      }
+
+      await runSilentWeChatUpdate({
+        action: {
+          kind: 'comment',
+          momentId: res.moment.id,
+          target,
+          content,
+        },
+        label: '正在等待好友回复评论…',
+      });
+    },
+
+    onDeleteWeChatMoment: ({ momentId } = {}) => {
+      const context = getHostContext();
+      const res = deletePlayerWeChatMoment(runtimeState.chatState, { momentId });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      if (res.deleted) notifyIsland('已删除该条朋友圈', 'info');
+      renderAll();
+    },
+
+    onEditWeChatMoment: (payload = {}) => {
+      const context = getHostContext();
+      const res = editPlayerWeChatMoment(runtimeState.chatState, payload);
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(payload?.momentId ? '朋友圈动态已更新' : '朋友圈资料已保存', 'success');
+      renderAll();
+    },
+
+    onSyncContactsFromStory: async ({ deliveryMode = 'silent_refresh' } = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+
+      if (deliveryMode === 'story_turn') {
+        const actionText = `*${userName}打开手机通讯录，整理并补全近期剧情中出现的人物联系方式与备注。*\n请使用 <contacts-app> 输出最新联系人名片列表。`;
+        const sent = dispatchStoryTurnAction(actionText);
+        if (sent.ok) {
+          notifyIsland('已推送通讯录提取回合', 'success');
+          runtimeState.isOpen = false;
+          renderAll();
+        } else {
+          const errMsg = sent.reason || '发送剧情回合失败';
+          setStatusBanner(errMsg, 'error', 5000);
+          notifyIsland(errMsg, 'error');
+        }
+        return;
+      }
+
+      await runSilentContactsSync({
+        reason: 'manual_sync',
+        label: '正在从最近剧情提取联系人…',
+      });
+    },
+
+    onSaveContactEntry: (entry = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = saveManualContactEntry(runtimeState.chatState, entry, { userName });
+      if (!res.item) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(res.created ? `已保存联系人「${res.item.name}」` : `已更新「${res.item.name}」的名片`, 'success');
+      renderAll();
+    },
+
+    onDeleteContactEntry: (payload = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = removeContactEntry(runtimeState.chatState, payload, { userName });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      if (res.removed) notifyIsland('已删除联系人', 'info');
+      renderAll();
+    },
+
+    onUpdateMyContactCard: (patch = {}) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = saveMyContactCard(runtimeState.chatState, patch, { userName });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('我的名片已保存', 'success');
+      renderAll();
+    },
+
+    onToggleContactsAutoSync: (payload) => {
+      const context = getHostContext();
+      const userName = getUserName(context);
+      const res = toggleContactsAutoSyncState(runtimeState.chatState, payload, { userName });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(res.autoSyncFromStory ? '已开启剧情自动建档' : '已关闭剧情自动建档', 'info');
+      renderAll();
+    },
+
+    onToggleDesktopApp: ({ appId, installed } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = toggleDesktopAppState(runtimeState.chatState, { appId, installed: Boolean(installed) });
+      if (runtimeState.activeScreen === appId && !installed) {
+        runtimeState.activeScreen = 'home';
+      }
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onSelectAiBrand: ({ brand, installed = true } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = selectDesktopAiBrandState(runtimeState.chatState, {
+        brand,
+        installed: installed !== false,
+      });
+      if (runtimeState.activeScreen === 'ai' && installed === false) {
+        runtimeState.activeScreen = 'home';
+      }
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onSaveAiApiConfig: (aiApiConfig) => {
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        aiApiConfig: {
+          mode: aiApiConfig?.mode || 'follow_phone',
+          customModel: String(aiApiConfig?.customModel || '').trim(),
+          proxyPreset: String(aiApiConfig?.proxyPreset || '').trim(),
+        },
+      });
+      const summary = describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig);
+      setStatusBanner(`AI 助手模型配置已保存：${summary}`, 'success', 3500);
+      notifyIsland('AI 助手模型已保存', 'success');
+      renderAll();
+    },
+
+    onTestAiModelConnection: async (aiApiConfigOverride) => {
+      const candidate = aiApiConfigOverride || runtimeState.prefs.aiApiConfig;
+      const targetConfig = resolveAiApiConfig({
+        apiConfig: runtimeState.prefs.apiConfig,
+        aiApiConfig: {
+          mode: candidate?.mode || 'follow_phone',
+          customModel: String(candidate?.customModel || ''),
+          proxyPreset: String(candidate?.proxyPreset || ''),
+        },
+      });
+      setStatusBanner('正在测试 AI 助手模型连通性…', 'info', 0);
+      const result = await testModelConnection(targetConfig, {
+        context: getHostContext(),
+        tavernHelper: globalThis.TavernHelper,
+      });
+      setStatusBanner(result.message, result.ok ? 'success' : 'error', 6500);
+      notifyIsland(result.ok ? `AI 模型连通（${result.latencyMs}ms）` : 'AI 模型连通测试失败', result.ok ? 'success' : 'error');
+      return result;
+    },
+
+    onSendAiMessage: async ({ threadId = '', mode = '', text = '', includeContext = true, skillId = '' } = {}) => {
+      await runSilentAiChat({ threadId, mode, text, includeContext, skillId, regenerate: false });
+    },
+
+    onRegenerateAiMessage: async ({ threadId = '', includeContext = true } = {}) => {
+      await runSilentAiChat({ threadId, includeContext, regenerate: true });
+    },
+
+    onNewAiThread: ({ mode } = {}) => {
+      const context = getHostContext();
+      const res = createPlayerAiThread(runtimeState.chatState, { mode });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onSelectAiThread: ({ threadId } = {}) => {
+      const context = getHostContext();
+      const res = selectPlayerAiThread(runtimeState.chatState, { threadId });
+      if (!res.changed) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onDeleteAiThread: ({ threadId } = {}) => {
+      const context = getHostContext();
+      const res = deletePlayerAiThread(runtimeState.chatState, { threadId });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      if (res.deletedId) notifyIsland('已删除对话', 'info');
+      renderAll();
+    },
+
+    onSetAiMode: ({ mode } = {}) => {
+      const context = getHostContext();
+      const res = setPlayerAiMode(runtimeState.chatState, { mode });
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(res.mode === 'meta' ? '已切到 Meta / 人设创作模式' : '已切到 User 随身陪聊模式', 'info');
+      renderAll();
+    },
+
+    onRefreshLiveLobby: async ({ direction = '' } = {}) => {
+      await runSilentLiveLobbyRefresh({ direction });
+    },
+
+    onSelectLiveRoom: ({ roomId = '' } = {}) => {
+      const context = getHostContext();
+      const cleanId = String(roomId || '').trim();
+      const charName = getCharName(context);
+      const userName = getUserName(context);
+      let res = selectLiveRoom(runtimeState.chatState, { roomId: cleanId }, { charName, userName });
+      if (cleanId && !res.room) {
+        res = selectLiveRoom(runtimeState.chatState, { roomId: '' }, { charName, userName });
+        notifyIsland('这个直播间刚刚下播了', 'info');
+      }
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onFetchApiCatalog: async ({ target = 'phone', proxyPreset = '', forceRefresh = false } = {}) => {
+      const context = getHostContext();
+      const cleanPreset = String(proxyPreset || '').trim();
+      const res = await discoverHostApiCatalog({
+        proxyPreset: cleanPreset,
+        forceRefresh: Boolean(forceRefresh),
+        context,
+        tavernHelper: globalThis.TavernHelper,
+        doc: globalThis.document,
+      });
+      const nextByPreset = { ...runtimeState.apiCatalog.byPreset };
+      if (cleanPreset && res.models.length > 0) {
+        nextByPreset[cleanPreset] = res.models.slice();
+      }
+      runtimeState.apiCatalog = {
+        source: res.source || runtimeState.apiCatalog.source,
+        currentModel: res.currentModel || runtimeState.apiCatalog.currentModel,
+        models: cleanPreset ? runtimeState.apiCatalog.models : (res.models.length > 0 ? res.models.slice() : runtimeState.apiCatalog.models),
+        proxyPresets: res.proxyPresets.length > 0 ? res.proxyPresets.slice() : runtimeState.apiCatalog.proxyPresets,
+        byPreset: nextByPreset,
+      };
+      if (res.message) {
+        notifyIsland(res.message, res.ok ? 'success' : 'info');
+      }
+      renderAll();
+      return {
+        ok: res.ok,
+        target,
+        source: res.source,
+        currentModel: res.currentModel,
+        models: res.models,
+        proxyPresets: res.proxyPresets,
+        message: res.message,
+      };
+    },
+
+    onInspectPrompt: async ({ appId = 'weibo', actionId = '' } = {}) => {
+      const context = getHostContext();
+      return inspectActionPrompt({
+        appId,
+        actionId,
+        chatState: runtimeState.chatState,
+        worldbooks: runtimeState.worldbooks,
+        presets: runtimeState.presets,
+        prefs: runtimeState.prefs,
+        charName: getCharName(context),
+        userName: getUserName(context),
+        userPersona: getUserPersona(context),
+        recentMessages: getRecentChatMessagesForAi(context),
+      });
+    },
+
+    onSetInjectMainContext: (enabled) => {
+      const next = typeof enabled === 'object' && enabled !== null
+        ? enabled.enabled !== false
+        : Boolean(enabled);
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        injectMainContext: next,
+      });
+      syncExtensionPrompt();
+      notifyIsland(
+        next ? '已恢复向主聊天同步线上动态' : '测试隔离已开启：暂停向主聊天注入',
+        'info'
+      );
+      renderAll();
+    },
+
+    onExportPhoneData: () => {
+      const context = getHostContext();
+      const charName = getCharName(context);
+      const userName = getUserName(context);
+      const chatId = getChatKey(context);
+      const payload = buildPhoneDataExportPayload({
+        chatState: runtimeState.chatState,
+        charName,
+        userName,
+        chatId,
+      });
+      const jsonText = JSON.stringify(payload, null, 2);
+      const counts = summarizeChatStateCounts(payload.chatState);
+      const safeChar = String(charName || 'chat').replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 24) || 'chat';
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+      const fileName = `st-cyber-phone-${safeChar}-${stamp}.json`;
+
+      const doc = globalThis.document;
+      const urlApi = globalThis.URL || globalThis.webkitURL;
+      if (doc && typeof doc.createElement === 'function' && typeof Blob === 'function' && urlApi && typeof urlApi.createObjectURL === 'function') {
+        try {
+          const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+          const objectUrl = urlApi.createObjectURL(blob);
+          const link = doc.createElement('a');
+          link.href = objectUrl;
+          link.download = fileName;
+          link.style.display = 'none';
+          doc.body?.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => {
+            try { urlApi.revokeObjectURL(objectUrl); } catch { /* ignore */ }
+          }, 1000);
+        } catch {
+          // Ignore download trigger errors in restricted environments.
+        }
+      }
+
+      notifyIsland('已导出小手机数据 (.json)', 'success');
+      return { ok: true, fileName, jsonText, counts };
+    },
+
+    onImportPhoneData: ({ jsonText = '', fileName = '' } = {}) => {
+      const context = getHostContext();
+      const parsed = parsePhoneDataImportPayload(jsonText);
+      if (!parsed.ok) {
+        const message = parsed.error || '这不是有效的小手机数据备份 JSON 文件';
+        setStatusBanner(message, 'error', 5000);
+        notifyIsland('导入失败：JSON 备份格式无效', 'error');
+        return {
+          ok: false,
+          counts: summarizeChatStateCounts(runtimeState.chatState),
+          message,
+        };
+      }
+
+      runtimeState.chatState = parsed.state;
+      runtimeState.lastPromptTrace = null;
+      saveChatState(context, runtimeState.chatState, { immediate: true });
+      syncExtensionPrompt();
+      const shortName = String(fileName || '').trim().slice(0, 48);
+      const message = shortName
+        ? `已从「${shortName}」导入小手机数据（共 ${parsed.counts.totalItems} 条）`
+        : `已导入小手机数据（共 ${parsed.counts.totalItems} 条）`;
+      setStatusBanner(message, 'success', 4000);
+      notifyIsland(`已导入小手机数据（${parsed.counts.totalItems} 条）`, 'success');
+      renderAll();
+      return {
+        ok: true,
+        counts: parsed.counts,
+        message,
+      };
+    },
+
+    onClearPhoneData: () => {
+      const context = getHostContext();
+      runtimeState.chatState = clearPhoneChatData(runtimeState.chatState, { keepDesktop: true });
+      runtimeState.lastPromptTrace = null;
+      saveChatState(context, runtimeState.chatState, { immediate: true });
+      syncExtensionPrompt();
+      setStatusBanner('已清空当前聊天的小手机数据，主聊天注入已归零', 'info', 4000);
+      notifyIsland('已清空当前小手机数据', 'info');
+      renderAll();
+      return { ok: true };
+    },
+  };
+}
+
+function syncSettingsDrawerUI(vm) {
+  const doc = globalThis.document;
+  if (!doc) return;
+  const root = doc.getElementById(SETTINGS_CONTAINER_ID);
+  if (!root) return;
+
+  const chkCurrent = root.querySelector('#st_cp_toggle_current_char');
+  const chkAll = root.querySelector('#st_cp_toggle_all_chars');
+  const chkInject = root.querySelector('#st_cp_toggle_inject_context');
+  const selMode = root.querySelector('#st_cp_select_shell_mode');
+  const modelStatus = root.querySelector('#st_cp_model_status_text');
+
+  if (chkCurrent) chkCurrent.checked = Boolean(vm.isEnabledForCurrentChar);
+  if (chkAll) chkAll.checked = vm.prefs.enabledScope === 'all';
+  if (chkInject) chkInject.checked = vm.prefs.injectMainContext !== false;
+  if (selMode) selMode.value = vm.prefs.shellMode;
+  if (modelStatus) modelStatus.textContent = describeApiConfig(vm.prefs.apiConfig);
+}
+
+async function mountSettingsDrawer(callbacks) {
+  const doc = globalThis.document;
+  if (!doc) return;
+  const hostContainer = doc.querySelector('#extensions_settings2') || doc.querySelector('#extensions_settings');
+  if (!hostContainer) return;
+
+  const existing = doc.getElementById(SETTINGS_CONTAINER_ID);
+  if (existing) existing.remove();
+
+  let htmlText = '';
+  try {
+    const res = await fetch(new URL('./settings.html', import.meta.url));
+    if (res.ok) {
+      htmlText = await res.text();
+    }
+  } catch {
+    htmlText = '';
+  }
+
+  let settingsNode = null;
+  if (htmlText) {
+    const cleanHtml = typeof globalThis.DOMPurify?.sanitize === 'function'
+      ? globalThis.DOMPurify.sanitize(htmlText)
+      : htmlText;
+    const parser = new DOMParser();
+    const parsedDoc = parser.parseFromString(cleanHtml, 'text/html');
+    const parsedRoot = parsedDoc.getElementById(SETTINGS_CONTAINER_ID);
+    if (parsedRoot) {
+      settingsNode = doc.importNode(parsedRoot, true);
+    }
+  }
+
+  if (!settingsNode) {
+    // Minimal safe DOM fallback if settings.html fetch fails
+    settingsNode = doc.createElement('div');
+    settingsNode.id = SETTINGS_CONTAINER_ID;
+    const btn = doc.createElement('button');
+    btn.id = 'st_cp_btn_open';
+    btn.type = 'button';
+    btn.className = 'menu_button';
+    btn.textContent = '打开赛博小手机';
+    settingsNode.appendChild(btn);
+  }
+
+  hostContainer.appendChild(settingsNode);
+
+  const onOpenClick = () => {
+    const context = getHostContext();
+    const charKey = getCharacterKey(context);
+    if (!isEnabledForCharacter(runtimeState.prefs, charKey)) {
+      callbacks.onToggleEnabledForChar(true, charKey ? undefined : 'all');
+      notifyIsland(charKey ? '已为当前角色启用赛博小手机' : '已启用赛博小手机', 'success');
+    }
+    callbacks.onToggleOpen(true);
+  };
+  const onResetOrbClick = () => {
+    callbacks.onSaveOrbPosition({ side: 'right', topRatio: 0.72 });
+    notifyIsland('悬浮球位置已重置', 'info');
+  };
+  const onCurrentCharChange = (e) => {
+    callbacks.onToggleEnabledForChar(Boolean(e.target.checked));
+  };
+  const onAllCharsChange = (e) => {
+    const nextScope = e.target.checked ? 'all' : 'per_character';
+    callbacks.onToggleEnabledForChar(Boolean(e.target.checked), nextScope);
+  };
+  const onInjectContextChange = (e) => {
+    callbacks.onSetInjectMainContext(Boolean(e.target.checked));
+  };
+  const onExportDataClick = () => {
+    callbacks.onExportPhoneData();
+  };
+  const onClearDataClick = () => {
+    const confirmed = typeof globalThis.window?.confirm === 'function'
+      ? globalThis.window.confirm('确定清空当前聊天的小手机数据吗？清空前建议先导出 JSON 备份。')
+      : true;
+    if (!confirmed) return;
+    callbacks.onClearPhoneData();
+  };
+  const onShellModeChange = (e) => {
+    callbacks.onChangeShellMode(e.target.value);
+  };
+
+  const btnOpen = settingsNode.querySelector('#st_cp_btn_open');
+  const btnReset = settingsNode.querySelector('#st_cp_btn_reset_orb');
+  const chkCurrent = settingsNode.querySelector('#st_cp_toggle_current_char');
+  const chkAll = settingsNode.querySelector('#st_cp_toggle_all_chars');
+  const chkInject = settingsNode.querySelector('#st_cp_toggle_inject_context');
+  const btnExport = settingsNode.querySelector('#st_cp_btn_export_data');
+  const btnClear = settingsNode.querySelector('#st_cp_btn_clear_data');
+  const selMode = settingsNode.querySelector('#st_cp_select_shell_mode');
+
+  btnOpen?.addEventListener('click', onOpenClick);
+  btnReset?.addEventListener('click', onResetOrbClick);
+  chkCurrent?.addEventListener('change', onCurrentCharChange);
+  chkAll?.addEventListener('change', onAllCharsChange);
+  chkInject?.addEventListener('change', onInjectContextChange);
+  btnExport?.addEventListener('click', onExportDataClick);
+  btnClear?.addEventListener('click', onClearDataClick);
+  selMode?.addEventListener('change', onShellModeChange);
+
+  disposers.push(() => {
+    btnOpen?.removeEventListener('click', onOpenClick);
+    btnReset?.removeEventListener('click', onResetOrbClick);
+    chkCurrent?.removeEventListener('change', onCurrentCharChange);
+    chkAll?.removeEventListener('change', onAllCharsChange);
+    chkInject?.removeEventListener('change', onInjectContextChange);
+    btnExport?.removeEventListener('click', onExportDataClick);
+    btnClear?.removeEventListener('click', onClearDataClick);
+    selMode?.removeEventListener('change', onShellModeChange);
+    settingsNode.remove();
+  });
+
+  syncSettingsDrawerUI(buildViewModel());
+}
+
+function attachHostEvents(context) {
+  const eventSource = context?.eventSource;
+  const eventTypes = context?.eventTypes || context?.event_types;
+  if (!eventSource || !eventTypes) return;
+
+  const subscribe = (eventName, handler) => {
+    if (!eventName || typeof eventSource.on !== 'function') return;
+    eventSource.on(eventName, handler);
+    disposers.push(() => {
+      if (typeof eventSource.removeListener === 'function') {
+        eventSource.removeListener(eventName, handler);
+      } else if (typeof eventSource.off === 'function') {
+        eventSource.off(eventName, handler);
+      }
+    });
+  };
+
+  subscribe(eventTypes.CHAT_CHANGED, () => {
+    const ctx = getHostContext();
+    runtimeState.chatState = loadChatState(ctx);
+    runtimeState.statusBanner = null;
+    syncExtensionPrompt();
+    renderAll();
+    hideAllVisibleWeiboMarkup();
+  });
+
+  subscribe(eventTypes.MESSAGE_RECEIVED, (messageId) => {
+    processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
+    hideAllVisibleWeiboMarkup();
+  });
+
+  subscribe(eventTypes.MESSAGE_UPDATED, (messageId) => {
+    processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
+    hideAllVisibleWeiboMarkup();
+  });
+
+  subscribe(eventTypes.MESSAGE_SWIPED, (messageId) => {
+    processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
+    hideAllVisibleWeiboMarkup();
+  });
+
+  subscribe(eventTypes.MESSAGE_DELETED, () => {
+    syncExtensionPrompt();
+    renderAll();
+  });
+
+  subscribe(eventTypes.CHARACTER_MESSAGE_RENDERED, (messageId) => {
+    const doc = globalThis.document;
+    if (doc && typeof messageId === 'number') {
+      const mesEl = doc.querySelector(`#chat .mes[mesid="${messageId}"]`);
+      if (mesEl) hideWeiboMarkupInElement(mesEl);
+    } else {
+      hideAllVisibleWeiboMarkup();
+    }
+  });
+
+  subscribe(eventTypes.GENERATION_STARTED, () => {
+    syncExtensionPrompt();
+  });
+
+  subscribe(eventTypes.GENERATION_ENDED, () => {
+    hideAllVisibleWeiboMarkup();
+  });
+
+  subscribe(eventTypes.GENERATION_STOPPED, () => {
+    hideAllVisibleWeiboMarkup();
+  });
+}
+
+function attachChatDomObserver() {
+  const doc = globalThis.document;
+  if (!doc || typeof MutationObserver !== 'function') return;
+  const chatEl = doc.querySelector('#chat');
+  if (!chatEl) return;
+
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.type === 'characterData') {
+        const mes = mutation.target.parentElement?.closest?.('.mes');
+        if (mes) hideWeiboMarkupInElement(mes);
+      } else if (mutation.addedNodes?.length) {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType === 1) {
+            const mes = node.classList?.contains('mes') ? node : node.closest?.('.mes');
+            if (mes) hideWeiboMarkupInElement(mes);
+          }
+        }
+      }
+    }
+  });
+
+  observer.observe(chatEl, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+
+  disposers.push(() => observer.disconnect());
+}
+
+function initOnce() {
+  if (initialized) return;
+  const doc = globalThis.document;
+  if (!doc?.body) return;
+
+  const context = getHostContext();
+  initialized = true;
+
+  runtimeState.prefs = loadPrefs(context);
+  runtimeState.chatState = loadChatState(context);
+  runtimeState.worldbooks = loadWorldbooks(context);
+  runtimeState.presets = loadOnlinePresets(context);
+
+  const callbacks = createUICallbacks();
+  uiInstance = createCyberPhoneUI(callbacks);
+  uiInstance.mount(doc);
+  disposers.push(() => {
+    if (uiInstance && typeof uiInstance.destroy === 'function') {
+      uiInstance.destroy();
+    }
+    uiInstance = null;
+  });
+
+  attachHostEvents(context);
+  attachChatDomObserver();
+  void mountSettingsDrawer(callbacks);
+
+  syncExtensionPrompt();
+  hideAllVisibleWeiboMarkup();
+  renderAll();
+}
+
+function teardown() {
+  if (runtimeState.statusBannerTimer !== null) {
+    clearTimeout(runtimeState.statusBannerTimer);
+    runtimeState.statusBannerTimer = null;
+  }
+  cancelPendingMetadataSave();
+  clearExtensionPrompt();
+
+  while (disposers.length > 0) {
+    const dispose = disposers.pop();
+    try {
+      dispose();
+    } catch {
+      // Ignore individual cleanup errors.
+    }
+  }
+  initialized = false;
+  isActivated = false;
+}
+
+export function onActivate() {
+  isActivated = true;
+  if (globalThis.document?.readyState === 'complete' || globalThis.document?.readyState === 'interactive') {
+    queueMicrotask(() => {
+      if (isActivated) initOnce();
+    });
+  }
+}
+
+export function onDisable() {
+  teardown();
+}
+
+export function onClean() {
+  teardown();
+}
+
+// Auto-bootstrap for SillyTavern 1.14–1.18+ (compatible whether or not manifest hooks fire)
+function scheduleBootstrap() {
+  if (typeof globalThis.jQuery === 'function') {
+    globalThis.jQuery(() => {
+      initOnce();
+    });
+  } else if (globalThis.document) {
+    if (globalThis.document.readyState === 'loading') {
+      globalThis.document.addEventListener('DOMContentLoaded', initOnce, { once: true });
+    } else {
+      initOnce();
+    }
+  }
+
+  const ctx = getHostContext();
+  const appReady = ctx?.eventTypes?.APP_READY || ctx?.event_types?.APP_READY;
+  if (ctx?.eventSource && appReady && typeof ctx.eventSource.on === 'function') {
+    ctx.eventSource.on(appReady, initOnce);
+  }
+}
+
+if (typeof globalThis.window !== 'undefined' && typeof globalThis.document !== 'undefined') {
+  scheduleBootstrap();
+}
+
+export { EXTENSION_ID };

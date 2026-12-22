@@ -1,0 +1,1950 @@
+/* ==========================================================================
+   赛博小手机 (Cyber Phone) · X (Twitter) 社交子应用样式
+   全量作用域严格限定在 #st-cyber-phone-root .st-cp-x*，100% 流式 Flex 布局。
+   支持 iOS X 原生 Lights Out 纯黑夜间模式与纯净白日间模式。
+   ========================================================================== */
+
+/* ---------- 日间主题（Crisp Pure White Day Theme） ---------- */
+#st-cyber-phone-root .st-cp-x,
+#st-cyber-phone-root[data-cp-theme="day"] .st-cp-x {
+  --x-bg: #ffffff;
+  --x-elevated: #f7f9f9;
+  --x-text: #0f1419;
+  --x-secondary: #536471;
+  --x-border: #eff3f4;
+  --x-blue: #1d9bf0;
+  --x-gold: #e5a000;
+  --x-pink: #f91880;
+  --x-green: #00ba7c;
+  --x-amber: #d97706;
+  --x-amber-bg: rgba(245, 158, 11, 0.12);
+  --x-amber-border: rgba(217, 119, 6, 0.28);
+  --x-hover: rgba(15, 20, 25, 0.05);
+  --x-blue-soft: rgba(29, 155, 240, 0.11);
+  --x-pink-soft: rgba(249, 24, 128, 0.11);
+  --x-green-soft: rgba(0, 186, 124, 0.11);
+  --x-unread-bg: rgba(29, 155, 240, 0.06);
+  --x-header-glass: rgba(255, 255, 255, 0.88);
+  --x-backdrop: rgba(15, 20, 25, 0.46);
+  --x-contrast-bg: #0f1419;
+  --x-contrast-fg: #ffffff;
+  --x-seg-bg: rgba(15, 20, 25, 0.07);
+  --x-seg-on: #ffffff;
+  --x-error-bg: #fef2f2;
+  --x-error-border: #fecaca;
+  --x-error-ink: #b91c1c;
+  --x-scroll-thumb: rgba(83, 100, 113, 0.26);
+  color-scheme: light;
+}
+
+/* ---------- 夜间主题（OLED Pure Black Lights Out Theme） ---------- */
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-x {
+  --x-bg: #000000;
+  --x-elevated: #16181c;
+  --x-text: #e7e9ea;
+  --x-secondary: #71767b;
+  --x-border: #2f3336;
+  --x-blue: #1d9bf0;
+  --x-gold: #ffd400;
+  --x-pink: #f91880;
+  --x-green: #00ba7c;
+  --x-amber: #fbbf24;
+  --x-amber-bg: rgba(251, 191, 36, 0.13);
+  --x-amber-border: rgba(251, 191, 36, 0.32);
+  --x-hover: rgba(231, 233, 234, 0.06);
+  --x-blue-soft: rgba(29, 155, 240, 0.14);
+  --x-pink-soft: rgba(249, 24, 128, 0.14);
+  --x-green-soft: rgba(0, 186, 124, 0.14);
+  --x-unread-bg: rgba(29, 155, 240, 0.09);
+  --x-header-glass: rgba(0, 0, 0, 0.84);
+  --x-backdrop: rgba(91, 112, 131, 0.42);
+  --x-contrast-bg: #eff3f4;
+  --x-contrast-fg: #0f1419;
+  --x-seg-bg: rgba(231, 233, 234, 0.12);
+  --x-seg-on: #2c2f36;
+  --x-error-bg: #2c1216;
+  --x-error-border: #6e2430;
+  --x-error-ink: #fda4af;
+  --x-scroll-thumb: rgba(113, 118, 123, 0.34);
+  color-scheme: dark;
+}
+
+/* ---------- 根容器与基础重置 ---------- */
+#st-cyber-phone-root .st-cp-x {
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--x-bg);
+  color: var(--x-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+#st-cyber-phone-root .st-cp-x *,
+#st-cyber-phone-root .st-cp-x *::before,
+#st-cyber-phone-root .st-cp-x *::after {
+  box-sizing: border-box;
+}
+
+#st-cyber-phone-root .st-cp-x svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-x button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-x button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-x button:focus-visible,
+#st-cyber-phone-root .st-cp-x input:focus-visible,
+#st-cyber-phone-root .st-cp-x textarea:focus-visible {
+  --cp-inp-outline: 2px solid var(--x-blue);
+  --cp-inp-outline-offset: -2px;
+  outline: 2px solid var(--x-blue);
+  outline-offset: -2px;
+}
+
+#st-cyber-phone-root .st-cp-x [hidden] {
+  display: none !important;
+}
+
+@keyframes st-cp-x-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- 顶部紧凑 44px Header ---------- */
+#st-cyber-phone-root .st-cp-x-topbar {
+  flex: 0 0 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--x-header-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--x-border);
+  position: relative;
+  z-index: 12;
+}
+
+#st-cyber-phone-root .st-cp-x-topbar-left,
+#st-cyber-phone-root .st-cp-x-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  z-index: 1;
+}
+
+#st-cyber-phone-root .st-cp-x-topbar-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-x-nav-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 2px;
+}
+
+#st-cyber-phone-root .st-cp-x-nav-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.25px;
+  color: var(--x-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-nav-sub {
+  font-size: 11px;
+  line-height: 1.15;
+  color: var(--x-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-logo {
+  color: var(--x-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#st-cyber-phone-root .st-cp-x-iconbtn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--x-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+  transition: background 0.2s ease, color 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-iconbtn--ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+#st-cyber-phone-root .st-cp-x-iconbtn:hover:not(:disabled) {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-iconbtn:active:not(:disabled) {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-x-iconbtn.is-spinning svg {
+  animation: st-cp-x-spin 0.9s linear infinite;
+  color: var(--x-blue);
+}
+
+/* ---------- 顶部账号切换胶囊（Viewer Avatar Pill） ---------- */
+#st-cyber-phone-root .st-cp-x-account-pill {
+  position: relative;
+  height: 30px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-elevated);
+  color: var(--x-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 108px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-account-pill:hover {
+  background: var(--x-hover);
+  border-color: var(--x-blue);
+}
+
+#st-cyber-phone-root .st-cp-x-account-pill.is-priv {
+  border-color: var(--x-amber-border);
+  background: var(--x-amber-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-account-pill-label {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--x-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-account-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--x-amber);
+  flex: none;
+}
+
+/* ---------- 圆形单字头像（严禁折行） ---------- */
+#st-cyber-phone-root .st-cp-x-avatar {
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+#st-cyber-phone-root .st-cp-x-avatar > span {
+  display: block;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-avatar-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  flex: none;
+}
+
+/* ---------- 首页 For you | Following | 🔒 锁推圈 下划线导航条 ---------- */
+#st-cyber-phone-root .st-cp-x-subtabs {
+  flex: 0 0 40px;
+  height: 40px;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--x-border);
+  background: var(--x-bg);
+  z-index: 10;
+}
+
+#st-cyber-phone-root .st-cp-x-subtab {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: var(--x-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-subtab:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-subtab.is-active {
+  color: var(--x-text);
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-subtab-inner {
+  position: relative;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-subtab.is-active .st-cp-x-subtab-inner::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--x-blue);
+}
+
+/* ---------- 主滚动区 & 状态横幅 ---------- */
+#st-cyber-phone-root .st-cp-x-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--x-scroll-thumb) transparent;
+}
+
+#st-cyber-phone-root .st-cp-x-feed-pad {
+  padding-bottom: 72px;
+}
+
+#st-cyber-phone-root .st-cp-x-banner {
+  margin: 8px 12px 4px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-banner--loading {
+  background: var(--x-elevated);
+  border: 1px solid var(--x-border);
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-banner--error {
+  background: var(--x-error-bg);
+  border: 1px solid var(--x-error-border);
+  color: var(--x-error-ink);
+}
+
+#st-cyber-phone-root .st-cp-x-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--x-border);
+  border-top-color: var(--x-blue);
+  flex: none;
+  animation: st-cp-x-spin 0.8s linear infinite;
+}
+
+/* ---------- 锁推圈顶部身份状态条 ---------- */
+#st-cyber-phone-root .st-cp-x-lock-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--x-elevated);
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-lock-strip-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-lock-strip-btn {
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-bg);
+  color: var(--x-blue);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ---------- 推文行（Tweet Row）与垂直串推连线 ---------- */
+#st-cyber-phone-root .st-cp-x-tweet {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px 9px;
+  border-bottom: 1px solid var(--x-border);
+  background: var(--x-bg);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-tweet:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-tweet.is-thread-connected {
+  border-bottom-color: transparent;
+  padding-bottom: 3px;
+}
+
+#st-cyber-phone-root .st-cp-x-tweet.is-thread-continuation {
+  padding-top: 3px;
+}
+
+#st-cyber-phone-root .st-cp-x-gutter {
+  width: 38px;
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-x-thread-line {
+  width: 2px;
+  flex: 1 1 auto;
+  min-height: 16px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---------- 单行作者头部与认证/锁推/秒删标签 ---------- */
+#st-cyber-phone-root .st-cp-x-author-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+#st-cyber-phone-root .st-cp-x-author-name {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 750;
+  color: var(--x-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 48%;
+  flex: 0 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-x-author-name:hover {
+  text-decoration: underline;
+}
+
+#st-cyber-phone-root .st-cp-x-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-x-badge--blue {
+  color: var(--x-blue);
+}
+
+#st-cyber-phone-root .st-cp-x-badge--gold {
+  color: var(--x-gold);
+}
+
+#st-cyber-phone-root .st-cp-x-lock-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--x-text);
+  opacity: 0.88;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-x-author-meta {
+  color: var(--x-secondary);
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-x-flairs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+#st-cyber-phone-root .st-cp-x-snap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--x-amber-bg);
+  border: 1px solid var(--x-amber-border);
+  color: var(--x-amber);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+#st-cyber-phone-root .st-cp-x-thread-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--x-blue-soft);
+  color: var(--x-blue);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+/* ---------- 推文正文、话题实体高亮与双语翻译切换 ---------- */
+#st-cyber-phone-root .st-cp-x-body-wrap {
+  margin-top: 3px;
+}
+
+#st-cyber-phone-root .st-cp-x-text {
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: var(--x-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-entity {
+  color: var(--x-blue);
+  font-weight: 500;
+}
+
+#st-cyber-phone-root .st-cp-x-translate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  color: var(--x-blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-x-translate-btn:hover {
+  text-decoration: underline;
+}
+
+#st-cyber-phone-root .st-cp-x-translation-box {
+  margin-top: 5px;
+  padding: 7px 9px;
+  border-left: 2.5px solid var(--x-blue);
+  border-radius: 0 8px 8px 0;
+  background: var(--x-elevated);
+  font-size: 13.5px;
+  line-height: 1.46;
+  color: var(--x-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 5-Tone 电影感圆角媒体场景卡（14px Radius） ---------- */
+#st-cyber-phone-root .st-cp-x-media-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-media-grid.is-multi {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#st-cyber-phone-root .st-cp-x-media-card {
+  position: relative;
+  width: 100%;
+  min-height: 144px;
+  border: 1px solid var(--x-border);
+  border-radius: 14px;
+  overflow: hidden;
+  padding: 0;
+  background: var(--x-elevated);
+  text-align: left;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-x-media-card img {
+  width: 100%;
+  max-height: 230px;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-x-media-fallback {
+  position: relative;
+  width: 100%;
+  min-height: 144px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 13px 13px;
+  color: #f8fafc;
+  background:
+    radial-gradient(circle at 84% 16%, rgba(29, 155, 240, 0.24), transparent 54%),
+    linear-gradient(150deg, #0f172a 0%, #1e293b 56%, #0b1120 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-media-card[data-scene-tone="1"] .st-cp-x-media-fallback {
+  background:
+    radial-gradient(circle at 80% 18%, rgba(251, 191, 36, 0.2), transparent 54%),
+    linear-gradient(150deg, #23191b 0%, #3d2a2d 56%, #181113 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-media-card[data-scene-tone="2"] .st-cp-x-media-fallback {
+  background:
+    radial-gradient(circle at 78% 18%, rgba(52, 211, 153, 0.18), transparent 52%),
+    linear-gradient(150deg, #102421 0%, #1e3c37 56%, #0b1917 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-media-card[data-scene-tone="3"] .st-cp-x-media-fallback {
+  background:
+    radial-gradient(circle at 82% 20%, rgba(192, 132, 252, 0.22), transparent 54%),
+    linear-gradient(150deg, #1d1630 0%, #31254f 56%, #130e21 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-media-card[data-scene-tone="4"] .st-cp-x-media-fallback {
+  background:
+    radial-gradient(circle at 76% 18%, rgba(244, 114, 182, 0.2), transparent 52%),
+    linear-gradient(150deg, #271722 0%, #422538 56%, #1a0f17 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-media-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-x-media-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.35px;
+}
+
+#st-cyber-phone-root .st-cp-x-media-caption {
+  font-size: 12.8px;
+  font-weight: 500;
+  line-height: 1.46;
+  color: rgba(248, 250, 252, 0.96);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.52);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 引用推文嵌套卡片（Quote Post Card） ---------- */
+#st-cyber-phone-root .st-cp-x-quote-card {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--x-border);
+  border-radius: 12px;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-card:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-quote-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-author {
+  font-weight: 750;
+  color: var(--x-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-meta {
+  color: var(--x-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-text {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--x-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-media-tag {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--x-elevated);
+  border: 1px solid var(--x-border);
+  color: var(--x-secondary);
+  font-size: 11.5px;
+  max-width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-x-quote-media-tag > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- X 社区注释（Readers added context · 读者添加了背景信息） ---------- */
+#st-cyber-phone-root .st-cp-x-note {
+  margin-top: 8px;
+  border: 1px solid var(--x-border);
+  border-radius: 12px;
+  background: var(--x-elevated);
+  overflow: hidden;
+  cursor: default;
+}
+
+#st-cyber-phone-root .st-cp-x-note-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 6px;
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-note-icon {
+  color: var(--x-blue);
+  display: inline-flex;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-x-note-body {
+  padding: 8px 10px;
+  font-size: 12.8px;
+  line-height: 1.44;
+  color: var(--x-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-note-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px 7px;
+  border-top: 1px solid var(--x-border);
+  font-size: 11px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-note-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-x-note-rate-btn {
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-bg);
+  color: var(--x-text);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1.5px 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-note-rate-btn.is-selected {
+  border-color: var(--x-blue);
+  background: var(--x-blue-soft);
+  color: var(--x-blue);
+}
+
+/* ---------- 5 图标互动栏（Reply / Repost / Like / Views / Bookmark） ---------- */
+#st-cyber-phone-root .st-cp-x-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  margin-top: 7px;
+  margin-left: -6px;
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 999px;
+  color: var(--x-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--reply:hover,
+#st-cyber-phone-root .st-cp-x-action-btn--views:hover {
+  color: var(--x-blue);
+  background: var(--x-blue-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--repost:hover,
+#st-cyber-phone-root .st-cp-x-action-btn--repost.is-active {
+  color: var(--x-green);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--repost:hover {
+  background: var(--x-green-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--like:hover,
+#st-cyber-phone-root .st-cp-x-action-btn--like.is-active {
+  color: var(--x-pink);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--like:hover {
+  background: var(--x-pink-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--bookmark:hover,
+#st-cyber-phone-root .st-cp-x-action-btn--bookmark.is-active {
+  color: var(--x-blue);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--bookmark:hover {
+  background: var(--x-blue-soft);
+}
+
+/* ---------- Explore 全球与娱乐趋势榜 ---------- */
+#st-cyber-phone-root .st-cp-x-search-wrap {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--x-border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-search-box {
+  flex: 1 1 auto;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--x-elevated);
+  border: 1px solid var(--x-border);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-search-input {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--x-text);
+  font: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-x-search-input::placeholder {
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-hero-trend {
+  position: relative;
+  padding: 18px 14px 14px;
+  border-bottom: 1px solid var(--x-border);
+  background:
+    radial-gradient(circle at 86% 20%, rgba(29, 155, 240, 0.28), transparent 55%),
+    linear-gradient(145deg, #0d1522 0%, #162338 60%, #0a0f18 100%);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-x-hero-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: #7dd3fc;
+  text-transform: uppercase;
+}
+
+#st-cyber-phone-root .st-cp-x-hero-topic {
+  margin-top: 4px;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+#st-cyber-phone-root .st-cp-x-hero-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: rgba(241, 245, 249, 0.86);
+}
+
+#st-cyber-phone-root .st-cp-x-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 12px 7px;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-trend-row {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--x-border);
+  background: transparent;
+  padding: 10px 12px;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-trend-row:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-trend-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-x-trend-meta {
+  font-size: 11.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-trend-topic {
+  margin-top: 2px;
+  font-size: 14.5px;
+  font-weight: 750;
+  color: var(--x-text);
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-trend-summary {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-trend-count {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-topic-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--x-elevated);
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12.5px;
+}
+
+/* ---------- Notifications 通知页（含 🔒 锁推小号关注请求批准/忽略） ---------- */
+#st-cyber-phone-root .st-cp-x-notif-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-text-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  color: var(--x-blue);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+#st-cyber-phone-root .st-cp-x-notif-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--x-border);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-notif-row:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-row.is-unread {
+  background: var(--x-unread-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-kind {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--x-elevated);
+  color: var(--x-blue);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-kind--like {
+  color: var(--x-pink);
+  background: var(--x-pink-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-kind--repost {
+  color: var(--x-green);
+  background: var(--x-green-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-kind--lock_request,
+#st-cyber-phone-root .st-cp-x-notif-kind--deleted_catch {
+  color: var(--x-amber);
+  background: var(--x-amber-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-notif-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-x-notif-actor-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-x-notif-text {
+  margin-top: 4px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--x-text);
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-notif-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-btn-approve {
+  height: 28px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--x-blue);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-btn-reject {
+  height: 28px;
+  padding: 0 13px;
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--x-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+/* ---------- Profile 个人主页（公开蓝标大号 / 🔒 锁推私密小号 / NPC） ---------- */
+#st-cyber-phone-root .st-cp-x-profile-banner {
+  height: 92px;
+  background:
+    radial-gradient(circle at 80% 25%, rgba(29, 155, 240, 0.35), transparent 58%),
+    linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #090d16 100%);
+  position: relative;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-banner.is-priv {
+  background:
+    radial-gradient(circle at 80% 25%, rgba(251, 191, 36, 0.25), transparent 58%),
+    linear-gradient(135deg, #1f1726 0%, #31233c 55%, #120d17 100%);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-card {
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-top-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-top: -28px;
+  margin-bottom: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-avatar-ring {
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--x-bg);
+  display: inline-flex;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-cta-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-x-outline-pill {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-bg);
+  color: var(--x-text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-x-outline-pill:hover {
+  background: var(--x-hover);
+}
+
+#st-cyber-phone-root .st-cp-x-follow-pill {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--x-contrast-bg);
+  color: var(--x-contrast-fg);
+  font-size: 12.5px;
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-follow-pill.is-following {
+  background: transparent;
+  color: var(--x-text);
+  border-color: var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-handle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 1px;
+  font-size: 13px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-follows-you-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--x-elevated);
+  border: 1px solid var(--x-border);
+  color: var(--x-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-bio {
+  margin-top: 8px;
+  font-size: 13.5px;
+  line-height: 1.44;
+  color: var(--x-text);
+  white-space: pre-wrap;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-x-profile-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-profile-stats strong {
+  color: var(--x-text);
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-protected-wall {
+  padding: 28px 20px;
+  text-align: center;
+}
+
+/* ---------- Post Detail 推文详情与楼中楼回复 + 秒回/推剧情切换 ---------- */
+#st-cyber-phone-root .st-cp-x-detail-card {
+  padding: 12px;
+  border-bottom: 1px solid var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+#st-cyber-phone-root .st-cp-x-detail-author-col {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-x-detail-text {
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--x-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-x-detail-time {
+  margin-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-detail-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--x-border);
+  font-size: 12.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-detail-stats strong {
+  color: var(--x-text);
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-reply-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-reply-row.is-nested {
+  padding-left: 34px;
+  background: var(--x-elevated);
+}
+
+#st-cyber-phone-root .st-cp-x-reply-composer {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--x-border);
+  background: var(--x-bg);
+  padding: 7px 10px 8px;
+  z-index: 14;
+}
+
+#st-cyber-phone-root .st-cp-x-reply-target-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-reply-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-x-reply-input {
+  --cp-inp-bg: var(--x-elevated);
+  --cp-inp-border: 1px solid var(--x-border);
+  --cp-inp-radius: 999px;
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 33px;
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-elevated);
+  color: var(--x-text);
+  padding: 0 12px;
+  font: inherit;
+  font-size: 13px;
+}
+
+#st-cyber-phone-root .st-cp-x-reply-input::placeholder {
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--x-seg-bg);
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-x-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--x-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-mode-btn.is-active {
+  background: var(--x-seg-on);
+  color: var(--x-text);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-x-mode-btn.is-active {
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+}
+
+#st-cyber-phone-root .st-cp-x-primary-btn {
+  min-height: 31px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--x-blue);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 750;
+  white-space: nowrap;
+  flex: none;
+  transition: filter 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-primary-btn:active:not(:disabled) {
+  scale: 0.95;
+}
+
+/* ---------- 悬浮发推按钮（FAB）与底部 4-Tab 导航栏 ---------- */
+#st-cyber-phone-root .st-cp-x-fab {
+  position: absolute;
+  right: 14px;
+  bottom: 60px;
+  width: 48px;
+  height: 48px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--x-blue);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(29, 155, 240, 0.42);
+  z-index: 20;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-fab:hover {
+  filter: brightness(1.06);
+}
+
+#st-cyber-phone-root .st-cp-x-tabbar {
+  flex: 0 0 48px;
+  height: 48px;
+  display: flex;
+  align-items: stretch;
+  border-top: 1px solid var(--x-border);
+  background: var(--x-bg);
+  z-index: 15;
+}
+
+#st-cyber-phone-root .st-cp-x-tab {
+  flex: 1 1 0;
+  border: 0;
+  background: transparent;
+  color: var(--x-secondary);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  position: relative;
+  padding: 0;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-x-tab.is-active {
+  color: var(--x-text);
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-x-tab-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#st-cyber-phone-root .st-cp-x-tab-badge {
+  position: absolute;
+  top: -4px;
+  right: -9px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--x-blue);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 750;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* ---------- 容器内弹层与底部抽屉（Strictly inside .st-cp-x, z-index: 40） ---------- */
+#st-cyber-phone-root .st-cp-x-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--x-backdrop);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+#st-cyber-phone-root .st-cp-x-overlay--full {
+  justify-content: stretch;
+  background: var(--x-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-sheet {
+  background: var(--x-bg);
+  border-top: 1px solid var(--x-border);
+  border-radius: 18px 18px 0 0;
+  padding: 8px 14px 16px;
+  max-height: 86%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.32);
+}
+
+#st-cyber-phone-root .st-cp-x-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--x-border);
+  margin: 2px auto 12px;
+}
+
+#st-cyber-phone-root .st-cp-x-sheet-title {
+  margin: 0 0 10px;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--x-text);
+}
+
+/* 账号切换卡片（公开蓝标大号 <-> 🔒 锁推私密小号） */
+#st-cyber-phone-root .st-cp-x-account-card {
+  width: 100%;
+  border: 1px solid var(--x-border);
+  border-radius: 14px;
+  background: var(--x-elevated);
+  padding: 10px 11px;
+  margin-bottom: 8px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transition: border-color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-account-card.is-active {
+  border-color: var(--x-blue);
+  background: var(--x-blue-soft);
+}
+
+#st-cyber-phone-root .st-cp-x-account-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-x-account-card-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 750;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-account-card-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--x-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-x-check-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--x-blue);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+/* Repost / Quote 菜单项 */
+#st-cyber-phone-root .st-cp-x-menu-item {
+  width: 100%;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  padding: 11px 10px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-menu-item:hover {
+  background: var(--x-hover);
+}
+
+/* ---------- 多推串推发推器（Multi-Tweet Thread Composer） ---------- */
+#st-cyber-phone-root .st-cp-x-composer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--x-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-composer-top {
+  flex: 0 0 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--x-border);
+}
+
+#st-cyber-phone-root .st-cp-x-composer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 12px 16px;
+}
+
+#st-cyber-phone-root .st-cp-x-composer-acct-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+#st-cyber-phone-root .st-cp-x-acct-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--x-border);
+  border-radius: 999px;
+  background: var(--x-elevated);
+  color: var(--x-secondary);
+  font-size: 11.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-x-acct-chip.is-active {
+  border-color: var(--x-blue);
+  background: var(--x-blue-soft);
+  color: var(--x-blue);
+}
+
+#st-cyber-phone-root .st-cp-x-thread-draft-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+#st-cyber-phone-root .st-cp-x-draft-col {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-x-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-draft-textarea {
+  --cp-inp-bg: var(--x-elevated);
+  --cp-inp-border: 1px solid var(--x-border);
+  --cp-inp-radius: 12px;
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
+  width: 100%;
+  min-height: 72px;
+  border: 1px solid var(--x-border);
+  border-radius: 12px;
+  background: var(--x-elevated);
+  color: var(--x-text);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.42;
+  resize: vertical;
+}
+
+#st-cyber-phone-root .st-cp-x-draft-textarea::placeholder {
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-add-thread-btn {
+  margin-top: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px dashed var(--x-blue);
+  border-radius: 999px;
+  background: var(--x-blue-soft);
+  color: var(--x-blue);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-x-composer-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--x-border);
+  background: var(--x-bg);
+}
+
+#st-cyber-phone-root .st-cp-x-field-group {
+  margin-top: 10px;
+}
+
+#st-cyber-phone-root .st-cp-x-field-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-input {
+  --cp-inp-bg: var(--x-elevated);
+  --cp-inp-border: 1px solid var(--x-border);
+  --cp-inp-radius: 10px;
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--x-border);
+  border-radius: 10px;
+  background: var(--x-elevated);
+  color: var(--x-text);
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* ---------- 媒体灯箱（Media Lightbox inside .st-cp-x） ---------- */
+#st-cyber-phone-root .st-cp-x-lightbox {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  background: rgba(0, 0, 0, 0.94);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px;
+}
+
+#st-cyber-phone-root .st-cp-x-lightbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-x-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 4px;
+}
+
+#st-cyber-phone-root .st-cp-x-lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 12px;
+  object-fit: contain;
+}
+
+#st-cyber-phone-root .st-cp-x-lightbox-card {
+  width: 100%;
+  padding: 18px 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: linear-gradient(155deg, #111827 0%, #1e293b 60%, #0f172a 100%);
+  font-size: 14px;
+  line-height: 1.55;
+  color: #f8fafc;
+}
+
+#st-cyber-phone-root .st-cp-x-lightbox-caption {
+  font-size: 12.5px;
+  line-height: 1.44;
+  color: rgba(241, 245, 249, 0.86);
+}
+
+/* ---------- 空状态 ---------- */
+#st-cyber-phone-root .st-cp-x-empty {
+  padding: 36px 20px;
+  text-align: center;
+}
+
+#st-cyber-phone-root .st-cp-x-empty-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--x-text);
+}
+
+#st-cyber-phone-root .st-cp-x-empty-sub {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--x-secondary);
+}
+
+#st-cyber-phone-root .st-cp-x-empty-cta {
+  margin-top: 14px;
+}

@@ -1,0 +1,6773 @@
+/**
+ * 赛博小手机 (Cyber Phone) · 前端 UI 层
+ *
+ * 纯原生 ES Module，无任何框架依赖。
+ * 安全约定：
+ *   - 所有动态文本（正文、昵称、话题、简介、报错、角色名、用户名……）只经由
+ *     textContent / createTextNode / setAttribute 写入，绝不拼进 innerHTML。
+ *   - 图标只用 createElementNS 构造的静态 SVG。
+ * 打包约定：本文件顶层只声明一个导出函数，内部全部闭包化，方便预览构建脚本拼接成单个 IIFE。
+ */
+import { createRedditSubApp } from './reddit-ui.js';
+import { createFacebookSubApp } from './facebook-ui.js';
+import { createLiveSubApp } from './live-ui.js';
+import { createXSubApp } from './x-ui.js';
+import { createWeChatSubApp } from './wechat-ui.js';
+import { createContactsSubApp } from './contacts-ui.js';
+import { createAiSubApp } from './ai-ui.js';
+import { NATIVE_APP_ICONS } from './app-icons.js';
+import {
+  sanitizeIMessageImageUrl,
+  parseIMessageImageContent,
+  VALID_IMESSAGE_CURRENCIES,
+  formatIMessageShareToken,
+  parseIMessageShareContent,
+  formatIMessageMoneyToken,
+  parseIMessageMoneyContent,
+  parseIMessageMoneyReceipt,
+} from '../core/imessage-protocol.js';
+
+export function createCyberPhoneUI(callbacks) {
+  const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ROOT_ID = 'st-cyber-phone-root';
+  const ORB_ID = 'st-cyber-phone-orb';
+  const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'wallet', 'appstore', 'contacts', 'settings'];
+  const TOGGLEABLE_APPS = ['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai'];
+  const WEIBO_TABS = ['feed', 'hot', 'mutual', 'me'];
+  const RELATIONS = ['mutual', 'following', 'follower', 'none'];
+  const MUTUAL_FILTERS = ['mutual', 'following', 'follower'];
+  const RELATION_DELIVERY = ['local', 'silent_refresh'];
+  const WB_APPS = [
+    ['weibo', '微博'],
+    ['wechat', '微信'],
+    ['imessage', '信息'],
+    ['facebook', 'Facebook'],
+    ['forum', 'Reddit'],
+    ['live', 'TikTok'],
+    ['x', 'X'],
+    ['contacts', '通讯录'],
+    ['ai', 'AI 助手'],
+  ];
+  const WB_APP_IDS = WB_APPS.map(([id]) => id);
+  const PRESET_SCOPES = [
+    ['global', '线上全局'],
+    ['weibo', '微博'],
+    ['wechat', '微信'],
+    ['imessage', '信息'],
+    ['facebook', 'Facebook'],
+    ['forum', 'Reddit'],
+    ['live', 'TikTok'],
+    ['x', 'X'],
+    ['contacts', '通讯录'],
+    ['ai', 'AI 助手'],
+  ];
+  const PRESET_SCOPE_IDS = PRESET_SCOPES.map(([id]) => id);
+  const SHELL_POS_KEY = 'st_cyber_phone_shell_pos_v1';
+  const SHELL_POS_LEGACY_KEY = 'st_cp_shell_pos_v1';
+  const BASE_SHELL_W = 385;
+  const BASE_SHELL_H = 780;
+  const MIN_SHELL_SCALE = 0.52;
+  const MAX_SHELL_SCALE = 1.45;
+  const RESIZE_DIRS = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
+  const ORB_SIZE = 56;
+  const POST_MAX = 500;
+  const COMMENT_MAX = 200;
+  const DELIVERY = ['silent_refresh', 'story_turn'];
+  const WEEKDAYS = '日一二三四五六';
+
+  /* ------------------------------------------------------------------ *
+   * 基础工具
+   * ------------------------------------------------------------------ */
+  function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  function str(v, fb = '') {
+    if (typeof v === 'string') return v;
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    return fb;
+  }
+  function num(v) {
+    let n = NaN;
+    if (typeof v === 'number') n = v;
+    else if (typeof v === 'string' && v.trim() !== '') n = Number(v.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  function oneOf(v, list, fb) { return list.includes(v) ? v : fb; }
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function trim1(x) { return (Math.round(x * 10) / 10).toFixed(1).replace(/\.0$/, ''); }
+  function fmtCount(v, emptyLabel) {
+    const n = num(v);
+    if (n === null) return emptyLabel != null ? emptyLabel : '—';
+    if (n === 0 && emptyLabel != null) return emptyLabel;
+    const a = Math.abs(n);
+    if (a >= 1e8) return `${trim1(n / 1e8)}亿`;
+    if (a >= 1e4) return `${trim1(n / 1e4)}万`;
+    return String(Math.round(n));
+  }
+  function firstChar(s, fb) {
+    const t = str(s).replace(/^[@#\s]+/, '').trim();
+    return t ? Array.from(t)[0] : fb;
+  }
+  function hashIndex(s, mod) {
+    let h = 0;
+    const t = str(s);
+    for (let i = 0; i < t.length; i += 1) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+    return h % mod;
+  }
+  function normalizeTag(t) {
+    const s = str(t).trim().replace(/^#+/, '').replace(/#+$/, '').trim();
+    return s ? `#${s}#` : '';
+  }
+  const CURRENCY_LIST = Array.isArray(VALID_IMESSAGE_CURRENCIES) && VALID_IMESSAGE_CURRENCIES.length
+    ? VALID_IMESSAGE_CURRENCIES
+    : ['¥', '$', '€', '£'];
+  const SHARE_APP_LABELS = {
+    weibo: '微博',
+    wechat: '朋友圈',
+    forum: 'Reddit',
+    facebook: 'Facebook',
+    x: 'X',
+    live: 'TikTok LIVE',
+  };
+
+  function stripTag(t) { return str(t).replace(/^#+/, '').replace(/#+$/, ''); }
+  function formatIMessagePreviewLabel(rawText, hasImageUrl) {
+    const t = str(rawText).trim();
+    if (t) {
+      const share = typeof parseIMessageShareContent === 'function' ? parseIMessageShareContent(t) : null;
+      if (share && share.isShare) {
+        const label = share.appLabel || SHARE_APP_LABELS[share.appId] || '动态';
+        return `[分享] ${label}${share.author ? ` · ${share.author}` : ''}`;
+      }
+      const money = typeof parseIMessageMoneyContent === 'function' ? parseIMessageMoneyContent(t) : null;
+      if (money && money.isMoney) {
+        if (money.kind === 'redpacket') return `[红包] ${money.note || money.displayAmount}`;
+        return `[转账] ${money.displayAmount}`;
+      }
+      const receipt = typeof parseIMessageMoneyReceipt === 'function' ? parseIMessageMoneyReceipt(t) : null;
+      if (receipt && receipt.isReceipt) {
+        return `[回执] ${receipt.action === 'returned' ? '已退回' : '已收款'}`;
+      }
+    }
+    const parsed = parseIMessageImageContent(t);
+    if (parsed.isImage) return `[图片] ${parsed.caption}`;
+    if (hasImageUrl) return t ? `[图片] ${t}` : '[图片] 照片';
+    return t;
+  }
+  function errText(err, fb) {
+    let t = '';
+    if (typeof err === 'string') t = err;
+    else if (err && typeof err.message === 'string') t = err.message;
+    t = t.trim();
+    if (!t) return fb;
+    return t.length > 120 ? `${t.slice(0, 118)}…` : t;
+  }
+  function safeGetState() {
+    try { return typeof cb.getState === 'function' ? cb.getState() : null; } catch (_) { return null; }
+  }
+  function nowMs() { return (win && win.performance && win.performance.now) ? win.performance.now() : Date.now(); }
+
+  /* ------------------------------------------------------------------ *
+   * ViewModel 归一化：任何残缺/畸形输入都不会让 UI 崩掉
+   * ------------------------------------------------------------------ */
+  function normAccount(a, mode) {
+    const o = isObj(a) ? a : {};
+    return {
+      handle: str(o.handle),
+      verifyType: oneOf(o.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),
+      verifyLabel: str(o.verifyLabel),
+      bio: str(o.bio),
+      followers: num(o.followers),
+      following: num(o.following),
+      followerDeltaText: str(o.followerDeltaText),
+      initializedFromPersona: o.initializedFromPersona === true,
+      mode,
+    };
+  }
+  const HOT_BADGES = ['爆', '沸', '热', '新'];
+  function normHot(x, i) {
+    if (!isObj(x)) return null;
+    const rawTag = str(x.tag).trim();
+    const strippedRawTag = stripTag(rawTag).trim();
+    const rawTagIsBadge = HOT_BADGES.includes(strippedRawTag);
+    const explicitBadge = stripTag(str(x.badge !== undefined ? x.badge : (x.label !== undefined ? x.label : x.flag))).trim();
+    const badge = HOT_BADGES.includes(explicitBadge)
+      ? explicitBadge
+      : (rawTagIsBadge ? strippedRawTag : '');
+
+    let topic = (!rawTagIsBadge && strippedRawTag) ? normalizeTag(strippedRawTag) : '';
+    if (!topic) {
+      for (const cand of [x.title, x.topic, x.keyword, x.word, x.name]) {
+        const sc = stripTag(str(cand)).trim();
+        if (sc && !HOT_BADGES.includes(sc)) {
+          topic = normalizeTag(sc);
+          break;
+        }
+      }
+    }
+    if (!topic) return null;
+    return {
+      rank: num(x.rank) !== null ? Math.max(1, Math.round(num(x.rank))) : i + 1,
+      tag: topic,
+      heat: str(x.heat),
+      badge,
+    };
+  }
+  function normComment(c, i, postId) {
+    if (!isObj(c)) return null;
+    return {
+      id: str(c.id) || `${postId}_c${i}`,
+      authorName: str(c.authorName) || '匿名网友',
+      badgeText: str(c.badgeText),
+      content: str(c.content),
+      likes: num(c.likes),
+      isPlayerReply: c.isPlayerReply === true,
+      accountMode: oneOf(c.accountMode, ['main', 'alt'], ''),
+    };
+  }
+  function normContact(c, i, mode) {
+    if (!isObj(c)) return null;
+    const name = str(c.name).trim();
+    if (!name) return null;
+    return {
+      id: str(c.id) || `${mode}_contact_${i}`,
+      name,
+      handle: str(c.handle),
+      avatarText: str(c.avatarText),
+      verifyType: oneOf(c.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),
+      badgeText: str(c.badgeText),
+      bio: str(c.bio),
+      relationNote: str(c.relationNote),
+      followers: num(c.followers),
+      relation: oneOf(c.relation, RELATIONS, 'none'),
+    };
+  }
+  function normPost(p, i) {
+    if (!isObj(p)) return null;
+    const id = str(p.id) || `post_idx_${i}`;
+    return {
+      id,
+      authorName: str(p.authorName) || '匿名网友',
+      authorHandle: str(p.authorHandle),
+      avatarText: str(p.avatarText),
+      verifyType: oneOf(p.verifyType, ['gold_v', 'red_v', 'blue_v', 'marketing', 'fan', 'passerby'], 'passerby'),
+      badgeText: str(p.badgeText),
+      createdAtLabel: str(p.createdAtLabel),
+      topicTag: str(p.topicTag),
+      content: str(p.content),
+      reposts: num(p.reposts),
+      commentsCount: num(p.commentsCount),
+      likes: num(p.likes),
+      likedByMe: p.likedByMe === true,
+      isPlayerPost: p.isPlayerPost === true,
+      accountMode: oneOf(p.accountMode, ['main', 'alt'], 'main'),
+      comments: arr(p.comments).map((c, ci) => normComment(c, ci, id)).filter(Boolean),
+    };
+  }
+  function normalizeVM(raw) {
+    const r = isObj(raw) ? raw : {};
+    const prefs = isObj(r.prefs) ? r.prefs : {};
+    const orbPos = isObj(prefs.orbPosition) ? prefs.orbPosition : {};
+    const api = isObj(prefs.apiConfig) ? prefs.apiConfig : {};
+    const aiApi = isObj(prefs.aiApiConfig) ? prefs.aiApiConfig : {};
+    const deskRaw = isObj(r.desktop) ? r.desktop : (isObj(prefs.desktop) ? prefs.desktop : {});
+    const rawInstalled = Array.isArray(deskRaw.installedApps)
+      ? deskRaw.installedApps.filter((id) => TOGGLEABLE_APPS.includes(id))
+      : TOGGLEABLE_APPS.slice();
+    const cs = isObj(r.chatState) ? r.chatState : {};
+    const apps = isObj(cs.apps) ? cs.apps : {};
+    const wb = isObj(apps.weibo) ? apps.weibo : {};
+    const accounts = isObj(wb.accounts) ? wb.accounts : {};
+    const contacts = isObj(wb.contacts) ? wb.contacts : {};
+    const imRaw = isObj(apps.imessage) ? apps.imessage : {};
+    const imContacts = arr(imRaw.contacts).map(normIMessageContact).filter(Boolean);
+    const imUnreadNum = num(imRaw.unreadCount);
+    let imLastError = '';
+    if (typeof imRaw.lastError === 'string') imLastError = imRaw.lastError;
+    else if (isObj(imRaw.lastError)) imLastError = str(imRaw.lastError.message) || str(imRaw.lastError.text) || '消息发送出了点小状况';
+    const forumRaw = isObj(apps.forum) ? apps.forum : {};
+    const facebookRaw = isObj(apps.facebook) ? apps.facebook : {};
+    const liveRaw = isObj(apps.live) ? apps.live : {};
+    const xRaw = isObj(apps.x) ? apps.x : {};
+    const wechatRaw = isObj(apps.wechat) ? apps.wechat : {};
+    const contactsRaw = isObj(apps.contacts) ? apps.contacts : {};
+    const aiRaw = isObj(apps.ai) ? apps.ai : {};
+    const sb = isObj(r.statusBanner) ? r.statusBanner : null;
+    let lastError = '';
+    if (typeof wb.lastError === 'string') lastError = wb.lastError;
+    else if (isObj(wb.lastError)) lastError = str(wb.lastError.message) || str(wb.lastError.text) || '刷帖出了点小状况';
+    const topRatio = num(orbPos.topRatio);
+    const injectMainContext = prefs.injectMainContext !== false;
+    const weiboNorm = {
+      activeAccount: oneOf(wb.activeAccount, ['main', 'alt'], 'main'),
+      accounts: { main: normAccount(accounts.main, 'main'), alt: normAccount(accounts.alt, 'alt') },
+      hotSearches: arr(wb.hotSearches).map(normHot).filter(Boolean).sort((a, b) => a.rank - b.rank),
+      posts: arr(wb.posts).map(normPost).filter(Boolean),
+      unreadCount: Math.max(0, Math.floor(num(wb.unreadCount) || 0)),
+      lastSummary: str(wb.lastSummary),
+      lastError,
+      contacts: {
+        main: arr(contacts.main).map((c, i) => normContact(c, i, 'main')).filter(Boolean),
+        alt: arr(contacts.alt).map((c, i) => normContact(c, i, 'alt')).filter(Boolean),
+      },
+      recentRelationLog: str(wb.recentRelationLog),
+    };
+    const imessageNorm = {
+      activeContact: str(imRaw.activeContact).trim(),
+      filter: oneOf(imRaw.filter, ['all', 'unread'], 'all'),
+      unreadCount: imUnreadNum !== null
+        ? Math.max(0, Math.floor(imUnreadNum))
+        : imContacts.filter((c) => c.unread).length,
+      lastError: imLastError,
+      contacts: imContacts,
+    };
+    const forumNorm = normForum(forumRaw);
+    const facebookNorm = normFacebook(facebookRaw);
+    const liveNorm = normLive(liveRaw);
+    const xNorm = normX(xRaw);
+    const wechatNorm = normWeChat(wechatRaw);
+    const contactsNorm = normContacts(contactsRaw);
+    const aiNorm = normAi(aiRaw);
+    return {
+      charName: str(r.charName).trim(),
+      userName: str(r.userName).trim(),
+      isEnabledForCurrentChar: r.isEnabledForCurrentChar !== false,
+      isOpen: r.isOpen === true,
+      activeScreen: oneOf(r.activeScreen, SCREENS, 'home'),
+      isGenerating: r.isGenerating === true,
+      generatingLabel: str(r.generatingLabel),
+      statusBanner: sb && str(sb.text).trim()
+        ? { kind: oneOf(sb.kind, ['info', 'error', 'success'], 'info'), text: str(sb.text) }
+        : null,
+      prefs: {
+        theme: oneOf(prefs.theme, ['day', 'night'], 'day'),
+        defaultLanguage: oneOf(prefs.defaultLanguage, ['zh', 'en'], 'zh'),
+        shellMode: oneOf(prefs.shellMode, ['auto', 'floating', 'fullscreen'], 'auto'),
+        refreshTriggerMode: oneOf(prefs.refreshTriggerMode, ['manual_only', 'auto_on_post'], 'manual_only'),
+        injectMainContext,
+        orbPosition: {
+          side: oneOf(orbPos.side, ['left', 'right'], 'right'),
+          topRatio: clamp(topRatio === null ? 0.72 : topRatio, 0, 1),
+        },
+        enabledScope: oneOf(prefs.enabledScope, ['per_character', 'all'], 'per_character'),
+        apiConfig: {
+          mode: oneOf(api.mode, ['main', 'custom_model', 'proxy_preset'], 'main'),
+          customModel: str(api.customModel),
+          proxyPreset: str(api.proxyPreset),
+        },
+        aiApiConfig: {
+          mode: oneOf(aiApi.mode, ['follow_phone', 'main', 'custom_model', 'proxy_preset'], 'follow_phone'),
+          customModel: str(aiApi.customModel),
+          proxyPreset: str(aiApi.proxyPreset),
+        },
+      },
+      desktop: {
+        installedApps: Array.from(new Set(rawInstalled)),
+        aiBrand: deskRaw.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
+      },
+      weibo: weiboNorm,
+      imessage: imessageNorm,
+      forum: forumNorm,
+      facebook: facebookNorm,
+      live: liveNorm,
+      x: xNorm,
+      wechat: wechatNorm,
+      contacts: contactsNorm,
+      ai: aiNorm,
+      dataStats: normDataStats(r.dataStats, {
+        weibo: weiboNorm,
+        imessage: imessageNorm,
+        forum: forumNorm,
+        facebook: facebookNorm,
+        live: liveNorm,
+        x: xNorm,
+        wechat: wechatNorm,
+        contacts: contactsNorm,
+        ai: aiNorm,
+      }),
+      appWorldbooks: normAppWorldbooks(r.appWorldbooks),
+      onlinePresets: normOnlinePresets(r.onlinePresets),
+      apiCatalog: normApiCatalog(r.apiCatalog),
+      promptInspector: normPromptInspector(r.promptInspector, injectMainContext),
+    };
+  }
+  function normDataStats(rawStats, appsNorm) {
+    if (isObj(rawStats) && num(rawStats.totalItems) !== null) {
+      const n = (k) => Math.max(0, Math.floor(num(rawStats[k]) || 0));
+      return {
+        weiboPosts: n('weiboPosts'),
+        weiboHotSearches: n('weiboHotSearches'),
+        wechatMoments: n('wechatMoments'),
+        imessageContacts: n('imessageContacts'),
+        imessageMessages: n('imessageMessages'),
+        forumPosts: n('forumPosts'),
+        facebookPosts: n('facebookPosts'),
+        liveItems: n('liveItems'),
+        xPosts: n('xPosts'),
+        contactsCount: n('contactsCount'),
+        aiMessages: n('aiMessages'),
+        totalItems: n('totalItems'),
+      };
+    }
+    const weiboPosts = arr(appsNorm.weibo.posts).length;
+    const weiboHotSearches = arr(appsNorm.weibo.hotSearches).length;
+    const wechatMoments = arr(appsNorm.wechat.moments).length;
+    const imContactsArr = arr(appsNorm.imessage.contacts);
+    const imessageContacts = imContactsArr.length;
+    const imessageMessages = imContactsArr.reduce((acc, c) => acc + arr(c.messages).length, 0);
+    const forumPosts = arr(appsNorm.forum.posts).length;
+    const facebookPosts = arr(appsNorm.facebook.posts).length;
+    const liveItems = arr(appsNorm.live.rooms).length + arr(appsNorm.live.scenes).length + arr(appsNorm.live.comments).length;
+    const xPosts = arr(appsNorm.x.posts).length;
+    const contactsCount = arr(appsNorm.contacts.entries).length;
+    const aiMessages = arr(appsNorm.ai.threads).reduce((acc, t) => acc + arr(t.messages).length, 0);
+    const totalItems = weiboPosts + weiboHotSearches + wechatMoments + imessageMessages + forumPosts + facebookPosts + liveItems + xPosts + contactsCount + aiMessages;
+    return {
+      weiboPosts,
+      weiboHotSearches,
+      wechatMoments,
+      imessageContacts,
+      imessageMessages,
+      forumPosts,
+      facebookPosts,
+      liveItems,
+      xPosts,
+      contactsCount,
+      aiMessages,
+      totalItems,
+    };
+  }
+  function normApiCatalog(raw) {
+    const c = isObj(raw) ? raw : {};
+    const bpRaw = isObj(c.byPreset) ? c.byPreset : {};
+    const byPreset = {};
+    for (const k of Object.keys(bpRaw)) {
+      byPreset[k] = arr(bpRaw[k]).map((x) => str(x).trim()).filter(Boolean);
+    }
+    return {
+      source: str(c.source).trim(),
+      currentModel: str(c.currentModel).trim(),
+      models: arr(c.models).map((x) => str(x).trim()).filter(Boolean),
+      proxyPresets: arr(c.proxyPresets).map((x) => str(x).trim()).filter(Boolean),
+      byPreset,
+    };
+  }
+  function normPromptInspector(raw, injectMainContext) {
+    const p = isObj(raw) ? raw : {};
+    const mci = isObj(p.mainChatInjection) ? p.mainChatInjection : {};
+    const ld = isObj(p.lastDispatched) ? p.lastDispatched : null;
+    const mciText = str(mci.text);
+    const pausedByIsolation = mci.pausedByIsolation === true || injectMainContext === false;
+    return {
+      mainChatInjection: {
+        key: str(mci.key) || 'st_cyber_phone_context',
+        positionLabel: pausedByIsolation
+          ? (str(mci.positionLabel) || '测试隔离已开启（暂停向主聊天注入）')
+          : (str(mci.positionLabel) || '主聊天上下文'),
+        active: pausedByIsolation ? false : mci.active === true,
+        pausedByIsolation,
+        charCount: pausedByIsolation
+          ? 0
+          : (num(mci.charCount) !== null ? Math.max(0, Math.floor(num(mci.charCount))) : mciText.length),
+        text: pausedByIsolation ? '' : mciText,
+      },
+      catalog: arr(p.catalog).map((cat) => {
+        if (!isObj(cat) || !str(cat.appId).trim()) return null;
+        return {
+          appId: str(cat.appId).trim(),
+          appLabel: str(cat.appLabel).trim() || str(cat.appId).trim(),
+          actions: arr(cat.actions).map((act) => (isObj(act) && str(act.id).trim()
+            ? { id: str(act.id).trim(), label: str(act.label).trim() || str(act.id).trim(), desc: str(act.desc).trim() }
+            : null)).filter(Boolean),
+        };
+      }).filter(Boolean),
+      lastDispatched: ld ? {
+        timestamp: str(ld.timestamp),
+        appId: str(ld.appId),
+        label: str(ld.label),
+        routeSummary: str(ld.routeSummary),
+        totalChars: Math.max(0, Math.floor(num(ld.totalChars) || 0)),
+        orderedPrompts: arr(ld.orderedPrompts).filter(isObj).map((item) => ({
+          role: str(item.role) || 'system',
+          content: str(item.content),
+        })),
+      } : null,
+    };
+  }
+  function normAi(raw) {
+    const a = isObj(raw) ? raw : {};
+    let lastError = null;
+    if (typeof a.lastError === 'string' && a.lastError.trim()) lastError = a.lastError.trim();
+    else if (isObj(a.lastError)) lastError = str(a.lastError.message || a.lastError.text).trim() || null;
+    return {
+      ...a,
+      mode: a.mode === 'meta' ? 'meta' : 'user',
+      activeThreadId: str(a.activeThreadId).trim(),
+      lastError,
+      threads: arr(a.threads).filter(isObj),
+    };
+  }
+  function normWeChat(raw) {
+    const w = isObj(raw) ? raw : {};
+    let lastError = null;
+    if (typeof w.lastError === 'string' && w.lastError.trim()) lastError = w.lastError.trim();
+    else if (isObj(w.lastError)) lastError = str(w.lastError.message || w.lastError.text).trim() || null;
+    return {
+      ...w,
+      coverTitle: str(w.coverTitle).trim() || '朋友圈',
+      signature: str(w.signature).trim(),
+      unreadCount: Math.max(0, Math.floor(num(w.unreadCount) || 0)),
+      lastError,
+      moments: arr(w.moments).filter(isObj),
+    };
+  }
+  function normContacts(raw) {
+    const c = isObj(raw) ? raw : {};
+    let lastError = null;
+    if (typeof c.lastError === 'string' && c.lastError.trim()) lastError = c.lastError.trim();
+    else if (isObj(c.lastError)) lastError = str(c.lastError.message || c.lastError.text).trim() || null;
+    const mc = isObj(c.myCard) ? c.myCard : {};
+    return {
+      ...c,
+      myCard: {
+        name: str(mc.name).trim(),
+        avatarText: str(mc.avatarText).trim(),
+        avatarTone: str(mc.avatarTone).trim(),
+        phone: str(mc.phone).trim(),
+        title: str(mc.title).trim(),
+        note: str(mc.note).trim(),
+      },
+      autoSyncFromStory: c.autoSyncFromStory !== false,
+      unreadCount: Math.max(0, Math.floor(num(c.unreadCount) || 0)),
+      lastError,
+      items: arr(c.items).filter(isObj),
+    };
+  }
+  function normPresetEntry(e, i) {
+    if (!isObj(e)) return null;
+    const uid = e.uid !== undefined && e.uid !== null ? e.uid : (str(e.identifier) || i);
+    return {
+      uid,
+      identifier: str(e.identifier),
+      name: str(e.name).trim() || str(e.identifier).trim() || `条目 ${i + 1}`,
+      role: oneOf(str(e.role).toLowerCase(), ['system', 'user', 'assistant'], 'system'),
+      position: e.position === 'after' ? 'after' : 'before',
+      enabled: e.enabled !== false,
+      contentPreview: str(e.contentPreview),
+      charCount: Math.max(0, Math.floor(num(e.charCount) || 0)),
+    };
+  }
+  function normPresetSampling(raw) {
+    const s = isObj(raw) ? raw : {};
+    return {
+      temperature: num(s.temperature),
+      topP: num(s.topP),
+      frequencyPenalty: num(s.frequencyPenalty),
+      presencePenalty: num(s.presencePenalty),
+      maxTokens: num(s.maxTokens),
+    };
+  }
+  function normOnlinePresets(raw) {
+    const src = isObj(raw) ? raw : {};
+    const out = {};
+    for (const scopeId of PRESET_SCOPE_IDS) {
+      const cfg = isObj(src[scopeId]) ? src[scopeId] : {};
+      const p = isObj(cfg.preset) ? cfg.preset : null;
+      out[scopeId] = {
+        enabled: cfg.enabled !== false,
+        useSampling: cfg.useSampling === true,
+        effectiveSource: oneOf(cfg.effectiveSource, ['self', 'global', 'none'], 'none'),
+        preset: p ? {
+          id: str(p.id) || `preset_${scopeId}`,
+          name: str(p.name).trim() || '未命名预设',
+          importedAt: str(p.importedAt),
+          sampling: normPresetSampling(p.sampling),
+          entries: arr(p.entries).map(normPresetEntry).filter(Boolean),
+        } : null,
+      };
+    }
+    return out;
+  }
+  function normX(raw) {
+    const x = isObj(raw) ? raw : {};
+    const notifs = arr(x.notifications).filter(isObj);
+    const unreadNum = num(x.unreadCount);
+    let lastError = null;
+    if (typeof x.lastError === 'string' && x.lastError.trim()) lastError = x.lastError.trim();
+    else if (isObj(x.lastError)) lastError = str(x.lastError.message || x.lastError.text).trim() || null;
+    return {
+      ...x,
+      activeAccount: x.activeAccount === 'priv' ? 'priv' : 'main',
+      accounts: isObj(x.accounts) ? x.accounts : {},
+      profiles: arr(x.profiles).filter(isObj),
+      trends: arr(x.trends).filter(isObj),
+      posts: arr(x.posts).filter(isObj),
+      notifications: notifs,
+      activePostId: str(x.activePostId).trim(),
+      activeProfileHandle: str(x.activeProfileHandle).trim(),
+      unreadCount: unreadNum !== null
+        ? Math.max(0, Math.floor(unreadNum))
+        : notifs.filter((n) => !n.read).length,
+      lastError,
+    };
+  }
+  function normLive(raw) {
+    const l = isObj(raw) ? raw : {};
+    let lastError = null;
+    if (typeof l.lastError === 'string' && l.lastError.trim()) lastError = l.lastError.trim();
+    else if (isObj(l.lastError)) lastError = str(l.lastError.message || l.lastError.text).trim() || null;
+    return {
+      ...l,
+      viewMode: l.viewMode === 'room' ? 'room' : 'lobby',
+      activeRoomId: str(l.activeRoomId).trim(),
+      directionDraft: str(l.directionDraft),
+      rooms: arr(l.rooms).filter(isObj),
+      streamerName: str(l.streamerName).trim(),
+      streamerAvatarText: str(l.streamerAvatarText).trim(),
+      title: str(l.title).trim() || '深夜小剧场直播',
+      status: l.status === 'ended' ? 'ended' : 'live',
+      onlineCount: Math.max(0, Math.floor(num(l.onlineCount) !== null ? num(l.onlineCount) : 1284)),
+      likes: Math.max(0, Math.floor(num(l.likes) || 0)),
+      followed: l.followed === true,
+      ambientOn: l.ambientOn !== false,
+      playerLevel: Math.max(1, Math.floor(num(l.playerLevel) || 9)),
+      scenes: arr(l.scenes).filter(isObj),
+      comments: arr(l.comments).filter(isObj),
+      contributions: arr(l.contributions).filter(isObj),
+      lastGiftEvent: isObj(l.lastGiftEvent) ? l.lastGiftEvent : null,
+      unreadCount: Math.max(0, Math.floor(num(l.unreadCount) || 0)),
+      lastError,
+    };
+  }
+  function normFacebook(raw) {
+    const f = isObj(raw) ? raw : {};
+    const notifs = arr(f.notifications).filter(isObj);
+    const unreadNum = num(f.unreadCount);
+    let lastError = null;
+    if (typeof f.lastError === 'string' && f.lastError.trim()) lastError = f.lastError.trim();
+    else if (isObj(f.lastError)) lastError = str(f.lastError.message || f.lastError.text).trim() || null;
+    return {
+      ...f,
+      version: num(f.version) || 2,
+      seq: Math.max(0, Math.floor(num(f.seq) || 0)),
+      viewer: isObj(f.viewer) ? f.viewer : { id: 'viewer', name: '玩家' },
+      people: arr(f.people).filter(isObj),
+      posts: arr(f.posts).filter(isObj),
+      feedIds: arr(f.feedIds).map((id) => str(id)).filter(Boolean),
+      stories: arr(f.stories).filter(isObj),
+      notifications: notifs,
+      processed: arr(f.processed).map((id) => str(id)).filter(Boolean),
+      events: arr(f.events).filter(isObj),
+      unreadCount: unreadNum !== null
+        ? Math.max(0, Math.floor(unreadNum))
+        : notifs.filter((n) => !n.read).length,
+      lastError,
+    };
+  }
+  function normForum(raw) {
+    const f = isObj(raw) ? raw : {};
+    let lastError = null;
+    if (typeof f.lastError === 'string' && f.lastError.trim()) lastError = f.lastError.trim();
+    else if (isObj(f.lastError)) lastError = str(f.lastError.message || f.lastError.text).trim() || null;
+    return {
+      activePostId: str(f.activePostId).trim(),
+      tab: f.tab === 'following' ? 'following' : 'for_you',
+      searchQuery: str(f.searchQuery),
+      joinedCommunities: arr(f.joinedCommunities).map((c) => str(c).trim()).filter(Boolean),
+      unreadCount: Math.max(0, Math.floor(num(f.unreadCount) || 0)),
+      lastError,
+      posts: arr(f.posts).filter(isObj),
+    };
+  }
+  function normIMessageMessage(m, i, contactName) {
+    if (!isObj(m)) return null;
+    const imageUrl = sanitizeIMessageImageUrl(m.imageUrl);
+    const original = str(m.original) || (imageUrl ? '[图片：照片]' : '');
+    if (!original && !str(m.translation) && !imageUrl) return null;
+    const rawMoneyStatus = oneOf(str(m.moneyStatus).trim(), ['pending', 'accepted', 'returned', ''], '');
+    const parsedMoney = typeof parseIMessageMoneyContent === 'function' ? parseIMessageMoneyContent(original) : null;
+    const moneyStatus = rawMoneyStatus || (parsedMoney && parsedMoney.isMoney ? (parsedMoney.inlineStatus || 'pending') : '');
+    return {
+      id: str(m.id) || `im_${contactName}_${i}`,
+      sender: str(m.sender) || contactName || '对方',
+      side: m.side === 'me' ? 'me' : 'other',
+      time: str(m.time) || '今天',
+      original,
+      translation: str(m.translation),
+      imageUrl,
+      moneyStatus,
+      pending: m.pending === true,
+    };
+  }
+  function normIMessageContact(c, i) {
+    if (!isObj(c)) return null;
+    const name = str(c.name).trim();
+    if (!name) return null;
+    const messages = arr(c.messages).map((m, mi) => normIMessageMessage(m, mi, name)).filter(Boolean);
+    const last = messages.length ? messages[messages.length - 1] : null;
+    return {
+      name,
+      time: str(c.time) || (last ? last.time : '刚刚'),
+      original: str(c.original) || (last ? last.original : ''),
+      translation: str(c.translation) || (last ? last.translation : ''),
+      unread: c.unread === true,
+      translatedMessageIds: arr(c.translatedMessageIds).map((id) => str(id)).filter(Boolean),
+      messages,
+    };
+  }
+  function normWorldbookEntry(e, i) {
+    if (!isObj(e)) return null;
+    const uid = e.uid !== undefined && e.uid !== null ? e.uid : i;
+    return {
+      uid,
+      comment: str(e.comment).trim() || '未命名条目',
+      keys: arr(e.keys).map((k) => str(k).trim()).filter(Boolean),
+      constant: e.constant === true,
+      enabled: e.enabled !== false,
+      order: num(e.order) !== null ? num(e.order) : 100,
+      contentPreview: str(e.contentPreview),
+      charCount: Math.max(0, Math.floor(num(e.charCount) || 0)),
+    };
+  }
+  function normWorldbookBook(b, i) {
+    if (!isObj(b)) return null;
+    const id = str(b.id) || `wb_${i}`;
+    return {
+      id,
+      name: str(b.name).trim() || `世界书 ${i + 1}`,
+      enabled: b.enabled !== false,
+      importedAt: str(b.importedAt),
+      entries: arr(b.entries).map(normWorldbookEntry).filter(Boolean),
+    };
+  }
+  function normAppWorldbooks(raw) {
+    const src = isObj(raw) ? raw : {};
+    const out = {};
+    for (const appId of WB_APP_IDS) {
+      const cfg = isObj(src[appId]) ? src[appId] : {};
+      out[appId] = {
+        enabled: cfg.enabled !== false,
+        mode: 'append',
+        books: arr(cfg.books).map(normWorldbookBook).filter(Boolean),
+      };
+    }
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 状态
+   * ------------------------------------------------------------------ */
+  let doc = null;
+  let win = null;
+  let mounted = false;
+  let destroyed = false;
+  let vm = normalizeVM(safeGetState());
+
+  const ui = {
+    weiboTab: 'feed',
+    topicFilter: '',
+    personFilter: null,
+    mutualFilter: 'mutual',
+    relationEditing: '',
+    relationDelivery: {},
+    addContactOpen: false,
+    addDraft: null,
+    expanded: new Set(),
+    drafts: {
+      post: '',
+      postTopic: '',
+      customTopic: '',
+      postDelivery: 'silent_refresh',
+      composerOpen: false,
+      comments: {},
+      commentDelivery: {},
+    },
+    pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, presetImport: false, dataImport: false, dataExport: false },
+    walletTab: 'phone',
+    localCatalog: { source: '', currentModel: '', models: [], proxyPresets: [], byPreset: {} },
+    catalogStatus: { phone: null, ai: null },
+    modelListOpen: { phone: true, ai: true },
+    presetListOpen: { phone: true, ai: true },
+    imLightbox: null,
+    shareSheet: null,
+    imCurrency: '',
+    inspectorTab: 'main',
+    inspectorAppId: 'weibo',
+    inspectorActionId: '',
+    inspectorKey: '',
+    inspectorResult: null,
+    imFilterMenu: false,
+    imMoreMenu: false,
+    imComposeOpen: false,
+    imNewContact: '',
+    imDrafts: {},
+    imDelivery: 'silent_refresh',
+    imAutoScroll: false,
+    wbAppId: 'weibo',
+    wbExpandedBooks: new Set(),
+    wbStatus: null,
+    presetScopeId: 'global',
+    presetExpanded: new Set(),
+    presetStatus: null,
+    scroll: {},
+    editingProfile: false,
+    profileDraft: null,
+    apiDraft: null,
+    apiDirty: false,
+    apiTest: null,
+    aiApiDraft: null,
+    aiApiDirty: false,
+    aiApiTest: null,
+    confirmDisable: false,
+    confirmClearData: false,
+    dataStatus: null,
+    islandNote: null,
+    islandSeq: 0,
+    likePulse: new Set(),
+    tickerIndex: 0,
+    focusRequest: '',
+  };
+
+  const refs = {};
+  const timers = { clock: 0, ticker: 0, island: 0, flush: 0 };
+  const listeners = [];
+  let composing = false;
+  let deferred = false;
+  let isFullscreen = false;
+  let shellPos = null;
+  let shellScale = 1;
+  let orbDrag = null;
+  let shellDrag = null;
+  let shellResize = null;
+  let suppressOrbClickUntil = 0;
+  const emitting = new Set();
+  const redditSubApp = createRedditSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const facebookSubApp = createFacebookSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const liveSubApp = createLiveSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const xSubApp = createXSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const wechatSubApp = createWeChatSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const contactsSubApp = createContactsSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const aiSubApp = createAiSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+
+  function on(target, type, fn, opts) {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(type, fn, opts);
+    listeners.push([target, type, fn, opts]);
+  }
+
+  function emit(name, ...args) {
+    const fn = cb[name];
+    if (typeof fn !== 'function' || emitting.has(name)) return undefined;
+    emitting.add(name);
+    try {
+      return fn(...args);
+    } catch (err) {
+      try { console.warn('[赛博小手机] 回调出错：', name, err); } catch (_) { /* ignore */ }
+      return undefined;
+    } finally {
+      emitting.delete(name);
+    }
+  }
+  async function callAsync(name, ...args) {
+    const fn = cb[name];
+    if (typeof fn !== 'function') throw new Error('这个功能还没接好，稍后再试');
+    return fn(...args);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * DOM 构造（安全）
+   * ------------------------------------------------------------------ */
+  function append(el, kids) {
+    for (const k of kids) {
+      if (k == null || k === false) continue;
+      if (Array.isArray(k)) append(el, k);
+      else if (typeof k === 'string' || typeof k === 'number') el.appendChild(doc.createTextNode(String(k)));
+      else el.appendChild(k);
+    }
+  }
+  function h(tag, props, ...kids) {
+    const el = doc.createElement(tag);
+    if (props) {
+      for (const k of Object.keys(props)) {
+        const v = props[k];
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'text') el.textContent = String(v);
+        else if (k === 'value') el.value = String(v);
+        else if (k === 'checked') el.checked = !!v;
+        else if (k.length > 2 && k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (v === true) el.setAttribute(k, '');
+        else el.setAttribute(k, String(v));
+      }
+    }
+    append(el, kids);
+    return el;
+  }
+
+  const ICONS = {
+    home: { els: [['path', { d: 'M3.5 10.5 12 3.5l8.5 7V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z' }]] },
+    refresh: { els: [['path', { d: 'M20 11.5A8 8 0 1 1 17.7 6' }], ['path', { d: 'M20.5 3.5V9h-5.5' }]] },
+    sun: { els: [['circle', { cx: 12, cy: 12, r: 4 }], ['path', { d: 'M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4' }]] },
+    moon: { els: [['path', { d: 'M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z' }]] },
+    close: { els: [['path', { d: 'M6.5 6.5l11 11M17.5 6.5l-11 11' }]] },
+    back: { els: [['path', { d: 'M15 4.5 7.5 12l7.5 7.5' }]] },
+    chevron: { els: [['path', { d: 'M9 5l7 7-7 7' }]] },
+    comment: { els: [['path', { d: 'M20.5 11.5a8.5 8 0 0 1-12.2 7.2L3.5 20l1.3-4.1A8.5 8 0 1 1 20.5 11.5z' }]] },
+    repost: { els: [['path', { d: 'M16.5 3 20 6.5 16.5 10' }], ['path', { d: 'M4 11V9.5a3 3 0 0 1 3-3h13' }], ['path', { d: 'M7.5 21 4 17.5 7.5 14' }], ['path', { d: 'M20 13v1.5a3 3 0 0 1-3 3H4' }]] },
+    heart: { els: [['path', { d: 'M12 20.3s-7.6-4.6-9.2-9.3C1.6 7.6 3.8 4.5 7 4.5c2 0 3.6 1.1 5 3 1.4-1.9 3-3 5-3 3.2 0 5.4 3.1 4.2 6.5-1.6 4.7-9.2 9.3-9.2 9.3z' }]] },
+    send: { els: [['path', { d: 'M4 11.5 20.5 4 14 20.5l-2.8-6.7z' }], ['path', { d: 'M11.2 13.8 20.5 4' }]] },
+    edit: { els: [['path', { d: 'M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z' }], ['path', { d: 'M13.5 6.5l4 4' }]] },
+    gear: { els: [['circle', { cx: 12, cy: 12, r: 3.2 }], ['path', { d: 'M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5' }]] },
+    flame: { els: [['path', { d: 'M12 21c-3.9 0-6.5-2.6-6.5-6.2 0-3.3 2.4-5.5 3.9-7.6.5 1.7 1.4 2.8 2.6 3.4-.2-3 .9-5.9 3.3-7.6-.1 3.3 4.7 5.6 4.7 11.4C20 18.2 16.3 21 12 21z' }]] },
+    plus: { els: [['path', { d: 'M12 5v14M5 12h14' }]] },
+    user: { els: [['circle', { cx: 12, cy: 8.5, r: 4 }], ['path', { d: 'M4 20.5c1.3-3.7 4.3-5.5 8-5.5s6.7 1.8 8 5.5' }]] },
+    swap: { els: [['path', { d: 'M7 4 3.5 7.5 7 11' }], ['path', { d: 'M3.5 7.5h13' }], ['path', { d: 'M17 13l3.5 3.5L17 20' }], ['path', { d: 'M20.5 16.5h-13' }]] },
+    check: { els: [['path', { d: 'M5 12.5 10 17.5 19.5 7' }]] },
+    phone: { els: [['rect', { x: 6.5, y: 2.5, width: 11, height: 19, rx: 3 }], ['path', { d: 'M10.5 5.2h3' }], ['path', { d: 'M10.5 18.5h3' }]] },
+    handset: { els: [['path', { d: 'M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25c1.1.37 2.3.57 3.6.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z', fill: 'currentColor', stroke: 'none' }]] },
+    bubble: { els: [['path', { d: 'M12 3.5c-5 0-9 3.3-9 7.4 0 2.4 1.4 4.5 3.5 5.9-.2 1.3-.9 2.6-1.9 3.6 2 0 3.8-.8 5-1.8.8.2 1.6.3 2.4.3 5 0 9-3.3 9-7.4S17 3.5 12 3.5z', fill: 'currentColor', stroke: 'none' }]] },
+    flower: {
+      els: [
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#FF9500', stroke: 'none', opacity: 0.9, transform: 'rotate(0 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#FFCC00', stroke: 'none', opacity: 0.9, transform: 'rotate(45 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#34C759', stroke: 'none', opacity: 0.9, transform: 'rotate(90 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#5AC8FA', stroke: 'none', opacity: 0.9, transform: 'rotate(135 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#007AFF', stroke: 'none', opacity: 0.9, transform: 'rotate(180 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#AF52DE', stroke: 'none', opacity: 0.9, transform: 'rotate(225 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#FF2D55', stroke: 'none', opacity: 0.9, transform: 'rotate(270 12 12)' }],
+        ['ellipse', { cx: 12, cy: 6.4, rx: 2.5, ry: 4.3, fill: '#FF3B30', stroke: 'none', opacity: 0.9, transform: 'rotate(315 12 12)' }],
+      ],
+    },
+    livecam: {
+      els: [
+        ['rect', { x: 2.8, y: 6.2, width: 13.4, height: 11.6, rx: 3, fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M16.2 10.2 21.2 7.2v9.6l-5-3z', fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 6.5, cy: 10, r: 1.5, fill: '#FF4D6A', stroke: 'none' }],
+      ],
+    },
+    xlogo: { els: [['path', { d: 'M4.6 4h4.3l10.5 16h-4.3z', fill: 'currentColor', stroke: 'none' }], ['path', { d: 'M18.8 4 5.2 20', 'stroke-width': 1.9 }]] },
+    forum: { els: [['path', { d: 'M4 4.5h10.5a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z' }], ['path', { d: 'M19.5 9H20a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-1v3l-3.6-3H12' }]] },
+    fblogo: { els: [['path', { d: 'M14.2 21v-8.1h2.7l.4-3.2h-3.1V7.6c0-.9.3-1.6 1.6-1.6h1.7V3.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.4H8v3.2h2.8V21h3.4z', fill: 'currentColor', stroke: 'none' }]] },
+    wallet: {
+      els: [
+        ['rect', { x: 2.8, y: 5.2, width: 18.4, height: 13.6, rx: 3.2, 'stroke-width': 1.8 }],
+        ['path', { d: 'M3.2 9.4h17.6', 'stroke-width': 1.8 }],
+        ['rect', { x: 14.2, y: 12.6, width: 4.2, height: 2.6, rx: 1, fill: 'currentColor', stroke: 'none' }],
+      ],
+    },
+    copy: {
+      els: [
+        ['rect', { x: 8.5, y: 8.5, width: 11, height: 11, rx: 2.2, 'stroke-width': 1.8 }],
+        ['path', { d: 'M5.5 15.5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.5a2 2 0 0 1 2 2v.5', 'stroke-width': 1.8 }],
+      ],
+    },
+    photo: {
+      els: [
+        ['rect', { x: 3.2, y: 4.5, width: 17.6, height: 15, rx: 2.8, 'stroke-width': 1.8 }],
+        ['circle', { cx: 8.6, cy: 9.4, r: 1.7, fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M4 17.2l4.8-4.4a1.4 1.4 0 0 1 1.9 0l2.6 2.4 2.3-2.1a1.4 1.4 0 0 1 1.9 0L20 15.5', 'stroke-width': 1.8 }],
+      ],
+    },
+    contactsbook: {
+      els: [
+        ['rect', { x: 4.2, y: 3.2, width: 15.6, height: 17.6, rx: 2.6, 'stroke-width': 1.8 }],
+        ['circle', { cx: 12, cy: 9.8, r: 2.4, 'stroke-width': 1.7 }],
+        ['path', { d: 'M8.2 16.6c.8-2 2.2-3 3.8-3s3 1 3.8 3', 'stroke-width': 1.7 }],
+      ],
+    },
+    wechatlogo: {
+      els: [
+        ['path', { d: 'M9.4 5.2c-3.5 0-6.3 2.3-6.3 5.2 0 1.6.9 3.1 2.3 4l-.6 2.1 2.2-1.1c.8.2 1.6.3 2.4.3 3.5 0 6.3-2.3 6.3-5.2s-2.8-5.3-6.3-5.3z', fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M15.6 10.6c-2.7 0-4.9 1.8-4.9 4.1 0 2.3 2.2 4.1 4.9 4.1.6 0 1.2-.1 1.8-.3l1.7.9-.5-1.6c1.1-.8 1.9-1.9 1.9-3.1 0-2.3-2.2-4.1-4.9-4.1z', fill: 'currentColor', stroke: 'none', opacity: 0.78 }],
+      ],
+    },
+    at: { els: [['circle', { cx: 12, cy: 12, r: 3.6 }], ['path', { d: 'M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.4 6.9' }]] },
+    eye: { els: [['path', { d: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z' }], ['circle', { cx: 12, cy: 12, r: 3 }]] },
+    userplus: { els: [['circle', { cx: 10, cy: 8.5, r: 3.8 }], ['path', { d: 'M3 20c1.1-3.5 3.8-5.2 7-5.2 1.6 0 3 .4 4.2 1.2' }], ['path', { d: 'M18.5 13.5v6M15.5 16.5h6' }]] },
+    more: {
+      els: [
+        ['circle', { cx: 12, cy: 12, r: 9.2, 'stroke-width': 1.6 }],
+        ['circle', { cx: 7.7, cy: 12, r: 1.25, fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 12, cy: 12, r: 1.25, fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 16.3, cy: 12, r: 1.25, fill: 'currentColor', stroke: 'none' }],
+      ],
+    },
+    compose: {
+      els: [
+        ['path', { d: 'M13.6 5.2H6.4c-1.2 0-2.2 1-2.2 2.2v10.2c0 1.2 1 2.2 2.2 2.2h10.2c1.2 0 2.2-1 2.2-2.2V10.4', 'stroke-width': 1.7 }],
+        ['path', { d: 'M11.7 12.3 19.5 4.5M14.2 4.2h5.6v5.6', 'stroke-width': 1.7 }],
+      ],
+    },
+    facetime: {
+      els: [
+        ['rect', { x: 2, y: 7, width: 13, height: 10, rx: 2.5, 'stroke-width': 1.8 }],
+        ['path', { d: 'M15 10l4.5-2.5c.6-.3 1.5.1 1.5.9v7.2c0 .8-.9 1.3-1.5.9L15 14', 'stroke-width': 1.8 }],
+      ],
+    },
+    arrowup: { els: [['path', { d: 'M12 20V4m-6.5 6.5L12 4l6.5 6.5', 'stroke-width': 2.5 }]] },
+    mic: {
+      vb: '0 0 24 24',
+      els: [
+        ['rect', { x: 9, y: 3, width: 6, height: 11, rx: 3, fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6', 'stroke-width': 2 }],
+      ],
+    },
+    book: {
+      els: [
+        ['path', { d: 'M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16H7a2.5 2.5 0 0 0-2.5 2.5z', 'stroke-width': 1.8 }],
+        ['path', { d: 'M4.5 18.5A2.5 2.5 0 0 1 7 16h12.5', 'stroke-width': 1.8 }],
+      ],
+    },
+    upload: {
+      els: [
+        ['path', { d: 'M12 15V4m-4.5 4.5L12 4l4.5 4.5', 'stroke-width': 2 }],
+        ['path', { d: 'M4.5 15.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3', 'stroke-width': 2 }],
+      ],
+    },
+    trash: {
+      els: [
+        ['path', { d: 'M4.5 7h15M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7', 'stroke-width': 1.8 }],
+        ['path', { d: 'M6.8 7l.9 12.2c.1.9.8 1.5 1.7 1.5h5.2c.9 0 1.6-.6 1.7-1.5L17.2 7', 'stroke-width': 1.8 }],
+      ],
+    },
+    share: {
+      els: [
+        ['path', { d: 'M12 15V4m-4.2 4.2L12 4l4.2 4.2', 'stroke-width': 2 }],
+        ['path', { d: 'M5.5 13.5v4.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-4.5', 'stroke-width': 1.9 }],
+      ],
+    },
+    download: {
+      els: [
+        ['path', { d: 'M12 4v11m-4.2-4.2L12 15l4.2-4.2', 'stroke-width': 2 }],
+        ['path', { d: 'M5.5 14.5v3.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3.5', 'stroke-width': 1.9 }],
+      ],
+    },
+    transfer: {
+      els: [
+        ['path', { d: 'M5 8.5h13m-3.5-3.5L18 8.5 14.5 12', 'stroke-width': 2 }],
+        ['path', { d: 'M19 15.5H6m3.5 3.5L6 15.5 9.5 12', 'stroke-width': 2 }],
+      ],
+    },
+    redpacket: {
+      els: [
+        ['rect', { x: 4.5, y: 3.2, width: 15, height: 17.6, rx: 2.6, 'stroke-width': 1.8 }],
+        ['path', { d: 'M4.8 9.2c2.2 1.8 4.6 2.7 7.2 2.7s5-0.9 7.2-2.7', 'stroke-width': 1.7 }],
+        ['circle', { cx: 12, cy: 11.8, r: 2, fill: 'currentColor', stroke: 'none' }],
+      ],
+    },
+    vbadge: { els: [['circle', { cx: 12, cy: 12, r: 10, fill: 'currentColor', stroke: 'none' }], ['path', { d: 'M7.6 8.6 12 16l4.4-7.4', stroke: '#fff', 'stroke-width': 2.6 }]] },
+    signal: {
+      vb: '0 0 18 12',
+      els: [
+        ['rect', { x: 0, y: 8, width: 3, height: 4, rx: 0.8, fill: 'currentColor', stroke: 'none' }],
+        ['rect', { x: 5, y: 5.5, width: 3, height: 6.5, rx: 0.8, fill: 'currentColor', stroke: 'none' }],
+        ['rect', { x: 10, y: 3, width: 3, height: 9, rx: 0.8, fill: 'currentColor', stroke: 'none' }],
+        ['rect', { x: 15, y: 0, width: 3, height: 12, rx: 0.8, fill: 'currentColor', stroke: 'none' }],
+      ],
+    },
+    wifi: {
+      vb: '0 0 16 12',
+      els: [
+        ['path', { d: 'M8 11.5 5.6 9a3.4 3.4 0 0 1 4.8 0z', fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M3.6 7a6.3 6.3 0 0 1 8.8 0', 'stroke-width': 1.7 }],
+        ['path', { d: 'M1.2 4.4a9.8 9.8 0 0 1 13.6 0', 'stroke-width': 1.7 }],
+      ],
+    },
+    battery: {
+      vb: '0 0 27 12',
+      els: [
+        ['rect', { x: 0.6, y: 0.6, width: 22.8, height: 10.8, rx: 3.2, 'stroke-width': 1.1, opacity: 0.45 }],
+        ['rect', { x: 2.2, y: 2.2, width: 17.6, height: 7.6, rx: 1.8, fill: 'currentColor', stroke: 'none' }],
+        ['path', { d: 'M25 4.2v3.6c.9-.3 1.4-1 1.4-1.8s-.5-1.5-1.4-1.8z', fill: 'currentColor', stroke: 'none', opacity: 0.5 }],
+      ],
+    },
+  };
+  function icon(name, cls) {
+    const spec = ICONS[name] || ICONS.plus;
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', spec.vb || '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    svg.setAttribute('class', `st-cp-icon st-cp-icon--${name}${cls ? ` ${cls}` : ''}`);
+    for (const [tag, attrs] of spec.els) {
+      const el = doc.createElementNS(SVG_NS, tag);
+      for (const k of Object.keys(attrs)) el.setAttribute(k, String(attrs[k]));
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  /** 把正文里的 #话题# 切成文字节点 + 可点击的话题按钮 */
+  function richText(text, cls) {
+    const wrap = h('span', { class: cls });
+    const s = str(text);
+    const re = /#[^#\n]{1,40}#/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      if (m.index > last) wrap.appendChild(doc.createTextNode(s.slice(last, m.index)));
+      const tag = m[0];
+      wrap.appendChild(h('button', {
+        type: 'button',
+        class: 'st-cp-topic',
+        text: tag,
+        'aria-label': `查看话题 ${tag}`,
+        onclick: (e) => { e.stopPropagation(); setTopicFilter(tag); },
+      }));
+      last = m.index + tag.length;
+    }
+    if (last < s.length) wrap.appendChild(doc.createTextNode(s.slice(last)));
+    return wrap;
+  }
+
+  function segmented(options, current, onPick, ariaLabel, focusPrefix, extraCls) {
+    return h('div', { class: `st-cp-seg${extraCls ? ` ${extraCls}` : ''}`, role: 'radiogroup', 'aria-label': ariaLabel },
+      options.map((o) => h('button', {
+        type: 'button',
+        role: 'radio',
+        class: `st-cp-seg__btn${o.value === current ? ' is-active' : ''}`,
+        'aria-checked': o.value === current ? 'true' : 'false',
+        'data-cp-focus': `${focusPrefix}:${o.value}`,
+        disabled: o.disabled ? true : null,
+        onclick: () => { if (o.value !== current) onPick(o.value); },
+      }, o.label)));
+  }
+
+  function switchEl(checked, label, onToggle, focusKey) {
+    return h('button', {
+      type: 'button',
+      role: 'switch',
+      class: `st-cp-switch${checked ? ' is-on' : ''}`,
+      'aria-checked': checked ? 'true' : 'false',
+      'aria-label': label,
+      'data-cp-focus': focusKey,
+      onclick: () => onToggle(!checked),
+    }, h('span', { class: 'st-cp-switch__knob' }));
+  }
+
+  function verifyIcon(type) {
+    if (!['gold_v', 'red_v', 'blue_v'].includes(type)) return null;
+    const label = { gold_v: '金V认证', red_v: '红V认证', blue_v: '蓝V认证' }[type];
+    const wrap = h('span', { class: `st-cp-vbadge st-cp-vbadge--${type}`, title: label, role: 'img', 'aria-label': label });
+    wrap.appendChild(icon('vbadge'));
+    return wrap;
+  }
+
+  function tagTone(text) {
+    const t = str(text);
+    if (!t) return 'default';
+    if (/钻粉/.test(t)) return 'diamond';
+    if (/铁粉/.test(t)) return 'iron';
+    if (/cp/i.test(t)) return 'cp';
+    if (/唯粉|大粉|站姐/.test(t)) return 'solo';
+    if (/营销|娱乐博主|八卦|娱记/.test(t)) return 'marketing';
+    if (/工作室|官方|剧组|经纪/.test(t)) return 'studio';
+    if (/狗仔|爆料|扒/.test(t)) return 'paparazzi';
+    if (/路人|吃瓜/.test(t)) return 'passerby';
+    if (/黑/.test(t)) return 'anti';
+    return 'default';
+  }
+  function fanTag(text) {
+    const t = str(text).trim();
+    if (!t) return null;
+    return h('span', { class: `st-cp-tag st-cp-tag--${tagTone(t)}`, text: t });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 计算属性
+   * ------------------------------------------------------------------ */
+  function computeFullscreen() {
+    const mode = vm.prefs.shellMode;
+    if (mode === 'fullscreen') return true;
+    if (mode === 'floating') return false;
+    if (!win) return false;
+    let coarse = false;
+    try { coarse = !!(win.matchMedia && win.matchMedia('(pointer: coarse)').matches); } catch (_) { coarse = false; }
+    return win.innerWidth <= 768 || coarse;
+  }
+  function activeAccount() { return vm.weibo.accounts[vm.weibo.activeAccount]; }
+  function accountName(acc) {
+    if (!acc) return '我';
+    if (acc.handle) return acc.handle;
+    if (acc.mode === 'main') return vm.userName || '我的大号';
+    return '我的小号';
+  }
+  function modeLabel(mode) { return mode === 'alt' ? '小号' : '大号'; }
+  function postMatchesPerson(p, person) {
+    if (!person || !person.name) return true;
+    const name = person.name;
+    const handle = str(person.handle).replace(/^@/, '');
+    if (p.authorName === name || p.content.includes(name)) return true;
+    if (handle && (p.authorHandle.replace(/^@/, '') === handle || p.content.includes(`@${handle}`))) return true;
+    return p.comments.some((c) => c.authorName === name);
+  }
+  function postMatchesFilter(p, tag) {
+    if (!tag) return true;
+    const bare = stripTag(tag);
+    return stripTag(p.topicTag) === bare || p.content.includes(tag);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 交互动作
+   * ------------------------------------------------------------------ */
+  function setOpen(next) {
+    const open = !!next;
+    if (vm.isOpen === open) return;
+    const wasOpen = vm.isOpen;
+    vm.isOpen = open;
+    if (wasOpen && !open && vm.activeScreen === 'live') {
+      try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
+    }
+    if (!open) {
+      const a = doc && doc.activeElement;
+      if (a && refs.root && refs.root.contains(a)) {
+        try { a.blur(); } catch (_) { /* ignore */ }
+        if (refs.orb && !refs.orb.hidden) { try { refs.orb.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+      }
+    }
+    paint(true);
+    emit('onToggleOpen', open);
+    if (open && refs.shell) {
+      win.setTimeout(() => {
+        if (vm.isOpen && refs.shell && !refs.shell.contains(doc.activeElement)) {
+          try { refs.shell.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        }
+      }, 60);
+    }
+  }
+  function switchScreen(screen, opts) {
+    const s = oneOf(screen, SCREENS, 'home');
+    if (isObj(opts) && (opts.walletTab === 'ai' || opts.walletTab === 'phone')) {
+      ui.walletTab = opts.walletTab;
+    }
+    ui.imFilterMenu = false;
+    ui.imMoreMenu = false;
+    if (s === 'imessage' && vm.imessage.activeContact) ui.imAutoScroll = true;
+    if (s === vm.activeScreen) { paint(true); return; }
+    if (vm.activeScreen === 'live' && s !== 'live') {
+      try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
+    }
+    vm.activeScreen = s;
+    if (s === 'weibo') vm.weibo.unreadCount = 0;
+    if (s === 'wechat') vm.wechat.unreadCount = 0;
+    if (s === 'forum') vm.forum.unreadCount = 0;
+    if (s === 'live') vm.live.unreadCount = 0;
+    if (s === 'contacts') vm.contacts.unreadCount = 0;
+    paint(true);
+    emit('onSwitchScreen', s);
+  }
+  function openWeibo(tab, extra) {
+    ui.weiboTab = oneOf(tab, WEIBO_TABS, ui.weiboTab);
+    if (extra && extra.composer) { ui.drafts.composerOpen = true; ui.focusRequest = 'composer'; }
+    switchScreen('weibo');
+  }
+  function toggleTheme() {
+    const next = vm.prefs.theme === 'night' ? 'day' : 'night';
+    vm.prefs.theme = next;
+    paint(true);
+    emit('onChangeTheme', next);
+  }
+  function setTheme(t) {
+    if (t === vm.prefs.theme) return;
+    vm.prefs.theme = t;
+    paint(true);
+    emit('onChangeTheme', t);
+  }
+  function setDefaultLanguage(lang) {
+    const next = oneOf(lang, ['zh', 'en'], 'zh');
+    if (next === vm.prefs.defaultLanguage) return;
+    vm.prefs.defaultLanguage = next;
+    for (const c of vm.imessage.contacts) c.translatedMessageIds = [];
+    paint(true);
+    emit('onChangeDefaultLanguage', next);
+    notifyIsland(next === 'zh' ? '默认显示语言已设为中文' : '默认显示语言已设为英文', 'info');
+  }
+  function setShellMode(m) {
+    if (m === vm.prefs.shellMode) return;
+    vm.prefs.shellMode = m;
+    paint(true);
+    emit('onChangeShellMode', m);
+  }
+  function setRefreshTriggerMode(mode) {
+    const next = oneOf(mode, ['manual_only', 'auto_on_post'], 'manual_only');
+    if (next === vm.prefs.refreshTriggerMode) return;
+    vm.prefs.refreshTriggerMode = next;
+    paint(true);
+    emit('onChangeRefreshTriggerMode', next);
+    notifyIsland(
+      next === 'manual_only'
+        ? '已设为手动刷新：可连发多条后再点 ↻ 统一刷回复'
+        : '已设为即发即刷：发帖或评论后立即自动生成回复',
+      'info',
+    );
+  }
+  function switchAccount(mode) {
+    if (mode === vm.weibo.activeAccount) return;
+    vm.weibo.activeAccount = mode;
+    ui.editingProfile = false;
+    ui.profileDraft = null;
+    ui.relationEditing = '';
+    ui.addContactOpen = false;
+    ui.addDraft = null;
+    paint(true);
+    emit('onSwitchAccount', mode);
+    notifyIsland(mode === 'alt' ? '已切到小号，放心吃瓜' : '已切回大号，注意形象管理', 'info');
+  }
+  function setPersonFilter(contact) {
+    ui.personFilter = contact ? { name: contact.name, handle: contact.handle } : null;
+    ui.topicFilter = '';
+    ui.weiboTab = 'feed';
+    ui.scroll['weibo:feed'] = 0;
+    if (vm.activeScreen !== 'weibo') switchScreen('weibo');
+    else paint(true);
+  }
+  function composeAt(contact) {
+    const tag = `@${contact.name} `;
+    const cur = ui.drafts.post;
+    if (!cur.includes(`@${contact.name}`)) ui.drafts.post = cur.trim() ? `${tag}${cur}` : tag;
+    ui.drafts.composerOpen = true;
+    ui.weiboTab = 'feed';
+    ui.focusRequest = 'composer';
+    if (vm.activeScreen !== 'weibo') switchScreen('weibo');
+    else paint(true);
+  }
+  function relationTarget(rel) {
+    if (rel === 'mutual') return { next: 'follower', verb: '取关', confirm: '确认取关' };
+    if (rel === 'following') return { next: 'none', verb: '取关', confirm: '确认取关' };
+    if (rel === 'follower') return { next: 'mutual', verb: '回关', confirm: '确认回关' };
+    return { next: 'following', verb: '关注', confirm: '确认关注' };
+  }
+  async function submitRelation(contact) {
+    if (ui.pending.relation.has(contact.id)) return;
+    const accountMode = vm.weibo.activeAccount;
+    const target = relationTarget(contact.relation);
+    const deliveryMode = oneOf(ui.relationDelivery[contact.id], RELATION_DELIVERY, 'local');
+    if (deliveryMode !== 'local' && vm.isGenerating) { notifyIsland('上一轮还在刷，稍等一下', 'info'); return; }
+    ui.pending.relation.add(contact.id);
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onUpdateRelation', { contactId: contact.id, accountMode, nextRelation: target.next, deliveryMode });
+      if (ui.relationEditing === contact.id) ui.relationEditing = '';
+      if (ui.islandSeq === seq) notifyIsland(`已${target.verb} @${contact.name}`, 'success');
+    } catch (err) {
+      notifyIsland(errText(err, `${target.verb}没成功，稍后再试`), 'error');
+    } finally {
+      ui.pending.relation.delete(contact.id);
+      paint(true);
+    }
+  }
+  async function syncContacts() {
+    if (ui.pending.sync || vm.isGenerating) return;
+    const accountMode = vm.weibo.activeAccount;
+    ui.pending.sync = true;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onSyncContacts', { accountMode });
+      if (ui.islandSeq === seq) notifyIsland(accountMode === 'alt' ? '小号人脉同步好了' : '圈内人脉同步好了', 'success');
+    } catch (err) {
+      notifyIsland(errText(err, '人脉同步失败，稍后再试'), 'error');
+    } finally {
+      ui.pending.sync = false;
+      paint(true);
+    }
+  }
+  function newAddDraft() {
+    return { name: '', handle: '', verifyType: 'none', badgeText: '', bio: '', relationNote: '', relation: ui.mutualFilter === 'follower' ? 'follower' : (ui.mutualFilter === 'following' ? 'following' : 'mutual') };
+  }
+  function submitAddContact() {
+    const d = ui.addDraft;
+    if (!d) return;
+    const name = str(d.name).trim().slice(0, 30);
+    if (!name) { notifyIsland('先填个名字吧', 'info'); ui.focusRequest = 'ac-name'; paint(true); return; }
+    let handle = str(d.handle).trim().slice(0, 40);
+    if (handle && !handle.startsWith('@')) handle = `@${handle}`;
+    const payload = {
+      accountMode: vm.weibo.activeAccount,
+      name,
+      handle,
+      verifyType: oneOf(d.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),
+      badgeText: str(d.badgeText).trim().slice(0, 20),
+      bio: str(d.bio).trim().slice(0, 120),
+      relationNote: str(d.relationNote).trim().slice(0, 60),
+      relation: oneOf(d.relation, RELATIONS, 'mutual'),
+    };
+    ui.addContactOpen = false;
+    ui.addDraft = null;
+    const seq = ui.islandSeq;
+    paint(true);
+    emit('onAddContact', payload);
+    if (ui.islandSeq === seq) notifyIsland(`已添加 ${name}`, 'success');
+  }
+  function setTopicFilter(tag) {
+    ui.personFilter = null;
+    ui.topicFilter = str(tag);
+    ui.weiboTab = 'feed';
+    ui.scroll['weibo:feed'] = 0;
+    if (ui.topicFilter && !ui.drafts.postTopic && !ui.drafts.customTopic) ui.drafts.postTopic = normalizeTag(ui.topicFilter);
+    if (vm.activeScreen !== 'weibo') switchScreen('weibo');
+    else paint(true);
+  }
+  function toggleComments(postId) {
+    if (ui.expanded.has(postId)) ui.expanded.delete(postId);
+    else ui.expanded.add(postId);
+    paint(true);
+  }
+  function toggleLike(post) {
+    const p = vm.weibo.posts.find((x) => x.id === post.id);
+    if (p) {
+      p.likedByMe = !p.likedByMe;
+      const base = p.likes === null ? 0 : p.likes;
+      p.likes = Math.max(0, base + (p.likedByMe ? 1 : -1));
+      if (p.likedByMe) {
+        ui.likePulse.add(p.id);
+        win.setTimeout(() => ui.likePulse.delete(p.id), 700);
+      }
+    }
+    paint(true);
+    emit('onToggleLike', post.id);
+  }
+
+  async function refreshSquare() {
+    if (ui.pending.refresh || vm.isGenerating) return;
+    ui.pending.refresh = true;
+    const seq = ui.islandSeq;
+    const topicTag = ui.topicFilter ? normalizeTag(ui.topicFilter) : '';
+    paint(true);
+    try {
+      await callAsync('onRefreshSquare', topicTag ? { topicTag } : {});
+      if (ui.islandSeq === seq) notifyIsland(topicTag ? `${topicTag} 刷新好了` : '广场刷新好了', 'success');
+    } catch (err) {
+      notifyIsland(errText(err, '刷新失败了，稍后再试试'), 'error');
+    } finally {
+      ui.pending.refresh = false;
+      paint(true);
+    }
+  }
+
+  function composerTopic() {
+    const custom = normalizeTag(ui.drafts.customTopic);
+    return custom || normalizeTag(ui.drafts.postTopic);
+  }
+  async function submitPost() {
+    const content = ui.drafts.post.trim();
+    if (!content || ui.pending.post || vm.isGenerating) return;
+    const topicTag = composerTopic();
+    const accountMode = vm.weibo.activeAccount;
+    const deliveryMode = 'silent_refresh';
+    ui.pending.post = true;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onCreatePost', { content, topicTag, accountMode, deliveryMode });
+      if (ui.drafts.post.trim() === content) {
+        ui.drafts.post = '';
+        ui.drafts.customTopic = '';
+        ui.drafts.composerOpen = false;
+      }
+      if (ui.islandSeq === seq) {
+        notifyIsland(
+          vm.prefs.refreshTriggerMode === 'manual_only'
+            ? '已发出 · 可继续操作后点右上角 ↻ 统一刷新'
+            : '发出去啦，网友正在赶来',
+          'success',
+        );
+      }
+    } catch (err) {
+      notifyIsland(errText(err, '没发出去，草稿帮你留着'), 'error');
+    } finally {
+      ui.pending.post = false;
+      paint(true);
+    }
+  }
+  async function submitComment(postId) {
+    const content = str(ui.drafts.comments[postId]).trim();
+    if (!content || ui.pending.comments.has(postId) || vm.isGenerating) return;
+    const accountMode = vm.weibo.activeAccount;
+    const deliveryMode = 'silent_refresh';
+    ui.pending.comments.add(postId);
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onCreateComment', { postId, content, accountMode, deliveryMode });
+      if (str(ui.drafts.comments[postId]).trim() === content) delete ui.drafts.comments[postId];
+      if (ui.islandSeq === seq) {
+        notifyIsland(
+          vm.prefs.refreshTriggerMode === 'manual_only'
+            ? '已发出 · 可继续操作后点右上角 ↻ 统一刷新'
+            : '评论成功，坐等楼中楼',
+          'success',
+        );
+      }
+    } catch (err) {
+      notifyIsland(errText(err, '评论没发出去，草稿帮你留着'), 'error');
+    } finally {
+      ui.pending.comments.delete(postId);
+      paint(true);
+    }
+  }
+
+  function startEditProfile() {
+    const acc = activeAccount();
+    ui.profileDraft = {
+      handle: acc.handle,
+      verifyType: acc.verifyType,
+      verifyLabel: acc.verifyLabel,
+      bio: acc.bio,
+      followers: acc.followers === null ? '' : String(acc.followers),
+    };
+    ui.editingProfile = true;
+    ui.focusRequest = 'pf-handle';
+    paint(true);
+  }
+  function saveProfile() {
+    const d = ui.profileDraft;
+    if (!d) return;
+    const mode = vm.weibo.activeAccount;
+    const acc = activeAccount();
+    const f = num(String(d.followers).replace(/[,，\s]/g, ''));
+    const patch = {
+      handle: str(d.handle).trim().slice(0, 30),
+      verifyType: oneOf(d.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),
+      verifyLabel: str(d.verifyLabel).trim().slice(0, 30),
+      bio: str(d.bio).trim().slice(0, 120),
+      followers: f === null ? (acc.followers === null ? 0 : acc.followers) : Math.max(0, Math.round(f)),
+    };
+    Object.assign(acc, patch);
+    ui.editingProfile = false;
+    ui.profileDraft = null;
+    paint(true);
+    emit('onUpdateProfile', mode, patch);
+    notifyIsland('资料已更新', 'success');
+  }
+
+  function getApiDraft() {
+    if (!ui.apiDraft) ui.apiDraft = { ...vm.prefs.apiConfig };
+    return ui.apiDraft;
+  }
+  function saveApi() {
+    const d = { ...getApiDraft() };
+    d.customModel = d.customModel.trim();
+    d.proxyPreset = d.proxyPreset.trim();
+    vm.prefs.apiConfig = { ...d };
+    ui.apiDraft = { ...d };
+    ui.apiDirty = false;
+    paint(true);
+    emit('onSaveApiConfig', d);
+    notifyIsland('刷帖模型设置已保存', 'success');
+  }
+  async function testApi() {
+    if (ui.pending.test) return;
+    const d = { ...getApiDraft() };
+    d.customModel = d.customModel.trim();
+    d.proxyPreset = d.proxyPreset.trim();
+    ui.pending.test = true;
+    ui.apiTest = null;
+    paint(true);
+    try {
+      const res = await callAsync('onTestApiConfig', d);
+      const r = isObj(res) ? res : {};
+      ui.apiTest = {
+        ok: r.ok === true,
+        message: str(r.message) || (r.ok === true ? '一切正常' : '没有收到有效回复'),
+        latencyMs: num(r.latencyMs),
+      };
+    } catch (err) {
+      ui.apiTest = { ok: false, message: errText(err, '测试失败，请检查设置'), latencyMs: null };
+    } finally {
+      ui.pending.test = false;
+      paint(true);
+    }
+  }
+  function getAiApiDraft() {
+    if (!ui.aiApiDraft) ui.aiApiDraft = { ...vm.prefs.aiApiConfig };
+    return ui.aiApiDraft;
+  }
+  function saveAiApi() {
+    const d = { ...getAiApiDraft() };
+    d.customModel = d.customModel.trim();
+    d.proxyPreset = d.proxyPreset.trim();
+    vm.prefs.aiApiConfig = { ...d };
+    ui.aiApiDraft = { ...d };
+    ui.aiApiDirty = false;
+    paint(true);
+    emit('onSaveAiApiConfig', d);
+    notifyIsland('AI 助手模型设置已保存', 'success');
+  }
+  async function testAiApi() {
+    if (ui.pending.aiTest) return;
+    const d = { ...getAiApiDraft() };
+    d.customModel = d.customModel.trim();
+    d.proxyPreset = d.proxyPreset.trim();
+    ui.pending.aiTest = true;
+    ui.aiApiTest = null;
+    paint(true);
+    try {
+      const res = await callAsync('onTestAiModelConnection', d);
+      const r = isObj(res) ? res : {};
+      ui.aiApiTest = {
+        ok: r.ok === true,
+        message: str(r.message) || (r.ok === true ? '一切正常' : '没有收到有效回复'),
+        latencyMs: num(r.latencyMs),
+      };
+    } catch (err) {
+      ui.aiApiTest = { ok: false, message: errText(err, '测试失败，请检查设置'), latencyMs: null };
+    } finally {
+      ui.pending.aiTest = false;
+      paint(true);
+    }
+  }
+  function toggleDesktopApp(appId, installed) {
+    if (!TOGGLEABLE_APPS.includes(appId)) return;
+    const set = new Set(vm.desktop.installedApps);
+    if (installed) set.add(appId);
+    else set.delete(appId);
+    vm.desktop.installedApps = TOGGLEABLE_APPS.filter((id) => set.has(id));
+    paint(true);
+    emit('onToggleDesktopApp', { appId, installed: !!installed });
+  }
+  function selectAiBrand(brand, installed) {
+    const nextBrand = brand === 'gemini' ? 'gemini' : 'chatgpt';
+    const nextInstalled = installed !== false;
+    vm.desktop.aiBrand = nextBrand;
+    const set = new Set(vm.desktop.installedApps);
+    if (nextInstalled) set.add('ai');
+    else set.delete('ai');
+    vm.desktop.installedApps = TOGGLEABLE_APPS.filter((id) => set.has(id));
+    paint(true);
+    emit('onSelectAiBrand', { brand: nextBrand, installed: nextInstalled });
+  }
+  async function fetchApiCatalog(target, opts) {
+    const t = target === 'ai' ? 'ai' : 'phone';
+    const pendKey = t === 'ai' ? 'catalogAi' : 'catalogPhone';
+    if (ui.pending[pendKey]) return;
+    const o = isObj(opts) ? opts : {};
+    const proxyPreset = str(o.proxyPreset).trim();
+    ui.pending[pendKey] = true;
+    ui.catalogStatus[t] = null;
+    paint(true);
+    try {
+      const res = await callAsync('onFetchApiCatalog', {
+        target: t,
+        proxyPreset,
+        forceRefresh: o.forceRefresh !== false,
+      });
+      const r = isObj(res) ? res : {};
+      const ok = r.ok !== false;
+      const models = arr(r.models).map((x) => str(x).trim()).filter(Boolean);
+      const presets = arr(r.proxyPresets).map((x) => str(x).trim()).filter(Boolean);
+      if (str(r.source).trim()) ui.localCatalog.source = str(r.source).trim();
+      if (str(r.currentModel).trim()) ui.localCatalog.currentModel = str(r.currentModel).trim();
+      if (presets.length) {
+        ui.localCatalog.proxyPresets = Array.from(new Set([...presets, ...ui.localCatalog.proxyPresets]));
+      }
+      if (proxyPreset && models.length) {
+        ui.localCatalog.byPreset[proxyPreset] = models;
+      } else if (models.length) {
+        ui.localCatalog.models = models;
+      }
+      if (o.kind === 'presets') ui.presetListOpen[t] = true;
+      else ui.modelListOpen[t] = true;
+      const msg = str(r.message) || (ok
+        ? (o.kind === 'presets' ? `读取到 ${presets.length} 个代理预设` : `拉取到 ${models.length} 个可用模型`)
+        : '暂时没有读取到列表，可直接手动输入');
+      ui.catalogStatus[t] = { ok, text: msg };
+      notifyIsland(msg, ok ? 'success' : 'info');
+    } catch (err) {
+      const msg = errText(err, '拉取目录失败，可直接手动输入');
+      ui.catalogStatus[t] = { ok: false, text: msg };
+      notifyIsland(msg, 'error');
+    } finally {
+      ui.pending[pendKey] = false;
+      paint(true);
+    }
+  }
+  function getMergedCatalog() {
+    const host = vm.apiCatalog || { source: '', currentModel: '', models: [], proxyPresets: [], byPreset: {} };
+    const loc = ui.localCatalog;
+    const byPreset = { ...host.byPreset, ...loc.byPreset };
+    return {
+      source: loc.source || host.source,
+      currentModel: loc.currentModel || host.currentModel,
+      models: loc.models.length ? loc.models : host.models,
+      proxyPresets: Array.from(new Set([...(loc.proxyPresets || []), ...(host.proxyPresets || [])])),
+      byPreset,
+    };
+  }
+  async function copyPlainText(text, okMsg) {
+    const val = str(text);
+    if (!val.trim()) {
+      notifyIsland('当前没有可复制的内容', 'info');
+      return;
+    }
+    let copied = false;
+    try {
+      if (win && win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
+        await win.navigator.clipboard.writeText(val);
+        copied = true;
+      }
+    } catch (_) { copied = false; }
+    if (!copied && doc && doc.body) {
+      try {
+        const ta = doc.createElement('textarea');
+        ta.value = val;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        doc.body.appendChild(ta);
+        ta.select();
+        doc.execCommand('copy');
+        doc.body.removeChild(ta);
+        copied = true;
+      } catch (_) { copied = false; }
+    }
+    notifyIsland(copied ? (okMsg || '已复制到剪贴板') : '复制未成功，可手动选中文本复制', copied ? 'success' : 'info');
+  }
+  async function inspectPrompt(appId, actionId) {
+    const aid = str(appId).trim() || 'weibo';
+    const act = str(actionId).trim();
+    const key = `${aid}:${act}`;
+    ui.inspectorKey = key;
+    ui.pending.inspect = true;
+    paint(true);
+    try {
+      const res = await callAsync('onInspectPrompt', { appId: aid, actionId: act });
+      if (isObj(res)) {
+        ui.inspectorResult = {
+          ok: res.ok !== false,
+          appId: str(res.appId) || aid,
+          actionId: str(res.actionId) || act,
+          actionLabel: str(res.actionLabel),
+          routeSummary: str(res.routeSummary),
+          worldbookSummary: str(res.worldbookSummary),
+          presetSummary: str(res.presetSummary),
+          totalChars: Math.max(0, Math.floor(num(res.totalChars) || 0)),
+          orderedPrompts: arr(res.orderedPrompts).filter(isObj).map((p) => ({
+            role: str(p.role) || 'system',
+            content: str(p.content),
+          })),
+        };
+      }
+    } catch (err) {
+      ui.inspectorResult = {
+        ok: false,
+        appId: aid,
+        actionId: act,
+        actionLabel: '预览失败',
+        routeSummary: errText(err, '读取提示词预览失败'),
+        worldbookSummary: '',
+        presetSummary: '',
+        totalChars: 0,
+        orderedPrompts: [],
+      };
+    } finally {
+      ui.pending.inspect = false;
+      paint(true);
+    }
+  }
+  function toggleEnabled(next) {
+    if (!next) {
+      if (!ui.confirmDisable) { ui.confirmDisable = true; paint(true); return; }
+    }
+    ui.confirmDisable = false;
+    vm.isEnabledForCurrentChar = !!next;
+    paint(true);
+    emit('onToggleEnabledForChar', !!next, vm.prefs.enabledScope);
+  }
+  function setScope(scope) {
+    vm.prefs.enabledScope = scope;
+    paint(true);
+    emit('onToggleEnabledForChar', vm.isEnabledForCurrentChar, scope);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 灵动岛
+   * ------------------------------------------------------------------ */
+  function notifyIsland(text, kind) {
+    const k = oneOf(kind, ['loading', 'hot', 'success', 'error', 'info'], 'info');
+    const t = str(text).trim();
+    ui.islandSeq += 1;
+    if (win && timers.island) win.clearTimeout(timers.island);
+    if (!t) { ui.islandNote = null; paintIsland(); return; }
+    ui.islandNote = { text: t, kind: k };
+    const dur = { loading: 12000, error: 4600, hot: 3600, success: 2600, info: 2600 }[k];
+    if (win) {
+      timers.island = win.setTimeout(() => {
+        ui.islandNote = null;
+        timers.island = 0;
+        paintIsland();
+      }, dur);
+    }
+    paintIsland();
+  }
+  function paintIsland() {
+    if (!mounted || !refs.island) return;
+    let text = '';
+    let kind = 'idle';
+    if (ui.islandNote) { text = ui.islandNote.text; kind = ui.islandNote.kind; }
+    else if (vm.isGenerating) { text = vm.generatingLabel || '正在刷新微博…'; kind = 'loading'; }
+    refs.island.setAttribute('data-kind', kind);
+    refs.island.classList.toggle('st-cp-island--active', kind !== 'idle');
+    refs.islandText.textContent = text;
+    if (refs.live.textContent !== text) refs.live.textContent = text;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 挂载
+   * ------------------------------------------------------------------ */
+  function mount(targetDoc) {
+    if (destroyed) return;
+    const d = targetDoc && targetDoc.createElement ? targetDoc : (typeof document !== 'undefined' ? document : null);
+    if (!d || !d.body) return;
+    if (mounted && d === doc) { paint(true); return; }
+    if (mounted) teardownDom();
+    doc = d;
+    win = d.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (!win) return;
+
+    const stale = [d.getElementById(ROOT_ID), d.getElementById(ORB_ID)];
+    for (const el of stale) if (el && el.parentNode) el.parentNode.removeChild(el);
+
+    shellPos = null;
+    shellScale = 1;
+    try {
+      const rawSaved = win.localStorage.getItem(SHELL_POS_KEY) || win.localStorage.getItem(SHELL_POS_LEGACY_KEY);
+      const saved = JSON.parse(rawSaved || 'null');
+      if (isObj(saved)) {
+        if (num(saved.left) !== null && num(saved.top) !== null) {
+          shellPos = { left: num(saved.left), top: num(saved.top) };
+        }
+        if (num(saved.scale) !== null) {
+          shellScale = clamp(num(saved.scale), MIN_SHELL_SCALE, MAX_SHELL_SCALE);
+        }
+      }
+    } catch (_) {
+      shellPos = null;
+      shellScale = 1;
+    }
+
+    buildChrome();
+    mounted = true;
+
+    on(win, 'resize', onViewportChange, { passive: true });
+    on(win, 'orientationchange', onViewportChange, { passive: true });
+    if (win.visualViewport) {
+      on(win.visualViewport, 'resize', onViewportChange, { passive: true });
+      on(win.visualViewport, 'scroll', onViewportChange, { passive: true });
+    }
+    try {
+      const mq = win.matchMedia && win.matchMedia('(pointer: coarse)');
+      if (mq && mq.addEventListener) on(mq, 'change', onViewportChange);
+    } catch (_) { /* ignore */ }
+
+    timers.clock = win.setInterval(updateClock, 10000);
+    timers.ticker = win.setInterval(rotateTicker, 4200);
+    syncViewport();
+    paint(true);
+    if (ui.islandNote) notifyIsland(ui.islandNote.text, ui.islandNote.kind);
+  }
+
+  function buildChrome() {
+    const root = h('div', {
+      id: ROOT_ID,
+      class: 'st-cp-root',
+      'data-cp-theme': vm.prefs.theme,
+    });
+    const live = h('span', { class: 'st-cp-sr-only', role: 'status', 'aria-live': 'polite' });
+
+    const islandIcon = h('span', { class: 'st-cp-island__icon', 'aria-hidden': 'true' });
+    const islandText = h('span', { class: 'st-cp-island__text' });
+    const island = h('div', { class: 'st-cp-island', 'data-kind': 'idle', 'aria-hidden': 'true' },
+      h('span', { class: 'st-cp-island__cam', 'aria-hidden': 'true' }), islandIcon, islandText);
+
+    const clock = h('span', { class: 'st-cp-statusbar__time' });
+    const statusbar = h('div', { class: 'st-cp-statusbar' },
+      clock,
+      h('span', { class: 'st-cp-statusbar__icons', 'aria-hidden': 'true' }, icon('signal'), icon('wifi'), icon('battery')));
+
+    const screen = h('div', { class: 'st-cp-screen' });
+    const homeBar = h('button', {
+      type: 'button',
+      class: 'st-cp-homebar',
+      'aria-label': '回到桌面',
+      onclick: () => switchScreen('home'),
+    }, h('span', { class: 'st-cp-homebar__pill' }));
+
+    const display = h('div', { class: 'st-cp-display' }, statusbar, island, screen, homeBar);
+    const shellFrame = h('div', { class: 'st-cp-shell__frame' },
+      h('span', { class: 'st-cp-shell__btn st-cp-shell__btn--l1', 'aria-hidden': 'true' }),
+      h('span', { class: 'st-cp-shell__btn st-cp-shell__btn--l2', 'aria-hidden': 'true' }),
+      h('span', { class: 'st-cp-shell__btn st-cp-shell__btn--r', 'aria-hidden': 'true' }),
+      display);
+    const resizeHandles = RESIZE_DIRS.map((dir) => h('div', {
+      class: `st-cp-shell__resize st-cp-shell__resize--${dir}`,
+      'data-cp-resize': dir,
+      'aria-hidden': 'true',
+    }));
+    const shell = h('div', {
+      class: 'st-cp-shell st-cp-shell--floating',
+      role: 'dialog',
+      'aria-modal': 'false',
+      'aria-label': '赛博小手机',
+      tabindex: '-1',
+      'data-cp-open': 'false',
+    }, shellFrame, resizeHandles);
+    root.appendChild(shell);
+    root.appendChild(live);
+
+    const orbBadge = h('span', { class: 'st-cp-orb__badge', 'aria-hidden': 'true' });
+    const orb = h('button', {
+      id: ORB_ID,
+      type: 'button',
+      class: 'st-cp-orb',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      'aria-label': '打开赛博小手机',
+      'data-cp-theme': vm.prefs.theme,
+    }, h('span', { class: 'st-cp-orb__glass', 'aria-hidden': 'true' }, icon('phone')), orbBadge);
+
+    doc.body.appendChild(root);
+    doc.body.appendChild(orb);
+
+    Object.assign(refs, { root, live, island, islandIcon, islandText, clock, statusbar, screen, homeBar, display, shellFrame, resizeHandles, shell, orb, orbBadge });
+
+    // 键盘事件不冒泡给酒馆（防止触发酒馆快捷键），Escape 优先收起分享浮层，再收起小手机
+    const keyGuard = (e) => {
+      if (e.type === 'keydown' && e.key === 'Escape' && vm.isOpen) {
+        e.preventDefault();
+        if (ui.shareSheet) {
+          ui.shareSheet = null;
+          paint(true);
+        } else {
+          setOpen(false);
+        }
+      }
+      e.stopPropagation();
+    };
+    on(root, 'keydown', keyGuard);
+    on(root, 'keyup', (e) => e.stopPropagation());
+    on(root, 'keypress', (e) => e.stopPropagation());
+    on(root, 'compositionstart', () => { composing = true; });
+    on(root, 'compositionend', () => { composing = false; scheduleFlush(); });
+    on(root, 'focusout', () => scheduleFlush());
+    on(root, 'blur', () => scheduleFlush(), true);
+    on(root, 'wheel', (e) => e.stopPropagation(), { passive: true });
+    on(root, 'touchmove', (e) => e.stopPropagation(), { passive: true });
+
+    on(orb, 'pointerdown', onOrbPointerDown);
+    on(orb, 'pointermove', onOrbPointerMove);
+    on(orb, 'pointerup', onOrbPointerUp);
+    on(orb, 'pointercancel', onOrbPointerUp);
+    on(orb, 'click', () => {
+      if (nowMs() < suppressOrbClickUntil) return;
+      setOpen(!vm.isOpen);
+    });
+    on(orb, 'keydown', (e) => {
+      if (e.key === 'Escape' && vm.isOpen) { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+    });
+
+    on(statusbar, 'pointerdown', onShellPointerDown);
+    on(statusbar, 'pointermove', onShellPointerMove);
+    on(statusbar, 'pointerup', onShellPointerUp);
+    on(statusbar, 'pointercancel', onShellPointerUp);
+
+    for (const handle of resizeHandles) {
+      on(handle, 'pointerdown', onResizePointerDown);
+      on(handle, 'pointermove', onResizePointerMove);
+      on(handle, 'pointerup', onResizePointerUp);
+      on(handle, 'pointercancel', onResizePointerUp);
+      on(handle, 'dblclick', onResizeDoubleClick);
+    }
+
+    updateClock();
+  }
+
+  function scheduleFlush() {
+    if (!win) return;
+    if (timers.flush) win.clearTimeout(timers.flush);
+    timers.flush = win.setTimeout(() => {
+      timers.flush = 0;
+      if (deferred && !composing && !isTypingInPhone()) paint(true);
+    }, 260);
+  }
+
+  function updateClock() {
+    if (!refs.clock) return;
+    const d = new Date();
+    refs.clock.textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function rotateTicker() {
+    if (!refs.ticker || !refs.ticker.isConnected) return;
+    const list = vm.weibo.hotSearches;
+    if (list.length < 2) return;
+    ui.tickerIndex = (ui.tickerIndex + 1) % list.length;
+    fillTicker(refs.ticker, list[ui.tickerIndex], true);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 视口 / 拖拽
+   * ------------------------------------------------------------------ */
+  function onViewportChange() { syncViewport(); }
+  function syncViewport() {
+    if (!mounted || !win) return;
+    const vv = win.visualViewport;
+    const hgt = vv && vv.height ? vv.height : win.innerHeight;
+    const top = vv && Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+    refs.root.style.setProperty('--st-cp-vvh', `${Math.round(hgt)}px`);
+    refs.root.style.setProperty('--st-cp-vvtop', `${Math.max(0, Math.round(top))}px`);
+    const fs = computeFullscreen();
+    if (fs !== isFullscreen) { applyRootState(); paintOrb(); }
+    applyShellPos();
+    positionOrb();
+  }
+
+  function computeShellScaleBounds() {
+    const vw = win && win.innerWidth ? win.innerWidth : 1280;
+    const vh = win && win.innerHeight ? win.innerHeight : 900;
+    const fitScale = Math.min((vw - 16) / BASE_SHELL_W, (vh - 16) / BASE_SHELL_H);
+    const maxScale = clamp(fitScale, 0.35, MAX_SHELL_SCALE);
+    const minScale = Math.min(MIN_SHELL_SCALE, maxScale);
+    return { minScale, maxScale };
+  }
+
+  function computeEffectiveShellScale(desired = shellScale) {
+    const d = num(desired) !== null ? num(desired) : 1;
+    const { minScale, maxScale } = computeShellScaleBounds();
+    return clamp(d, minScale, maxScale);
+  }
+
+  function persistShellGeometry() {
+    if (!win) return;
+    const payload = JSON.stringify({
+      left: shellPos ? Math.round(shellPos.left) : null,
+      top: shellPos ? Math.round(shellPos.top) : null,
+      scale: Math.round(shellScale * 1000) / 1000,
+    });
+    try {
+      win.localStorage.setItem(SHELL_POS_KEY, payload);
+      win.localStorage.setItem(SHELL_POS_LEGACY_KEY, payload);
+    } catch (_) { /* ignore */ }
+  }
+
+  function resetShellGeometry() {
+    shellScale = 1;
+    shellPos = null;
+    if (win) {
+      try {
+        win.localStorage.removeItem(SHELL_POS_KEY);
+        win.localStorage.removeItem(SHELL_POS_LEGACY_KEY);
+      } catch (_) { /* ignore */ }
+    }
+    applyShellPos();
+    notifyIsland('已恢复默认尺寸与位置 (100%)', 'success');
+    paint(true);
+  }
+
+  function applyShellPos() {
+    const s = refs.shell;
+    if (!s) return;
+    if (isFullscreen) {
+      s.style.left = '';
+      s.style.top = '';
+      s.style.right = '';
+      s.style.bottom = '';
+      s.style.width = '';
+      s.style.height = '';
+      s.style.removeProperty('--st-cp-scale');
+      return;
+    }
+    const eff = computeEffectiveShellScale(shellScale);
+    const w = Math.round(BASE_SHELL_W * eff);
+    const hh = Math.round(BASE_SHELL_H * eff);
+    const exactScale = Math.round((w / BASE_SHELL_W) * 10000) / 10000;
+    s.style.width = `${w}px`;
+    s.style.height = `${hh}px`;
+    s.style.setProperty('--st-cp-scale', String(exactScale));
+    if (!shellPos) {
+      s.style.left = '';
+      s.style.top = '';
+      s.style.right = '';
+      s.style.bottom = '';
+      return;
+    }
+    const vw = win && win.innerWidth ? win.innerWidth : w + 16;
+    const vh = win && win.innerHeight ? win.innerHeight : hh + 16;
+    const left = clamp(shellPos.left, 8, Math.max(8, vw - w - 8));
+    const top = clamp(shellPos.top, 8, Math.max(8, vh - hh - 8));
+    s.style.left = `${Math.round(left)}px`;
+    s.style.top = `${Math.round(top)}px`;
+    s.style.right = 'auto';
+    s.style.bottom = 'auto';
+  }
+
+  function onShellPointerDown(e) {
+    if (isFullscreen || shellResize || (e.button !== undefined && e.button !== 0)) return;
+    if (e.target && e.target.closest && e.target.closest('button, input, textarea, select, a')) return;
+    const rect = refs.shell.getBoundingClientRect();
+    shellDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: rect.left, oy: rect.top, moved: false };
+    try { refs.statusbar.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  }
+  function onShellPointerMove(e) {
+    if (!shellDrag || e.pointerId !== shellDrag.id) return;
+    const dx = e.clientX - shellDrag.sx;
+    const dy = e.clientY - shellDrag.sy;
+    if (!shellDrag.moved && Math.hypot(dx, dy) < 4) return;
+    shellDrag.moved = true;
+    refs.shell.classList.add('st-cp-shell--dragging');
+    shellPos = { left: shellDrag.ox + dx, top: shellDrag.oy + dy };
+    applyShellPos();
+    e.preventDefault();
+  }
+  function onShellPointerUp(e) {
+    if (!shellDrag || (e.pointerId !== undefined && e.pointerId !== shellDrag.id)) return;
+    const moved = shellDrag.moved;
+    shellDrag = null;
+    try { refs.statusbar.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    refs.shell.classList.remove('st-cp-shell--dragging');
+    if (moved && shellPos) {
+      const r = refs.shell.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        shellPos = { left: Math.round(r.left), top: Math.round(r.top) };
+      }
+      persistShellGeometry();
+    }
+  }
+
+  function onResizePointerDown(e) {
+    if (isFullscreen || (e.button !== undefined && e.button !== 0)) return;
+    const handle = e.currentTarget;
+    const dir = handle && handle.getAttribute('data-cp-resize');
+    if (!dir || !RESIZE_DIRS.includes(dir)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = refs.shell.getBoundingClientRect();
+    const curEff = computeEffectiveShellScale(shellScale);
+    const fallbackW = parseFloat(refs.shell.style.width) || Math.round(BASE_SHELL_W * curEff);
+    const fallbackH = parseFloat(refs.shell.style.height) || Math.round(BASE_SHELL_H * curEff);
+    const vw = win && win.innerWidth ? win.innerWidth : 1280;
+    const vh = win && win.innerHeight ? win.innerHeight : 900;
+    const startW = rect.width > 0 ? rect.width : fallbackW;
+    const startH = rect.height > 0 ? rect.height : fallbackH;
+    const startLeft = rect.width > 0 ? rect.left : (shellPos ? shellPos.left : vw - 28 - startW);
+    const startTop = rect.height > 0 ? rect.top : (shellPos ? shellPos.top : vh - 18 - startH);
+    const startRight = startLeft + startW;
+    const startBottom = startTop + startH;
+    shellResize = {
+      id: e.pointerId,
+      dir,
+      handle,
+      sx: e.clientX,
+      sy: e.clientY,
+      startLeft,
+      startTop,
+      startRight,
+      startBottom,
+      startW,
+      startH,
+      cx: (startLeft + startRight) / 2,
+      cy: (startTop + startBottom) / 2,
+      moved: false,
+    };
+    try { handle.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  }
+
+  function onResizePointerMove(e) {
+    if (!shellResize || e.pointerId !== shellResize.id) return;
+    const r = shellResize;
+    const dx = e.clientX - r.sx;
+    const dy = e.clientY - r.sy;
+    if (!r.moved && Math.hypot(dx, dy) < 2) return;
+    r.moved = true;
+    refs.shell.classList.add('st-cp-shell--resizing');
+
+    const dir = r.dir;
+    const diagDenom = BASE_SHELL_W * BASE_SHELL_W + BASE_SHELL_H * BASE_SHELL_H;
+    let rawScale = shellScale;
+    if (dir.length === 2) {
+      const candW = dir.includes('e') ? (r.startW + dx) : (r.startW - dx);
+      const candH = dir.includes('s') ? (r.startH + dy) : (r.startH - dy);
+      rawScale = (candW * BASE_SHELL_W + candH * BASE_SHELL_H) / diagDenom;
+    } else if (dir === 'e' || dir === 'w') {
+      const candW = dir === 'e' ? (r.startW + dx) : (r.startW - dx);
+      rawScale = candW / BASE_SHELL_W;
+    } else {
+      const candH = dir === 's' ? (r.startH + dy) : (r.startH - dy);
+      rawScale = candH / BASE_SHELL_H;
+    }
+
+    const { minScale, maxScale } = computeShellScaleBounds();
+    const vw = win && win.innerWidth ? win.innerWidth : 1280;
+    const vh = win && win.innerHeight ? win.innerHeight : 900;
+    let dirCap = maxScale;
+    if (dir.includes('w')) dirCap = Math.min(dirCap, (r.startRight - 8) / BASE_SHELL_W);
+    if (dir.includes('e')) dirCap = Math.min(dirCap, (vw - 8 - r.startLeft) / BASE_SHELL_W);
+    if (dir.includes('n')) dirCap = Math.min(dirCap, (r.startBottom - 8) / BASE_SHELL_H);
+    if (dir.includes('s')) dirCap = Math.min(dirCap, (vh - 8 - r.startTop) / BASE_SHELL_H);
+    const nextScale = clamp(rawScale, minScale, Math.max(minScale, dirCap));
+
+    const w = Math.round(BASE_SHELL_W * nextScale);
+    const hh = Math.round(BASE_SHELL_H * nextScale);
+    let nextLeft;
+    if (dir.includes('w')) nextLeft = r.startRight - w;
+    else if (dir.includes('e')) nextLeft = r.startLeft;
+    else nextLeft = clamp(r.cx - w / 2, 8, Math.max(8, vw - w - 8));
+
+    let nextTop;
+    if (dir.includes('n')) nextTop = r.startBottom - hh;
+    else if (dir.includes('s')) nextTop = r.startTop;
+    else nextTop = clamp(r.cy - hh / 2, 8, Math.max(8, vh - hh - 8));
+
+    shellScale = nextScale;
+    shellPos = {
+      left: clamp(Math.round(nextLeft), 8, Math.max(8, vw - w - 8)),
+      top: clamp(Math.round(nextTop), 8, Math.max(8, vh - hh - 8)),
+    };
+    applyShellPos();
+    e.preventDefault();
+  }
+
+  function onResizePointerUp(e) {
+    if (!shellResize || (e.pointerId !== undefined && e.pointerId !== shellResize.id)) return;
+    const r = shellResize;
+    shellResize = null;
+    try { r.handle.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    refs.shell.classList.remove('st-cp-shell--resizing');
+    if (r.moved) {
+      const rect = refs.shell.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        shellPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+      }
+      persistShellGeometry();
+      if (vm.activeScreen === 'settings') paint(true);
+    }
+  }
+
+  function onResizeDoubleClick(e) {
+    if (isFullscreen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = refs.shell.getBoundingClientRect();
+    const prevW = rect.width > 0 ? rect.width : (parseFloat(refs.shell.style.width) || BASE_SHELL_W);
+    const prevH = rect.height > 0 ? rect.height : (parseFloat(refs.shell.style.height) || BASE_SHELL_H);
+    shellScale = 1;
+    if (shellPos) {
+      const eff = computeEffectiveShellScale(1);
+      const w = Math.round(BASE_SHELL_W * eff);
+      const hh = Math.round(BASE_SHELL_H * eff);
+      const vw = win && win.innerWidth ? win.innerWidth : w + 16;
+      const vh = win && win.innerHeight ? win.innerHeight : hh + 16;
+      const cx = (rect.width > 0 ? rect.left : shellPos.left) + prevW / 2;
+      const cy = (rect.height > 0 ? rect.top : shellPos.top) + prevH / 2;
+      shellPos = {
+        left: Math.round(clamp(cx - w / 2, 8, Math.max(8, vw - w - 8))),
+        top: Math.round(clamp(cy - hh / 2, 8, Math.max(8, vh - hh - 8))),
+      };
+    }
+    applyShellPos();
+    persistShellGeometry();
+    notifyIsland('已恢复默认尺寸 (100%)', 'info');
+    if (vm.activeScreen === 'settings') paint(true);
+  }
+
+  function positionOrb() {
+    const o = refs.orb;
+    if (!o || orbDrag) return;
+    const pos = vm.prefs.orbPosition;
+    const maxTop = Math.max(8, win.innerHeight - ORB_SIZE - 8);
+    const top = clamp(pos.topRatio * (win.innerHeight - ORB_SIZE), 8, maxTop);
+    o.style.top = `${Math.round(top)}px`;
+    if (pos.side === 'left') { o.style.left = '12px'; o.style.right = 'auto'; }
+    else { o.style.right = '12px'; o.style.left = 'auto'; }
+    o.setAttribute('data-cp-side', pos.side);
+  }
+  function onOrbPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    const r = refs.orb.getBoundingClientRect();
+    orbDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
+    try { refs.orb.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  }
+  function onOrbPointerMove(e) {
+    if (!orbDrag || e.pointerId !== orbDrag.id) return;
+    const dx = e.clientX - orbDrag.sx;
+    const dy = e.clientY - orbDrag.sy;
+    if (!orbDrag.moved && Math.hypot(dx, dy) < 6) return;
+    orbDrag.moved = true;
+    refs.orb.classList.add('st-cp-orb--dragging');
+    const left = clamp(orbDrag.ox + dx, 4, win.innerWidth - ORB_SIZE - 4);
+    const top = clamp(orbDrag.oy + dy, 4, win.innerHeight - ORB_SIZE - 4);
+    refs.orb.style.left = `${Math.round(left)}px`;
+    refs.orb.style.right = 'auto';
+    refs.orb.style.top = `${Math.round(top)}px`;
+    e.preventDefault();
+  }
+  function onOrbPointerUp(e) {
+    if (!orbDrag || (e.pointerId !== undefined && e.pointerId !== orbDrag.id)) return;
+    const d = orbDrag;
+    orbDrag = null;
+    try { refs.orb.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    refs.orb.classList.remove('st-cp-orb--dragging');
+    if (!d.moved) return;
+    suppressOrbClickUntil = nowMs() + 400;
+    const r = refs.orb.getBoundingClientRect();
+    const side = r.left + r.width / 2 < win.innerWidth / 2 ? 'left' : 'right';
+    const topRatio = Math.round(clamp(r.top / Math.max(1, win.innerHeight - ORB_SIZE), 0, 1) * 1000) / 1000;
+    vm.prefs.orbPosition = { side, topRatio };
+    positionOrb();
+    emit('onSaveOrbPosition', { side, topRatio });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 绘制
+   * ------------------------------------------------------------------ */
+  function isTypingInPhone() {
+    if (!doc || !refs.screen) return false;
+    const a = doc.activeElement;
+    if (!a || !refs.screen.contains(a)) return false;
+    if (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') return true;
+    if (a.tagName === 'INPUT') return !['checkbox', 'radio', 'button', 'submit', 'range'].includes(a.type);
+    return false;
+  }
+
+  function applyRootState() {
+    if (!refs.root) return;
+    isFullscreen = computeFullscreen();
+    const theme = vm.prefs.theme;
+    refs.root.setAttribute('data-cp-theme', theme);
+    refs.orb.setAttribute('data-cp-theme', theme);
+    refs.root.hidden = !vm.isEnabledForCurrentChar;
+    refs.root.setAttribute('data-cp-open', vm.isOpen ? 'true' : 'false');
+    refs.root.setAttribute('data-cp-screen', vm.activeScreen);
+    const s = refs.shell;
+    s.classList.toggle('st-cp-shell--fullscreen', isFullscreen);
+    s.classList.toggle('st-cp-shell--floating', !isFullscreen);
+    s.setAttribute('data-cp-open', vm.isOpen ? 'true' : 'false');
+    s.setAttribute('aria-modal', isFullscreen ? 'true' : 'false');
+    s.setAttribute('aria-hidden', vm.isOpen ? 'false' : 'true');
+    try { s.inert = !vm.isOpen; } catch (_) { /* ignore */ }
+    if (!vm.isOpen) s.setAttribute('inert', ''); else s.removeAttribute('inert');
+    applyShellPos();
+  }
+
+  function paintOrb() {
+    const o = refs.orb;
+    if (!o) return;
+    o.hidden = !vm.isEnabledForCurrentChar || (vm.isOpen && isFullscreen);
+    const has = (id) => vm.desktop.installedApps.includes(id);
+    const n = (has('weibo') ? vm.weibo.unreadCount : 0)
+      + (has('wechat') ? vm.wechat.unreadCount : 0)
+      + vm.imessage.unreadCount
+      + (has('forum') ? vm.forum.unreadCount : 0)
+      + (has('facebook') ? vm.facebook.unreadCount : 0)
+      + (has('live') ? vm.live.unreadCount : 0)
+      + (has('x') ? vm.x.unreadCount : 0)
+      + vm.contacts.unreadCount;
+    refs.orbBadge.textContent = n > 0 ? `+${n > 99 ? 99 : n}` : '';
+    o.classList.toggle('st-cp-orb--unread', n > 0);
+    o.classList.toggle('st-cp-orb--open', vm.isOpen);
+    o.classList.toggle('st-cp-orb--busy', vm.isGenerating);
+    o.setAttribute('aria-expanded', vm.isOpen ? 'true' : 'false');
+    o.setAttribute('aria-label', `${vm.isOpen ? '收起' : '打开'}赛博小手机${n > 0 ? `，有 ${n} 条未读消息` : ''}`);
+    positionOrb();
+  }
+
+  function paint(force) {
+    if (!mounted || destroyed) return;
+    applyRootState();
+    paintOrb();
+    paintIsland();
+    if (composing || (!force && isTypingInPhone())) { deferred = true; return; }
+    deferred = false;
+    paintScreen();
+  }
+
+  function captureFocus() {
+    const a = doc.activeElement;
+    if (!a || !refs.screen.contains(a)) return null;
+    const cpKey = a.getAttribute('data-cp-focus');
+    const aiKey = cpKey ? '' : a.getAttribute('data-ai-focus');
+    const key = cpKey || aiKey;
+    if (!key) return null;
+    const attr = cpKey ? 'data-cp-focus' : 'data-ai-focus';
+    const info = { key, attr, start: null, end: null };
+    try {
+      if (typeof a.selectionStart === 'number') { info.start = a.selectionStart; info.end = a.selectionEnd; }
+    } catch (_) { /* ignore */ }
+    return info;
+  }
+  function findFocusKey(key, attr = 'data-cp-focus') {
+    const all = refs.screen.querySelectorAll(`[${attr}]`);
+    for (const el of all) if (el.getAttribute(attr) === key) return el;
+    return null;
+  }
+  function restoreFocus(info) {
+    if (!info) return;
+    const el = findFocusKey(info.key, info.attr || 'data-cp-focus');
+    if (!el || el.disabled) return;
+    try {
+      el.focus({ preventScroll: true });
+      if (info.start !== null && typeof el.setSelectionRange === 'function') el.setSelectionRange(info.start, info.end);
+    } catch (_) { /* ignore */ }
+  }
+
+  function paintScreen() {
+    const host = refs.screen;
+    for (const el of host.querySelectorAll('[data-cp-scroll-key]')) {
+      ui.scroll[el.getAttribute('data-cp-scroll-key')] = el.scrollTop;
+    }
+    const focus = captureFocus();
+    let view;
+    try {
+      view = buildScreen();
+    } catch (err) {
+      try { console.error('[赛博小手机] 绘制失败：', err); } catch (_) { /* ignore */ }
+      view = h('div', { class: 'st-cp-app st-cp-crash' },
+        h('div', { class: 'st-cp-empty' },
+          h('div', { class: 'st-cp-empty__title', text: '屏幕卡了一下' }),
+          h('div', { class: 'st-cp-empty__desc', text: '数据有点乱，回桌面重新进一次试试。' }),
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', onclick: () => switchScreen('home') }, '回到桌面')));
+    }
+    const overlay = ui.shareSheet ? buildShareSheetOverlay() : null;
+    if (overlay) host.replaceChildren(view, overlay);
+    else host.replaceChildren(view);
+    for (const el of host.querySelectorAll('[data-cp-scroll-key]')) {
+      const k = el.getAttribute('data-cp-scroll-key');
+      if (ui.imAutoScroll && k && k.startsWith('imessage:chat:')) {
+        el.scrollTop = el.scrollHeight;
+        ui.scroll[k] = el.scrollTop;
+        ui.imAutoScroll = false;
+      } else {
+        el.scrollTop = ui.scroll[k] || 0;
+      }
+    }
+    if (ui.focusRequest) {
+      const el = findFocusKey(ui.focusRequest);
+      ui.focusRequest = '';
+      if (el) {
+        try {
+          el.focus({ preventScroll: false });
+          if (typeof el.setSelectionRange === 'function' && typeof el.value === 'string') el.setSelectionRange(el.value.length, el.value.length);
+        } catch (_) { /* ignore */ }
+      }
+    } else {
+      restoreFocus(focus);
+    }
+  }
+
+  function buildScreen() {
+    if (vm.activeScreen === 'weibo') return buildWeibo();
+    if (vm.activeScreen === 'wechat') return buildWeChat();
+    if (vm.activeScreen === 'imessage') return buildIMessage();
+    if (vm.activeScreen === 'forum') return buildForum();
+    if (vm.activeScreen === 'facebook') return buildFacebook();
+    if (vm.activeScreen === 'live') return buildLive();
+    if (vm.activeScreen === 'x') return buildX();
+    if (vm.activeScreen === 'ai') return buildAi();
+    if (vm.activeScreen === 'wallet') return buildWallet();
+    if (vm.activeScreen === 'appstore') return buildAppStore();
+    if (vm.activeScreen === 'contacts') return buildContacts();
+    if (vm.activeScreen === 'settings') return buildSettings();
+    return buildHome();
+  }
+
+  function buildAi() {
+    const aiVm = {
+      isOpen: vm.isOpen,
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      desktop: vm.desktop,
+      ai: vm.ai,
+      chatState: { apps: { ai: vm.ai } },
+    };
+    const safeAiCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => {
+            notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+          });
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        return undefined;
+      }
+    };
+    const aiCallbacks = {
+      onSwitchScreen: (s, opts) => switchScreen(s, opts),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenWalletAiApi: () => switchScreen('wallet', { walletTab: 'ai' }),
+      onSendAiMessage: (payload) => safeAiCall('onSendAiMessage', payload),
+      onRegenerateAiMessage: (payload) => safeAiCall('onRegenerateAiMessage', payload),
+      onNewAiThread: (payload) => safeAiCall('onNewAiThread', payload),
+      onSelectAiThread: (payload) => safeAiCall('onSelectAiThread', payload),
+      onDeleteAiThread: (payload) => safeAiCall('onDeleteAiThread', payload),
+      onSetAiMode: (payload) => safeAiCall('onSetAiMode', payload),
+    };
+    return aiSubApp.render(aiVm, aiCallbacks);
+  }
+
+  function buildWeChat() {
+    const wechatVm = {
+      isOpen: vm.isOpen,
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      wechat: vm.wechat,
+      chatState: { apps: { wechat: vm.wechat } },
+    };
+    const safeWeChatCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => {
+            notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+          });
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        return undefined;
+      }
+    };
+    const wechatCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
+      onRefreshWeChat: (payload) => safeWeChatCall('onRefreshWeChat', payload),
+      onPublishWeChatMoment: (payload) => safeWeChatCall('onPublishWeChatMoment', payload),
+      onToggleWeChatLike: (payload) => safeWeChatCall('onToggleWeChatLike', payload),
+      onCommentWeChatMoment: (payload) => safeWeChatCall('onCommentWeChatMoment', payload),
+      onDeleteWeChatMoment: (payload) => safeWeChatCall('onDeleteWeChatMoment', payload),
+      onEditWeChatMoment: (payload) => safeWeChatCall('onEditWeChatMoment', payload),
+    };
+    return wechatSubApp.render(wechatVm, wechatCallbacks);
+  }
+
+  function buildContacts() {
+    const contactsVm = {
+      isOpen: vm.isOpen,
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      contacts: vm.contacts,
+      chatState: { apps: { contacts: vm.contacts } },
+    };
+    const safeContactsCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => {
+            notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+          });
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        return undefined;
+      }
+    };
+    const contactsCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenContactMessage: (payload) => {
+        const contactName = str(typeof payload === 'string' ? payload : (payload && payload.name)).trim();
+        if (contactName) {
+          vm.imessage.activeContact = contactName;
+          safeContactsCall('onCreateIMessageContact', { name: contactName });
+        }
+        switchScreen('imessage');
+      },
+      onOpenWeChatMoments: () => switchScreen('wechat'),
+      onSyncContactsFromStory: (payload) => safeContactsCall('onSyncContactsFromStory', payload),
+      onSaveContactEntry: (payload) => safeContactsCall('onSaveContactEntry', payload),
+      onDeleteContactEntry: (payload) => safeContactsCall('onDeleteContactEntry', payload),
+      onUpdateMyContactCard: (payload) => safeContactsCall('onUpdateMyContactCard', payload),
+      onToggleContactsAutoSync: (payload) => safeContactsCall('onToggleContactsAutoSync', payload),
+    };
+    return contactsSubApp.render(contactsVm, contactsCallbacks);
+  }
+
+  function buildX() {
+    const xVm = {
+      isOpen: vm.isOpen,
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      x: vm.x,
+      chatState: { apps: { x: vm.x } },
+    };
+    const safeXCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.catch === 'function') {
+          res.catch((err) => notifyIsland(errText(err, '操作失败，请稍后重试'), 'error'));
+        }
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+      }
+    };
+    const xCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
+      onSwitchXAccount: (mode) => safeXCall('onSwitchXAccount', mode),
+      onUpdateXProfile: (payload) => safeXCall('onUpdateXProfile', payload),
+      onRefreshX: (payload) => safeXCall('onRefreshX', payload),
+      onPublishX: (payload) => safeXCall('onPublishX', payload),
+      onReplyX: (payload) => safeXCall('onReplyX', payload),
+      onInteractX: (payload) => safeXCall('onInteractX', payload),
+      onUpdateXFollow: (payload) => safeXCall('onUpdateXFollow', payload),
+      onMarkXNotificationsRead: (payload) => safeXCall('onMarkXNotificationsRead', payload),
+    };
+    return xSubApp.render(xVm, xCallbacks);
+  }
+
+  function buildLive() {
+    const liveVm = {
+      isOpen: vm.isOpen,
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      live: vm.live,
+      chatState: { apps: { live: vm.live } },
+    };
+    const safeLiveCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => {
+            notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+          });
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        return undefined;
+      }
+    };
+    const liveCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
+      onRefreshLiveLobby: (payload) => safeLiveCall('onRefreshLiveLobby', payload),
+      onSelectLiveRoom: (payload) => safeLiveCall('onSelectLiveRoom', payload),
+      onRefreshLiveRoom: (payload) => safeLiveCall('onRefreshLiveRoom', payload),
+      onSendLiveComment: (payload) => safeLiveCall('onSendLiveComment', payload),
+      onToggleLiveFollow: (payload) => safeLiveCall('onToggleLiveFollow', payload),
+      onLikeLiveRoom: (payload) => safeLiveCall('onLikeLiveRoom', payload),
+      onShareLiveRoom: () => safeLiveCall('onShareLiveRoom'),
+      onSetLiveStatus: (payload) => safeLiveCall('onSetLiveStatus', payload),
+    };
+    return liveSubApp.render(liveVm, liveCallbacks);
+  }
+
+  function buildFacebook() {
+    const fbVm = {
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      facebook: vm.facebook,
+      chatState: { apps: { facebook: vm.facebook } },
+    };
+    const safeFbCall = (name, payload) => {
+      try {
+        const res = emit(name, payload);
+        if (res && typeof res.catch === 'function') {
+          res.catch((err) => notifyIsland(errText(err, '操作失败，请稍后重试'), 'error'));
+        }
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+      }
+    };
+    const fbCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
+      onCreateIMessageContact: (payload) => {
+        const contactName = str(payload && payload.name).trim();
+        if (contactName) vm.imessage.activeContact = contactName;
+        safeFbCall('onCreateIMessageContact', payload);
+      },
+      onRefreshFacebook: (payload) => safeFbCall('onRefreshFacebook', payload),
+      onPublishFacebook: (payload) => safeFbCall('onPublishFacebook', payload),
+      onCommentFacebook: (payload) => safeFbCall('onCommentFacebook', payload),
+      onReactFacebook: (payload) => safeFbCall('onReactFacebook', payload),
+      onUpdateFacebookRelation: (payload) => safeFbCall('onUpdateFacebookRelation', payload),
+      onMarkFacebookNotificationRead: (payload) => safeFbCall('onMarkFacebookNotificationRead', payload),
+      onEditFacebookCache: (payload) => safeFbCall('onEditFacebookCache', payload),
+    };
+    return facebookSubApp.render(fbVm, fbCallbacks);
+  }
+
+  function buildForum() {
+    const forumVm = {
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      forum: vm.forum,
+      chatState: { apps: { forum: vm.forum } },
+    };
+    const safeForumCall = (name, payload) => {
+      try {
+        const res = emit(name, payload);
+        if (res && typeof res.catch === 'function') {
+          res.catch((err) => notifyIsland(errText(err, '操作失败，请稍后重试'), 'error'));
+        }
+      } catch (err) {
+        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+      }
+    };
+    const forumCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
+      onSelectForumPost: (payload) => safeForumCall('onSelectForumPost', payload),
+      onRefreshForumHome: (payload) => safeForumCall('onRefreshForumHome', payload),
+      onCreateForumPost: (payload) => safeForumCall('onCreateForumPost', payload),
+      onReplyForum: (payload) => safeForumCall('onReplyForum', payload),
+      onVoteForum: (payload) => safeForumCall('onVoteForum', payload),
+      onToggleJoinForumCommunity: (payload) => safeForumCall('onToggleJoinForumCommunity', payload),
+    };
+    return redditSubApp.render(forumVm, forumCallbacks);
+  }
+
+  function scroller(key, cls, ...kids) {
+    const el = h('div', { class: `st-cp-scroll${cls ? ` ${cls}` : ''}`, 'data-cp-scroll-key': key }, ...kids);
+    el.addEventListener('scroll', () => { ui.scroll[key] = el.scrollTop; }, { passive: true });
+    return el;
+  }
+
+  function closeBtn() {
+    return h('button', {
+      type: 'button',
+      class: 'st-cp-iconbtn st-cp-btn--close',
+      'aria-label': '收起手机',
+      title: '收起手机',
+      'data-cp-focus': 'close',
+      onclick: () => setOpen(false),
+    }, icon('close'));
+  }
+
+  function bannerEls(includeWeiboError) {
+    const out = [];
+    if (vm.statusBanner) {
+      out.push(h('div', { class: `st-cp-banner st-cp-banner--${vm.statusBanner.kind}`, role: vm.statusBanner.kind === 'error' ? 'alert' : 'status' },
+        h('span', { class: 'st-cp-banner__dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-banner__text', text: vm.statusBanner.text })));
+    }
+    if (includeWeiboError && vm.weibo.lastError) {
+      out.push(h('div', { class: 'st-cp-banner st-cp-banner--error', role: 'alert' },
+        h('span', { class: 'st-cp-banner__dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-banner__text', text: `上一轮刷帖没成功：${vm.weibo.lastError}` }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-banner__action',
+          disabled: vm.isGenerating || ui.pending.refresh ? true : null,
+          onclick: refreshSquare,
+        }, '重试')));
+    }
+    return out;
+  }
+
+  /* ---------------------------- 桌面 ---------------------------- */
+  function nativeIconImg(key) {
+    const src = NATIVE_APP_ICONS && NATIVE_APP_ICONS[key];
+    if (!src) return null;
+    return h('img', {
+      class: `st-cp-native-icon st-cp-native-icon--${key}`,
+      src,
+      alt: '',
+      draggable: 'false',
+      'aria-hidden': 'true',
+    });
+  }
+
+  function appIcon(opts) {
+    const badge = opts.badge > 0 ? h('span', { class: 'st-cp-appicon__badge', text: opts.badge > 99 ? '99+' : String(opts.badge) }) : null;
+    const hasImg = opts.hasImg === true;
+    return h('button', {
+      type: 'button',
+      class: `st-cp-appicon${opts.placeholder ? ' st-cp-appicon--placeholder' : ''}`,
+      'aria-label': opts.aria || opts.label,
+      title: opts.label,
+      'data-cp-focus': `app:${opts.key}`,
+      onclick: opts.onClick,
+    },
+    h('span', { class: `st-cp-appicon__tile st-cp-appicon__tile--${opts.key}${hasImg ? ' st-cp-appicon__tile--has-img' : ''}` }, opts.glyph),
+    opts.placeholder ? h('span', { class: 'st-cp-appicon__dot', 'aria-hidden': 'true' }) : null,
+    badge,
+    h('span', { class: 'st-cp-appicon__label', text: opts.label }));
+  }
+  function placeholderTap() { notifyIsland('预留应用 · 后续版本解锁', 'info'); }
+
+  function dockIcon(key, label, glyph, onClick, badge, hasImg) {
+    const n = num(badge) || 0;
+    return h('button', {
+      type: 'button',
+      class: `st-cp-dock__btn st-cp-dock__btn--${key}`,
+      'aria-label': n > 0 ? `${label}，${n} 条未读` : label,
+      title: label,
+      'data-cp-focus': `dock:${key}`,
+      onclick: onClick,
+    },
+    h('span', { class: `st-cp-dock__tile st-cp-dock__tile--${key}${hasImg ? ' st-cp-dock__tile--has-img' : ''}` }, glyph),
+    n > 0 ? h('span', { class: 'st-cp-dock__badge', text: n > 99 ? '99+' : String(n) }) : null);
+  }
+
+  const SHOW_CALENDAR_WIDGET = false;
+
+  function buildCalendarWidget() {
+    const d = new Date();
+    const acc = activeAccount();
+    let line1 = '今日通告';
+    let line2 = '正常营业';
+    const has = (id) => vm.desktop.installedApps.includes(id);
+    const unreadParts = [];
+    if (has('weibo') && vm.weibo.unreadCount > 0) unreadParts.push(`微博 ${vm.weibo.unreadCount}`);
+    if (has('wechat') && vm.wechat.unreadCount > 0) unreadParts.push(`微信 ${vm.wechat.unreadCount}`);
+    if (vm.imessage.unreadCount > 0) unreadParts.push(`信息 ${vm.imessage.unreadCount}`);
+    if (has('facebook') && vm.facebook.unreadCount > 0) unreadParts.push(`FB ${vm.facebook.unreadCount}`);
+    if (has('forum') && vm.forum.unreadCount > 0) unreadParts.push(`Reddit ${vm.forum.unreadCount}`);
+    if (has('live') && vm.live.unreadCount > 0) unreadParts.push(`TikTok ${vm.live.unreadCount}`);
+    if (has('x') && vm.x.unreadCount > 0) unreadParts.push(`X ${vm.x.unreadCount}`);
+    if (vm.contacts.unreadCount > 0) unreadParts.push(`通讯录 ${vm.contacts.unreadCount}`);
+    if (vm.isGenerating) { line1 = '小手机'; line2 = vm.generatingLabel || '内容更新中…'; }
+    else if (unreadParts.length > 1) { line1 = '未读提醒'; line2 = unreadParts.slice(0, 2).join(' · '); }
+    else if (unreadParts.length === 1) { line1 = '新消息提醒'; line2 = `${unreadParts[0]} 条未读`; }
+    else if (vm.weibo.activeAccount === 'alt') { line1 = '小号潜水中'; line2 = accountName(acc); }
+    return h('div', { class: 'st-cp-widgetbox' },
+      h('button', {
+        type: 'button',
+        class: 'st-cp-wcal',
+        'aria-label': `日历，${d.getMonth() + 1}月${d.getDate()}日 星期${WEEKDAYS[d.getDay()]}，${line1}${line2}`,
+        'data-cp-focus': 'widget-cal',
+        onclick: () => notifyIsland('日历 · 后续版本解锁', 'info'),
+      },
+      h('span', { class: 'st-cp-wcal__weekday', text: `星期${WEEKDAYS[d.getDay()]}` }),
+      h('span', { class: 'st-cp-wcal__day', text: String(d.getDate()) }),
+      h('span', { class: 'st-cp-wcal__event' },
+        h('span', { class: 'st-cp-wcal__bar', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-wcal__eventtext' },
+          h('span', { class: 'st-cp-wcal__l1', text: line1 }),
+          h('span', { class: 'st-cp-wcal__l2', text: line2 })))),
+      h('span', { class: 'st-cp-widgetbox__caption', text: '日历' }));
+  }
+
+  function buildHotWidget() {
+    const hot = vm.weibo.hotSearches.slice(0, 3);
+    const body = hot.length
+      ? h('ol', { class: 'st-cp-whot__list' }, hot.map((x) => h('li', null,
+        h('button', {
+          type: 'button',
+          class: 'st-cp-whot__item',
+          'data-cp-focus': `whot:${x.tag}`,
+          'aria-label': `热搜第 ${x.rank} 名：${stripTag(x.tag)}`,
+          onclick: () => setTopicFilter(x.tag),
+        },
+        h('span', { class: `st-cp-rank st-cp-rank--${x.rank <= 3 ? `top${x.rank}` : 'n'}`, text: String(x.rank) }),
+        h('span', { class: 'st-cp-whot__tag', text: stripTag(x.tag) }),
+        x.badge ? h('span', { class: `st-cp-hotbadge st-cp-hotbadge--${hotBadgeKey(x.badge)}`, text: x.badge }) : null))))
+      : h('button', {
+        type: 'button',
+        class: 'st-cp-whot__empty',
+        'data-cp-focus': 'whot-empty',
+        onclick: () => openWeibo('hot'),
+      }, vm.isGenerating ? '热搜加载中…' : '热搜还空着，点我去刷新');
+    return h('div', { class: 'st-cp-widgetbox' },
+      h('div', { class: 'st-cp-whot' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-whot__head',
+          'aria-label': '打开微博热搜榜',
+          'data-cp-focus': 'whot-head',
+          onclick: () => openWeibo('hot'),
+        },
+        h('span', { class: 'st-cp-whot__logo', 'aria-hidden': 'true' }, icon('flame')),
+        h('span', { class: 'st-cp-whot__title', text: '热搜' }),
+        h('span', { class: `st-cp-whot__live${vm.isGenerating ? ' is-busy' : ''}`, text: vm.isGenerating ? '更新中' : '实时' })),
+        body),
+      h('span', { class: 'st-cp-widgetbox__caption', text: '微博' }));
+  }
+
+  function buildXTrendWidget() {
+    const trends = arr(vm.x && vm.x.trends).slice(0, 3);
+    const shortPosts = (raw) => {
+      const s = str(raw).replace(/\s*posts?\s*$/i, '').trim();
+      return s.length > 7 ? '' : s;
+    };
+    const body = trends.length
+      ? h('ol', { class: 'st-cp-whot__list' }, trends.map((t, idx) => {
+        const heat = shortPosts(t.posts);
+        return h('li', null,
+          h('button', {
+            type: 'button',
+            class: 'st-cp-whot__item',
+            'data-cp-focus': `wxtrend:${idx}`,
+            'aria-label': `世界趋势第 ${idx + 1} 名：${str(t.topic || t.title)}`,
+            onclick: () => switchScreen('x'),
+          },
+          h('span', { class: `st-cp-rank st-cp-rank--${idx < 3 ? `top${idx + 1}` : 'n'}`, text: String(idx + 1) }),
+          h('span', { class: 'st-cp-whot__tag', text: str(t.topic || t.title || '热门趋势') }),
+          heat ? h('span', { class: 'st-cp-whot__meta', text: heat }) : null));
+      }))
+      : h('button', {
+        type: 'button',
+        class: 'st-cp-whot__empty',
+        'data-cp-focus': 'wxtrend-empty',
+        onclick: () => switchScreen('x'),
+      }, '打开 X 刷一波世界趋势');
+    return h('div', { class: 'st-cp-widgetbox' },
+      h('div', { class: 'st-cp-whot st-cp-wxtrend' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-whot__head',
+          'aria-label': '打开 X 趋势',
+          'data-cp-focus': 'wxtrend-head',
+          onclick: () => switchScreen('x'),
+        },
+        h('span', { class: 'st-cp-whot__logo st-cp-whot__logo--x', 'aria-hidden': 'true' }, icon('xlogo')),
+        h('span', { class: 'st-cp-whot__title', text: '趋势' }),
+        h('span', { class: 'st-cp-whot__live st-cp-whot__live--x', text: '世趋' })),
+        body),
+      h('span', { class: 'st-cp-widgetbox__caption', text: 'X' }));
+  }
+
+  function buildAiWidget() {
+    const brand = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+    const label = brand === 'gemini' ? 'Gemini' : 'ChatGPT';
+    const aiInstalled = vm.desktop.installedApps.includes('ai');
+    const brandImg = nativeIconImg(brand);
+    const threadCount = arr(vm.ai && vm.ai.threads).length;
+    const modeTag = vm.ai && vm.ai.mode === 'meta' ? '人设' : '陪聊';
+    return h('div', { class: 'st-cp-widgetbox' },
+      h('button', {
+        type: 'button',
+        class: `st-cp-wai st-cp-wai--${brand}`,
+        'aria-label': aiInstalled ? `打开 ${label}` : `前往 App Store 启用 ${label}`,
+        'data-cp-focus': 'widget-ai',
+        onclick: () => switchScreen(aiInstalled ? 'ai' : 'appstore'),
+      },
+      h('span', { class: 'st-cp-wai__top' },
+        h('span', { class: 'st-cp-wai__brandwrap' },
+          h('span', { class: 'st-cp-wai__icon', 'aria-hidden': 'true' }, brandImg || icon('plus')),
+          h('span', { class: 'st-cp-wai__brand', text: label })),
+        aiInstalled ? h('span', { class: 'st-cp-wai__tag', text: modeTag }) : null),
+      h('span', { class: 'st-cp-wai__prompt', text: aiInstalled ? '随时聊剧情灵感，或共创打磨专属人设' : '前往 App Store 启用你的随身 AI 助手' }),
+      h('span', { class: 'st-cp-wai__pill' },
+        h('span', { text: aiInstalled ? (threadCount ? `${threadCount} 段对话 · 继续聊` : '开始新对话') : '去 App Store 获取' }),
+        h('span', { 'aria-hidden': 'true', text: '›' }))),
+      h('span', { class: 'st-cp-widgetbox__caption', text: label }));
+  }
+
+  function buildTopRightWidget() {
+    if (vm.desktop.installedApps.includes('weibo')) return buildHotWidget();
+    if (vm.desktop.installedApps.includes('x')) return buildXTrendWidget();
+    return buildAiWidget();
+  }
+
+  function buildHome() {
+    const installed = vm.desktop.installedApps;
+    const aiBrand = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+    const aiLabel = aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
+    const unread = vm.weibo.unreadCount;
+    const wechatUnread = vm.wechat.unreadCount;
+    const forumUnread = vm.forum.unreadCount;
+    const fbUnread = vm.facebook.unreadCount;
+    const liveUnread = vm.live.unreadCount;
+    const xUnread = vm.x.unreadCount;
+    const contactsUnread = vm.contacts.unreadCount;
+
+    const weiboImg = nativeIconImg('weibo');
+    const wechatImg = nativeIconImg('wechat');
+    const forumImg = nativeIconImg('forum');
+    const fbImg = nativeIconImg('facebook');
+    const liveImg = nativeIconImg('live');
+    const xImg = nativeIconImg('x');
+    const aiImg = nativeIconImg(aiBrand);
+    const walletImg = nativeIconImg('wallet');
+    const appstoreImg = nativeIconImg('appstore');
+    const msgImg = nativeIconImg('messages');
+    const contactsImg = nativeIconImg('contacts');
+    const photosImg = nativeIconImg('photos');
+    const settingsImg = nativeIconImg('settings');
+
+    const toggleableDefs = {
+      weibo: () => appIcon({ key: 'weibo', label: '微博', glyph: weiboImg || h('span', { class: 'st-cp-glyph', text: '微' }), hasImg: !!weiboImg, badge: unread, aria: unread ? `微博，${unread} 条新动态` : '微博', onClick: () => openWeibo(ui.weiboTab) }),
+      wechat: () => appIcon({ key: 'wechat', label: '微信', glyph: wechatImg || icon('wechatlogo', 'st-cp-glyph-icon'), hasImg: !!wechatImg, badge: wechatUnread, aria: wechatUnread ? `微信，${wechatUnread} 条新朋友圈` : '微信', onClick: () => switchScreen('wechat') }),
+      forum: () => appIcon({ key: 'forum', label: 'Reddit', glyph: forumImg || icon('forum', 'st-cp-glyph-icon'), hasImg: !!forumImg, badge: forumUnread, aria: forumUnread ? `Reddit，${forumUnread} 条新帖` : 'Reddit', onClick: () => switchScreen('forum') }),
+      facebook: () => appIcon({ key: 'facebook', label: 'Facebook', glyph: fbImg || icon('fblogo', 'st-cp-glyph-icon'), hasImg: !!fbImg, badge: fbUnread, aria: fbUnread ? `Facebook，${fbUnread} 条未读通知` : 'Facebook', onClick: () => switchScreen('facebook') }),
+      live: () => appIcon({ key: 'live', label: 'TikTok', glyph: liveImg || icon('livecam', 'st-cp-glyph-icon'), hasImg: !!liveImg, badge: liveUnread, aria: liveUnread ? `TikTok，${liveUnread} 条高能动态` : 'TikTok', onClick: () => switchScreen('live') }),
+      x: () => appIcon({ key: 'x', label: 'X', glyph: xImg || icon('xlogo', 'st-cp-glyph-icon'), hasImg: !!xImg, badge: xUnread, aria: xUnread ? `X，${xUnread} 条新通知` : 'X', onClick: () => switchScreen('x') }),
+      ai: () => appIcon({ key: 'ai', label: aiLabel, glyph: aiImg || h('span', { class: 'st-cp-glyph', text: 'AI' }), hasImg: !!aiImg, badge: 0, aria: `${aiLabel} AI 助手`, onClick: () => switchScreen('ai') }),
+    };
+
+    const gridIcons = [];
+    for (const id of TOGGLEABLE_APPS) {
+      if (installed.includes(id) && toggleableDefs[id]) gridIcons.push(toggleableDefs[id]());
+    }
+    gridIcons.push(
+      appIcon({ key: 'wallet', label: '钱包', glyph: walletImg || icon('wallet', 'st-cp-glyph-icon'), hasImg: !!walletImg, badge: 0, aria: '钱包 · API 与算力中心', onClick: () => switchScreen('wallet') }),
+      appIcon({ key: 'appstore', label: 'App Store', glyph: appstoreImg || h('span', { class: 'st-cp-glyph', text: 'A' }), hasImg: !!appstoreImg, badge: 0, aria: 'App Store · 管理桌面应用', onClick: () => switchScreen('appstore') }),
+    );
+
+    const grid = SHOW_CALENDAR_WIDGET
+      ? h('div', { class: 'st-cp-appgrid' }, gridIcons)
+      : h('div', { class: 'st-cp-appgrid st-cp-appgrid--with-widget' }, buildTopRightWidget(), gridIcons);
+
+    const dock = h('nav', { class: 'st-cp-dock', 'aria-label': '程序坞' },
+      dockIcon('msg', '信息', msgImg || icon('bubble'), () => switchScreen('imessage'), vm.imessage.unreadCount, !!msgImg),
+      dockIcon('contacts', '通讯录', contactsImg || icon('contactsbook'), () => switchScreen('contacts'), contactsUnread, !!contactsImg),
+      dockIcon('photos', '相册', photosImg || icon('flower'), () => notifyIsland('相册 · 后续版本解锁', 'info'), 0, !!photosImg),
+      dockIcon('settings', '设置', settingsImg || icon('gear'), () => switchScreen('settings'), 0, !!settingsImg));
+
+    return h('div', { class: 'st-cp-app st-cp-home' },
+      scroller('home', 'st-cp-home__scroll',
+        h('div', { class: 'st-cp-home__bar' }, closeBtn()),
+        bannerEls(false),
+        SHOW_CALENDAR_WIDGET ? h('div', { class: 'st-cp-widgets' }, buildCalendarWidget(), buildTopRightWidget()) : null,
+        grid),
+      h('div', { class: 'st-cp-pagedots', 'aria-hidden': 'true' },
+        h('span', { class: 'st-cp-pagedots__dot is-active' }),
+        h('span', { class: 'st-cp-pagedots__dot' })),
+      dock);
+  }
+  function hotBadgeKey(b) { return { 爆: 'bao', 沸: 'fei', 热: 're', 新: 'xin' }[b] || 'none'; }
+
+  /* ---------------------------- 微博 ---------------------------- */
+  function fillTicker(btn, item, animate) {
+    btn.replaceChildren();
+    if (!item) {
+      btn.appendChild(h('span', { class: 'st-cp-ticker__label' }, icon('flame')));
+      btn.appendChild(h('span', { class: 'st-cp-ticker__text', text: '大家都在搜：点右上角刷新热搜榜' }));
+      btn.setAttribute('aria-label', '热搜榜为空，点击刷新');
+      return;
+    }
+    const inner = h('span', { class: `st-cp-ticker__inner${animate ? ' is-rolling' : ''}` },
+      h('span', { class: `st-cp-rank st-cp-rank--${item.rank <= 3 ? `top${item.rank}` : 'n'}`, text: String(item.rank) }),
+      h('span', { class: 'st-cp-ticker__text', text: stripTag(item.tag) }),
+      item.badge ? h('span', { class: `st-cp-hotbadge st-cp-hotbadge--${hotBadgeKey(item.badge)}`, text: item.badge }) : null,
+      item.heat ? h('span', { class: 'st-cp-ticker__heat', text: item.heat }) : null);
+    btn.appendChild(h('span', { class: 'st-cp-ticker__label' }, icon('flame')));
+    btn.appendChild(inner);
+    btn.setAttribute('aria-label', `热搜第 ${item.rank} 名：${stripTag(item.tag)}，点击查看`);
+    btn.setAttribute('data-cp-tag', item.tag);
+  }
+
+  function wbAvatar(name, avatarText, verifyType, sizeMod) {
+    const isLg = sizeMod === 'lg';
+    const av = h('span', {
+      class: `st-cp-avatar${isLg ? ' st-cp-avatar--lg' : ''} st-cp-avatar--c${hashIndex(name, 6)}`,
+      'aria-hidden': 'true',
+      text: firstChar(avatarText || name, '友'),
+    });
+    const vNode = verifyIcon(verifyType);
+    return h('span', { class: `st-cp-wb-avatarwrap${isLg ? ' st-cp-wb-avatarwrap--lg' : ''}` }, av, vNode);
+  }
+
+  function buildWeibo() {
+    const wb = vm.weibo;
+    const acc = activeAccount();
+    const busy = vm.isGenerating || ui.pending.refresh;
+    if (!WEIBO_TABS.includes(ui.weiboTab)) ui.weiboTab = 'feed';
+    const tab = ui.weiboTab;
+    const nextAcctMode = wb.activeAccount === 'main' ? 'alt' : 'main';
+    const acctShort = wb.activeAccount === 'alt' ? '小号' : '大号';
+
+    const centerNav = (tab === 'feed' || tab === 'hot')
+      ? h('div', { class: 'st-cp-wb-header__center', role: 'tablist', 'aria-label': '广场与热搜切换' },
+        [['feed', '广场'], ['hot', '热搜']].map(([k, label]) => h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-wb-toptab${tab === k ? ' is-active' : ''}`,
+          'aria-selected': tab === k ? 'true' : 'false',
+          'data-cp-focus': `top-tab:${k}`,
+          onclick: () => { if (ui.weiboTab !== k) { ui.weiboTab = k; paint(true); } },
+        }, label)))
+      : h('div', { class: 'st-cp-wb-header__center' },
+        h('span', { class: 'st-cp-wb-header__pagetitle', text: tab === 'mutual' ? '互关人脉' : '我的主页' }));
+
+    const header = h('header', { class: 'st-cp-wb-header' },
+      h('div', { class: 'st-cp-wb-header__left' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-iconbtn st-cp-btn--home',
+          'aria-label': '返回桌面',
+          title: '返回桌面',
+          'data-cp-focus': 'wb-home',
+          onclick: () => switchScreen('home'),
+        }, icon('back')),
+        h('button', {
+          type: 'button',
+          class: `st-cp-wb-acctpill${wb.activeAccount === 'alt' ? ' st-cp-wb-acctpill--alt' : ''}`,
+          'aria-label': `当前${acctShort}（${accountName(acc)}），点击切换到${wb.activeAccount === 'main' ? '小号' : '大号'}`,
+          title: `当前${acctShort}：${accountName(acc)}（点此切换大小号）`,
+          'data-cp-focus': `acct:${nextAcctMode}`,
+          onclick: () => switchAccount(nextAcctMode),
+        },
+        h('span', { class: 'st-cp-wb-acctpill__dot', 'aria-hidden': 'true', text: firstChar(accountName(acc), wb.activeAccount === 'alt' ? '小' : '大') }),
+        h('span', { text: acctShort }),
+        h('span', { class: 'st-cp-wb-acctpill__caret', 'aria-hidden': 'true', text: '▾' }))),
+      centerNav,
+      h('div', { class: 'st-cp-wb-header__actions' },
+        h('button', {
+          type: 'button',
+          class: `st-cp-iconbtn${busy ? ' is-spinning' : ''}`,
+          'aria-label': ui.topicFilter ? `刷新话题 ${ui.topicFilter}` : '刷新广场',
+          title: '刷新',
+          'data-cp-focus': 'wb-refresh',
+          disabled: busy ? true : null,
+          onclick: refreshSquare,
+        }, icon('refresh')),
+        closeBtn()),
+      busy ? h('div', { class: 'st-cp-progress', role: 'progressbar', 'aria-label': vm.generatingLabel || '正在刷新' }) : null);
+
+    let body;
+    if (tab === 'hot') { refs.ticker = null; body = buildHotTab(); }
+    else if (tab === 'mutual') { refs.ticker = null; body = buildMutualTab(); }
+    else if (tab === 'me') { refs.ticker = null; body = buildMeTab(); }
+    else body = buildFeedTab();
+
+    const tabBtn = (k, label, iconName) => h('button', {
+      type: 'button',
+      role: 'tab',
+      class: `st-cp-wb-tabbar__item${tab === k ? ' is-active' : ''}`,
+      'aria-selected': tab === k ? 'true' : 'false',
+      'data-cp-focus': `tab:${k}`,
+      onclick: () => { if (ui.weiboTab !== k) { ui.weiboTab = k; paint(true); } },
+    }, icon(iconName), h('span', { text: label }));
+
+    const hasDraft = !!ui.drafts.post.trim();
+    const tabbar = h('nav', { class: 'st-cp-wb-tabbar', role: 'tablist', 'aria-label': '微博底部导航' },
+      tabBtn('feed', '首页', 'home'),
+      tabBtn('hot', '热搜', 'flame'),
+      h('button', {
+        type: 'button',
+        class: 'st-cp-wb-tabbar__compose',
+        'aria-label': hasDraft ? '继续编辑微博草稿' : '发微博',
+        title: '发微博',
+        'data-cp-focus': 'composer-open',
+        onclick: () => { ui.drafts.composerOpen = true; ui.focusRequest = 'composer'; paint(true); },
+      },
+      icon('plus'),
+      hasDraft ? h('span', { class: 'st-cp-wb-tabbar__draftdot', 'aria-hidden': 'true' }) : null),
+      tabBtn('mutual', '互关', 'userplus'),
+      tabBtn('me', '我', 'user'));
+
+    return h('div', { class: 'st-cp-app st-cp-weibo' },
+      header,
+      scroller(`weibo:${tab}`, 'st-cp-wb-scroll',
+        h('div', { class: 'st-cp-wb-body' }, bannerEls(true), body)),
+      tabbar,
+      ui.drafts.composerOpen ? buildComposer() : null);
+  }
+
+  function skeletonCards(n) {
+    const out = [];
+    for (let i = 0; i < n; i += 1) {
+      out.push(h('div', { class: 'st-cp-card st-cp-post st-cp-skeleton', 'aria-hidden': 'true' },
+        h('div', { class: 'st-cp-skeleton__row' }, h('span', { class: 'st-cp-skeleton__avatar' }), h('span', { class: 'st-cp-skeleton__line st-cp-skeleton__line--short' })),
+        h('span', { class: 'st-cp-skeleton__line' }),
+        h('span', { class: 'st-cp-skeleton__line' }),
+        h('span', { class: 'st-cp-skeleton__line st-cp-skeleton__line--mid' })));
+    }
+    return out;
+  }
+
+  function emptyState(title, desc, actionLabel, action, disabled) {
+    return h('div', { class: 'st-cp-card st-cp-empty' },
+      h('div', { class: 'st-cp-empty__art', 'aria-hidden': 'true' }, icon('flame')),
+      h('div', { class: 'st-cp-empty__title', text: title }),
+      desc ? h('div', { class: 'st-cp-empty__desc', text: desc }) : null,
+      actionLabel ? h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', disabled: disabled ? true : null, onclick: action }, actionLabel) : null);
+  }
+
+  function buildFeedTab() {
+    const wb = vm.weibo;
+    const busy = vm.isGenerating || ui.pending.refresh;
+    const filter = ui.topicFilter;
+    const person = ui.personFilter;
+    const list = wb.posts.filter((p) => postMatchesFilter(p, filter) && postMatchesPerson(p, person));
+    const out = [];
+
+    if (ui.tickerIndex >= wb.hotSearches.length) ui.tickerIndex = 0;
+    const ticker = h('button', {
+      type: 'button',
+      class: 'st-cp-ticker',
+      'data-cp-focus': 'ticker',
+      onclick: () => {
+        const item = wb.hotSearches[ui.tickerIndex];
+        if (item) setTopicFilter(item.tag);
+        else refreshSquare();
+      },
+    });
+    fillTicker(ticker, wb.hotSearches[ui.tickerIndex], false);
+    refs.ticker = ticker;
+    out.push(h('div', { class: 'st-cp-wb-searchwrap' }, ticker));
+
+    if (person) {
+      out.push(h('div', { class: 'st-cp-filterbar' },
+        h('span', { class: 'st-cp-filterbar__label', text: '正在看' }),
+        h('span', { class: 'st-cp-filterbar__tag st-cp-filterbar__tag--person', text: `${person.name} 相关` }),
+        h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', 'data-cp-focus': 'person-at', onclick: () => composeAt(person) }, icon('at'), '@TA发博'),
+        h('button', { type: 'button', class: 'st-cp-chip', 'aria-label': '清除人物筛选', 'data-cp-focus': 'person-clear', onclick: () => { ui.personFilter = null; paint(true); } }, '全部', icon('close'))));
+    }
+
+    if (filter) {
+      out.push(h('div', { class: 'st-cp-filterbar' },
+        h('span', { class: 'st-cp-filterbar__label', text: '正在围观' }),
+        h('span', { class: 'st-cp-filterbar__tag', text: filter }),
+        h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'filter-refresh', onclick: refreshSquare }, '刷这个话题'),
+        h('button', { type: 'button', class: 'st-cp-chip', 'aria-label': '清除话题筛选', 'data-cp-focus': 'filter-clear', onclick: () => { ui.topicFilter = ''; paint(true); } }, '全部', icon('close'))));
+    }
+
+    if (wb.lastSummary && !filter && !person) {
+      out.push(h('div', { class: 'st-cp-summary' },
+        h('span', { class: 'st-cp-summary__label', text: '热议风向' }),
+        h('span', { class: 'st-cp-summary__text', text: wb.lastSummary })));
+    }
+
+    if (!list.length) {
+      if (busy) out.push(...skeletonCards(3));
+      else if (person) out.push(emptyState(`还没刷到 ${person.name} 相关的微博`, '可以先 @TA 发一条，或者刷新广场看看', '@TA发博', () => composeAt(person), false));
+      else if (filter) out.push(emptyState('这个话题下还很安静', '让网友们围绕这个话题刷一波吧', '按这个话题刷一波', refreshSquare, busy));
+      else out.push(emptyState('广场还很安静', vm.charName ? `刷新一下，看看大家都在聊 ${vm.charName} 什么` : '刷新一下，看看大家都在聊什么', '刷新广场', refreshSquare, busy));
+      return out;
+    }
+    if (busy) out.push(h('div', { class: 'st-cp-loadingline', text: vm.generatingLabel || '新微博正在路上…' }));
+    for (const p of list) out.push(buildPost(p));
+    out.push(h('div', { class: 'st-cp-endline', text: '— 已经刷到底啦 —' }));
+    return out;
+  }
+
+  function buildPost(p) {
+    const expanded = ui.expanded.has(p.id);
+    const pulse = ui.likePulse.has(p.id);
+    const avatar = wbAvatar(p.authorName, p.avatarText, p.verifyType, 'md');
+    const metaBits = [p.createdAtLabel, p.authorHandle].filter(Boolean).join(' · ');
+    const shownComments = p.commentsCount !== null ? Math.max(p.commentsCount, p.comments.length) : (p.comments.length || null);
+
+    const card = h('article', { class: `st-cp-card st-cp-post${p.isPlayerPost ? ' st-cp-post--mine' : ''}`, 'aria-label': `${p.authorName} 的微博` },
+      h('div', { class: 'st-cp-post__head' },
+        avatar,
+        h('div', { class: 'st-cp-post__who' },
+          h('div', { class: 'st-cp-post__nameline' },
+            h('span', { class: `st-cp-post__name${['gold_v', 'red_v'].includes(p.verifyType) ? ' st-cp-post__name--vip' : ''}`, text: p.authorName }),
+            fanTag(p.badgeText),
+            p.isPlayerPost ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: `我 · ${modeLabel(p.accountMode)}` }) : null),
+          metaBits ? h('div', { class: 'st-cp-post__meta', text: metaBits }) : null)),
+      p.topicTag && !p.content.includes(p.topicTag)
+        ? h('div', { class: 'st-cp-post__topicline' }, richText(p.topicTag, 'st-cp-post__topicwrap'))
+        : null,
+      p.content ? richText(p.content, 'st-cp-post__content') : h('div', { class: 'st-cp-post__content st-cp-muted', text: '（这条微博没有文字）' }),
+      h('div', { class: 'st-cp-post__actions' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-action',
+          'aria-label': '转发微博到信息',
+          title: '转发到信息',
+          'data-cp-focus': `share:${p.id}`,
+          onclick: () => openShareToIMessage({
+            appId: 'weibo',
+            appLabel: '微博',
+            itemId: p.id,
+            author: p.authorName,
+            title: p.topicTag || '',
+            snippet: p.content || p.topicTag || '分享了一条微博',
+          }),
+        }, icon('repost'), h('span', { text: fmtCount(p.reposts, '转发') })),
+        h('button', {
+          type: 'button',
+          class: `st-cp-action${expanded ? ' is-active' : ''}`,
+          'aria-expanded': expanded ? 'true' : 'false',
+          'aria-label': `${expanded ? '收起' : '展开'}评论，共 ${fmtCount(shownComments, '0')} 条`,
+          'data-cp-focus': `cmt:${p.id}`,
+          onclick: () => toggleComments(p.id),
+        }, icon('comment'), h('span', { text: fmtCount(shownComments, '评论') })),
+        h('button', {
+          type: 'button',
+          class: `st-cp-action st-cp-action--like${p.likedByMe ? ' is-liked' : ''}${pulse ? ' is-pulse' : ''}`,
+          'aria-pressed': p.likedByMe ? 'true' : 'false',
+          'aria-label': `${p.likedByMe ? '取消点赞' : '点赞'}，${fmtCount(p.likes, '0')} 人赞过`,
+          'data-cp-focus': `like:${p.id}`,
+          onclick: () => toggleLike(p),
+        }, icon('heart', p.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(p.likes, '赞') }))),
+      expanded ? buildComments(p) : null);
+    return card;
+  }
+
+  function buildComments(p) {
+    const pid = p.id;
+    const draft = str(ui.drafts.comments[pid]);
+    const pending = ui.pending.comments.has(pid);
+    const disabled = pending || vm.isGenerating;
+    const acc = activeAccount();
+
+    const list = p.comments.length
+      ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}` },
+        h('span', { class: `st-cp-avatar st-cp-avatar--sm st-cp-avatar--c${hashIndex(c.authorName, 6)}`, 'aria-hidden': 'true', text: firstChar(c.authorName, '友') }),
+        h('div', { class: 'st-cp-comment__main' },
+          h('div', { class: 'st-cp-comment__nameline' },
+            h('span', { class: 'st-cp-comment__name', text: c.authorName }),
+            fanTag(c.badgeText),
+            c.isPlayerReply ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: c.accountMode ? `我 · ${modeLabel(c.accountMode)}` : '我' }) : null),
+          richText(c.content || '（空评论）', 'st-cp-comment__content'),
+          h('div', { class: 'st-cp-comment__foot' },
+            h('span', { class: 'st-cp-comment__likes' }, icon('heart'), h('span', { text: fmtCount(c.likes, '赞') })))))))
+      : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
+
+    const inputEl = h('input', {
+      class: 'st-cp-input st-cp-input--reply',
+      type: 'text',
+      maxlength: String(COMMENT_MAX),
+      placeholder: `写评论（${accountName(acc)}）…`,
+      'aria-label': `评论 ${p.authorName} 的微博`,
+      'data-cp-focus': `reply:${pid}`,
+      value: draft,
+      disabled: pending ? true : null,
+    });
+    const sendBtn = h('button', {
+      type: 'button',
+      class: 'st-cp-reply__send',
+      'data-cp-focus': `reply-send:${pid}`,
+      disabled: disabled || !draft.trim() ? true : null,
+      onclick: () => submitComment(pid),
+    }, pending ? '发送中…' : '发送');
+    inputEl.addEventListener('input', () => {
+      ui.drafts.comments[pid] = inputEl.value;
+      sendBtn.disabled = disabled || !inputEl.value.trim();
+    });
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && !composing) {
+        e.preventDefault();
+        submitComment(pid);
+      }
+    });
+
+    return h('div', { class: 'st-cp-comments' },
+      list,
+      h('div', { class: 'st-cp-reply' }, inputEl, sendBtn));
+  }
+
+  function buildHotTab() {
+    const wb = vm.weibo;
+    const busy = vm.isGenerating || ui.pending.refresh;
+    const head = h('div', { class: 'st-cp-hothead' },
+      h('div', null,
+        h('div', { class: 'st-cp-hothead__title', text: '微博热搜榜' }),
+        h('div', { class: 'st-cp-hothead__sub', text: busy ? (vm.generatingLabel || '正在刷新热搜…') : '实时更新 · 点词条看广场热议' })),
+      h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'hot-refresh', onclick: refreshSquare }, icon('refresh'), '刷新'));
+    if (!wb.hotSearches.length) {
+      return [head, busy ? skeletonCards(2) : emptyState('热搜榜暂时空空如也', '刷新一下，让热搜飞一会儿', '刷新热搜', refreshSquare, busy)];
+    }
+    return [head, h('ol', { class: 'st-cp-card st-cp-hotlist' }, wb.hotSearches.map((x) => h('li', null,
+      h('button', {
+        type: 'button',
+        class: `st-cp-hotitem${ui.topicFilter === x.tag ? ' is-active' : ''}`,
+        'data-cp-focus': `hot:${x.tag}`,
+        'aria-label': `第 ${x.rank} 名 ${stripTag(x.tag)}${x.heat ? `，热度 ${x.heat}` : ''}${x.badge ? `，${x.badge}` : ''}`,
+        onclick: () => setTopicFilter(x.tag),
+      },
+      h('span', { class: `st-cp-rank st-cp-rank--${x.rank <= 3 ? `top${x.rank}` : 'n'}`, text: String(x.rank) }),
+      h('span', { class: 'st-cp-hotitem__main' },
+        h('span', { class: 'st-cp-hotitem__tag', text: stripTag(x.tag) }),
+        x.heat ? h('span', { class: 'st-cp-hotitem__heat', text: x.heat }) : null),
+      x.badge ? h('span', { class: `st-cp-hotbadge st-cp-hotbadge--${hotBadgeKey(x.badge)}`, text: x.badge }) : null))))];
+  }
+
+  function buildMeTab() {
+    const wb = vm.weibo;
+    const mode = wb.activeAccount;
+    const acc = activeAccount();
+    const other = wb.accounts[mode === 'main' ? 'alt' : 'main'];
+    const mine = wb.posts.filter((p) => p.isPlayerPost && p.accountMode === mode);
+    const notReady = mode === 'main' && !acc.handle && !acc.initializedFromPersona;
+    const out = [];
+
+    if (ui.editingProfile && ui.profileDraft) {
+      out.push(buildProfileEditor(acc));
+    } else {
+      const delta = acc.followerDeltaText.trim();
+      const deltaNeg = /^[-−]/.test(delta);
+      out.push(h('section', { class: `st-cp-card st-cp-profile st-cp-profile--${mode}` },
+        h('div', { class: 'st-cp-profile__cover', 'aria-hidden': 'true' }),
+        h('div', { class: 'st-cp-profile__head' },
+          wbAvatar(accountName(acc), firstChar(accountName(acc), '我'), acc.verifyType, 'lg'),
+          h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': 'pf-edit', onclick: startEditProfile }, icon('edit'), '编辑资料')),
+        h('div', { class: 'st-cp-profile__nameline' },
+          h('span', { class: 'st-cp-profile__name', text: accountName(acc) }),
+          h('span', { class: `st-cp-tag st-cp-tag--${mode === 'alt' ? 'passerby' : 'me'}`, text: modeLabel(mode) })),
+        acc.verifyLabel ? h('div', { class: 'st-cp-profile__verify', text: acc.verifyType !== 'none' ? `微博认证：${acc.verifyLabel}` : acc.verifyLabel }) : null,
+        h('div', { class: `st-cp-profile__bio${acc.bio ? '' : ' st-cp-muted'}`, text: acc.bio || '暂无简介' }),
+        h('div', { class: 'st-cp-profile__stats' },
+          stat(String(contactsOf(mode).filter((c) => c.relation === 'mutual').length), '互关', 'mutual'),
+          stat(acc.following !== null ? fmtCount(acc.following) : String(contactsOf(mode).filter((c) => c.relation === 'mutual' || c.relation === 'following').length), '关注', 'following'),
+          stat(fmtCount(acc.followers), '粉丝', 'follower'),
+          stat(String(mine.length), '微博'),
+          delta ? h('span', { class: `st-cp-deltapill${deltaNeg ? ' is-down' : ''}`, text: `粉丝 ${delta}` }) : null),
+        notReady ? h('div', { class: 'st-cp-profile__hint', text: '大号资料还没建档：发一条微博或刷新广场会按人设自动生成，也可点「编辑资料」手动填写。' }) : null));
+    }
+
+    out.push(h('button', {
+      type: 'button',
+      class: 'st-cp-card st-cp-switchcard',
+      'data-cp-focus': 'switch-acct',
+      onclick: () => switchAccount(mode === 'main' ? 'alt' : 'main'),
+    },
+    h('span', { class: 'st-cp-switchcard__icon', 'aria-hidden': 'true' }, icon('swap')),
+    h('span', { class: 'st-cp-switchcard__main' },
+      h('span', { class: 'st-cp-switchcard__title', text: mode === 'main' ? '切到小号匿名吃瓜' : '切回大号营业' }),
+      h('span', { class: 'st-cp-switchcard__sub', text: `${modeLabel(other.mode)}：${accountName(other)}` })),
+    icon('chevron')));
+
+    out.push(h('div', { class: 'st-cp-sectiontitle', text: `全部微博（${mine.length}）` }));
+    if (!mine.length) out.push(h('div', { class: 'st-cp-card st-cp-inline-empty', text: '还没发过微博，点底部橙色「+」写第一条吧' }));
+    else for (const p of mine) out.push(buildPost(p));
+    return out;
+  }
+  function stat(value, label, jump) {
+    const kids = [h('span', { class: 'st-cp-stat__num', text: value }), h('span', { class: 'st-cp-stat__label', text: label })];
+    if (!jump) return h('span', { class: 'st-cp-stat' }, kids);
+    return h('button', {
+      type: 'button',
+      class: 'st-cp-stat st-cp-stat--btn',
+      'aria-label': `${label} ${value}，查看列表`,
+      'data-cp-focus': `stat:${jump}`,
+      onclick: () => { ui.mutualFilter = jump; ui.weiboTab = 'mutual'; ui.scroll['weibo:mutual'] = 0; paint(true); },
+    }, kids);
+  }
+
+  /* ---------------------------- 互关 ---------------------------- */
+  function contactsOf(mode) { return vm.weibo.contacts[mode === 'alt' ? 'alt' : 'main']; }
+  function contactMatches(c, f) {
+    if (f === 'following') return c.relation === 'mutual' || c.relation === 'following';
+    if (f === 'follower') return c.relation === 'mutual' || c.relation === 'follower';
+    return c.relation === 'mutual';
+  }
+  const REL_PILL = {
+    mutual: { text: '⇄ 互相关注', aria: '互相关注，点击可取关' },
+    following: { text: '✓ 已关注', aria: '已关注，点击可取关' },
+    follower: { text: '+ 回关', aria: 'TA 关注了你，点击回关' },
+    none: { text: '+ 关注', aria: '未关注，点击关注' },
+  };
+
+  function buildMutualTab() {
+    const mode = vm.weibo.activeAccount;
+    const all = contactsOf(mode);
+    if (!MUTUAL_FILTERS.includes(ui.mutualFilter)) ui.mutualFilter = 'mutual';
+    const f = ui.mutualFilter;
+    const counts = {
+      mutual: all.filter((c) => contactMatches(c, 'mutual')).length,
+      following: all.filter((c) => contactMatches(c, 'following')).length,
+      follower: all.filter((c) => contactMatches(c, 'follower')).length,
+    };
+    const list = all.filter((c) => contactMatches(c, f));
+    const busy = vm.isGenerating || ui.pending.sync;
+    const out = [];
+
+    out.push(h('div', { class: 'st-cp-mutualbar' },
+      h('div', { class: 'st-cp-mutualbar__chips', role: 'radiogroup', 'aria-label': '人脉筛选' },
+        [['mutual', '互关好友'], ['following', '我关注的'], ['follower', '关注我的']].map(([k, label]) => h('button', {
+          type: 'button',
+          role: 'radio',
+          class: `st-cp-chip${f === k ? ' is-active' : ''}`,
+          'aria-checked': f === k ? 'true' : 'false',
+          'data-cp-focus': `mf:${k}`,
+          onclick: () => { if (ui.mutualFilter !== k) { ui.mutualFilter = k; ui.relationEditing = ''; paint(true); } },
+        }, `${label} (${counts[k]})`))),
+      h('div', { class: 'st-cp-mutualbar__actions' },
+        h('span', { class: 'st-cp-mutualbar__who', text: `${modeLabel(mode)} · ${accountName(activeAccount())}` }),
+        h('button', {
+          type: 'button',
+          class: `st-cp-chip st-cp-chip--accent${ui.pending.sync ? ' is-busy' : ''}`,
+          disabled: busy ? true : null,
+          'data-cp-focus': 'mf-sync',
+          onclick: syncContacts,
+        }, icon('refresh'), ui.pending.sync ? '同步中…' : '同步人脉'),
+        h('button', {
+          type: 'button',
+          class: `st-cp-chip${ui.addContactOpen ? ' is-active' : ''}`,
+          'aria-expanded': ui.addContactOpen ? 'true' : 'false',
+          'data-cp-focus': 'mf-add',
+          onclick: () => {
+            ui.addContactOpen = !ui.addContactOpen;
+            if (ui.addContactOpen) { ui.addDraft = ui.addDraft || newAddDraft(); ui.focusRequest = 'ac-name'; }
+            paint(true);
+          },
+        }, icon('userplus'), '+ 加人'))));
+
+    if (vm.weibo.recentRelationLog) {
+      out.push(h('div', { class: 'st-cp-relationlog' },
+        h('span', { class: 'st-cp-relationlog__label', text: '最近变动' }),
+        h('span', { class: 'st-cp-relationlog__text', text: vm.weibo.recentRelationLog })));
+    }
+
+    if (ui.addContactOpen) out.push(buildAddContactForm(mode));
+
+    if (!list.length) {
+      if (busy && !all.length) out.push(...skeletonCards(2));
+      else {
+        const title = { mutual: '还没有互关好友', following: '还没有关注任何人', follower: '暂时没有人关注你' }[f];
+        const desc = mode === 'alt'
+          ? '小号的关注列表是秘密基地，同步一下看看你都在悄悄关注谁'
+          : '同步一下，按剧情生成圈内的人脉关系；也可以点「+ 加人」手动添加';
+        out.push(emptyState(title, desc, '同步人脉', syncContacts, busy));
+      }
+      return out;
+    }
+    out.push(h('div', { class: 'st-cp-contactlist' }, list.map((c) => buildContactCard(c))));
+    return out;
+  }
+
+  function buildContactCard(c) {
+    const editing = ui.relationEditing === c.id;
+    const pending = ui.pending.relation.has(c.id);
+    const pill = REL_PILL[c.relation] || REL_PILL.none;
+    const note = c.relationNote || c.bio;
+    const meta = [c.handle, c.followers !== null ? `粉丝 ${fmtCount(c.followers)}` : ''].filter(Boolean).join(' · ');
+    const card = h('article', { class: `st-cp-card st-cp-contact${editing ? ' is-editing' : ''}`, 'aria-label': `${c.name}，${pill.text.replace(/^[^\s]+\s/, '')}` },
+      h('div', { class: 'st-cp-contact__main' },
+        wbAvatar(c.name, c.avatarText, c.verifyType, 'md'),
+        h('div', { class: 'st-cp-contact__info' },
+          h('div', { class: 'st-cp-contact__nameline' },
+            h('span', { class: `st-cp-contact__name${['gold_v', 'red_v'].includes(c.verifyType) ? ' st-cp-post__name--vip' : ''}`, text: c.name }),
+            fanTag(c.badgeText)),
+          note ? h('div', { class: 'st-cp-contact__note', text: note }) : null,
+          meta ? h('div', { class: 'st-cp-contact__meta', text: meta }) : null),
+        h('button', {
+          type: 'button',
+          class: `st-cp-relpill st-cp-relpill--${c.relation}${editing ? ' is-open' : ''}`,
+          'aria-expanded': editing ? 'true' : 'false',
+          'aria-label': pill.aria,
+          'data-cp-focus': `rel:${c.id}`,
+          disabled: pending ? true : null,
+          onclick: () => { ui.relationEditing = editing ? '' : c.id; paint(true); },
+        }, pending ? '处理中…' : pill.text)),
+      h('div', { class: 'st-cp-contact__actions' },
+        h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': `look:${c.id}`, onclick: () => setPersonFilter(c) }, icon('eye'), '看TA相关'),
+        h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': `at:${c.id}`, onclick: () => composeAt(c) }, icon('at'), '@TA发博')),
+      editing ? buildRelationBar(c, pending) : null);
+    return card;
+  }
+
+  function buildRelationBar(c, pending) {
+    const target = relationTarget(c.relation);
+    const delivery = oneOf(ui.relationDelivery[c.id], RELATION_DELIVERY, 'local');
+    const who = modeLabel(vm.weibo.activeAccount);
+    const hint = {
+      local: `只改关系，不惊动任何人。${c.name} 会在下一轮剧情里知道。`,
+      silent_refresh: `用${who}${target.verb}后，让网友和营销号刷一波吃瓜反应。`,
+    }[delivery];
+    const needsGen = delivery !== 'local';
+    return h('div', { class: 'st-cp-relbar', role: 'group', 'aria-label': `${target.verb} ${c.name}` },
+      segmented([
+        { value: 'local', label: '仅改关系' },
+        { value: 'silent_refresh', label: '刷微博舆论' },
+      ], delivery, (v) => { ui.relationDelivery[c.id] = v; paint(true); }, '关系变更方式', `rdel:${c.id}`, 'st-cp-seg--block st-cp-seg--sm'),
+      h('div', { class: 'st-cp-relbar__hint', text: hint }),
+      h('div', { class: 'st-cp-relbar__btns' },
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', 'data-cp-focus': `rel-cancel:${c.id}`, onclick: () => { ui.relationEditing = ''; paint(true); } }, '取消'),
+        h('button', {
+          type: 'button',
+          class: `st-cp-btn st-cp-btn--sm ${target.verb === '取关' ? 'st-cp-btn--danger' : 'st-cp-btn--primary'}`,
+          'data-cp-focus': `rel-ok:${c.id}`,
+          disabled: pending || (needsGen && vm.isGenerating) ? true : null,
+          onclick: () => submitRelation(c),
+        }, pending ? '处理中…' : target.confirm)));
+  }
+
+  function buildAddContactForm(mode) {
+    const d = ui.addDraft || (ui.addDraft = newAddDraft());
+    const input = (key, placeholder, max) => {
+      const el = h('input', { class: 'st-cp-input', type: 'text', maxlength: String(max), placeholder, 'aria-label': placeholder, 'data-cp-focus': `ac-${key}`, value: str(d[key]) });
+      el.addEventListener('input', () => { d[key] = el.value; });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAddContact(); } });
+      return el;
+    };
+    const select = (key, options, label) => {
+      const el = h('select', { class: 'st-cp-input st-cp-select', 'aria-label': label, 'data-cp-focus': `ac-${key}` },
+        options.map(([v, l]) => { const o = h('option', { value: v, text: l }); if (d[key] === v) o.selected = true; return o; }));
+      el.addEventListener('change', () => { d[key] = el.value; });
+      return el;
+    };
+    const field = (label, el) => h('label', { class: 'st-cp-field' }, h('span', { class: 'st-cp-field__label', text: label }), el);
+    return h('section', { class: 'st-cp-card st-cp-addform', 'aria-label': `给${modeLabel(mode)}添加人脉` },
+      h('div', { class: 'st-cp-editor__title', text: `给${modeLabel(mode)}加个人` }),
+      h('div', { class: 'st-cp-addform__grid' },
+        field('名字', input('name', '必填，例如：林栖', 30)),
+        field('微博号', input('handle', '例如：@linqi', 40)),
+        field('认证', select('verifyType', [['none', '无认证'], ['gold_v', '金V'], ['red_v', '红V'], ['blue_v', '蓝V']], '认证类型')),
+        field('关系', select('relation', [['mutual', '互相关注'], ['following', '我关注TA'], ['follower', 'TA关注我'], ['none', '暂无关系']], '关系')),
+        field('标签', input('badgeText', '例如：同组女二', 20)),
+        field('关系备注', input('relationNote', '例如：拍戏时很照顾我', 60))),
+      field('简介', input('bio', '可选', 120)),
+      h('div', { class: 'st-cp-editor__actions' },
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', 'data-cp-focus': 'ac-cancel', onclick: () => { ui.addContactOpen = false; ui.addDraft = null; paint(true); } }, '取消'),
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'ac-save', onclick: submitAddContact }, '添加')));
+  }
+
+  function buildProfileEditor(acc) {
+    const d = ui.profileDraft;
+    function field(key, label, el) {
+      return h('label', { class: 'st-cp-field' }, h('span', { class: 'st-cp-field__label', text: label }), el);
+    }
+    function textInput(key, placeholder, max, type) {
+      const el = h('input', {
+        class: 'st-cp-input',
+        type: type || 'text',
+        inputmode: type === 'number' ? 'numeric' : null,
+        maxlength: max ? String(max) : null,
+        placeholder,
+        'data-cp-focus': `pf-${key}`,
+        value: str(d[key]),
+      });
+      el.addEventListener('input', () => { d[key] = el.value; });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveProfile(); } });
+      return el;
+    }
+    const select = h('select', { class: 'st-cp-input st-cp-select', 'data-cp-focus': 'pf-verifyType' },
+      [['none', '无认证'], ['gold_v', '金V（顶流 / 大V）'], ['red_v', '红V（个人认证）'], ['blue_v', '蓝V（机构 / 工作室）']]
+        .map(([v, l]) => {
+          const o = h('option', { value: v, text: l });
+          if (d.verifyType === v) o.selected = true;
+          return o;
+        }));
+    select.addEventListener('change', () => { d.verifyType = select.value; });
+    const bio = h('textarea', { class: 'st-cp-input', rows: '2', maxlength: '120', placeholder: '一句话介绍自己', 'data-cp-focus': 'pf-bio', value: str(d.bio) });
+    bio.addEventListener('input', () => { d.bio = bio.value; });
+
+    return h('section', { class: 'st-cp-card st-cp-editor', 'aria-label': `编辑${modeLabel(acc.mode)}资料` },
+      h('div', { class: 'st-cp-editor__title', text: `编辑${modeLabel(acc.mode)}资料` }),
+      field('handle', '昵称', textInput('handle', '微博昵称', 30)),
+      field('verifyType', '认证类型', select),
+      field('verifyLabel', '认证说明', textInput('verifyLabel', '例如：青年演员', 30)),
+      field('bio', '简介', bio),
+      field('followers', '粉丝数', textInput('followers', '例如：1285000', 12, 'number')),
+      h('div', { class: 'st-cp-editor__actions' },
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost', 'data-cp-focus': 'pf-cancel', onclick: () => { ui.editingProfile = false; ui.profileDraft = null; paint(true); } }, '取消'),
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', 'data-cp-focus': 'pf-save', onclick: saveProfile }, '保存')));
+  }
+
+  function buildComposer() {
+    if (!ui.drafts.composerOpen) return null;
+    const acc = activeAccount();
+    const mode = vm.weibo.activeAccount;
+    const pending = ui.pending.post;
+    const disabled = pending || vm.isGenerating;
+
+    const textarea = h('textarea', {
+      class: 'st-cp-input st-cp-input--composer',
+      rows: '4',
+      maxlength: String(POST_MAX),
+      placeholder: '分享新鲜事…',
+      'aria-label': '微博正文',
+      'data-cp-focus': 'composer',
+      value: ui.drafts.post,
+      disabled: pending ? true : null,
+    });
+    const counter = h('span', { class: 'st-cp-composer__count', text: `${Array.from(ui.drafts.post).length}/${POST_MAX}` });
+    const sendBtn = h('button', {
+      type: 'button',
+      class: 'st-cp-composer__sendpill',
+      'data-cp-focus': 'composer-send',
+      disabled: disabled || !ui.drafts.post.trim() ? true : null,
+      onclick: submitPost,
+    }, pending ? '发送中…' : '发送');
+    textarea.addEventListener('input', () => {
+      ui.drafts.post = textarea.value;
+      counter.textContent = `${Array.from(textarea.value).length}/${POST_MAX}`;
+      sendBtn.disabled = disabled || !textarea.value.trim();
+    });
+    textarea.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitPost(); }
+    });
+
+    const currentTopic = composerTopic();
+    const topicSet = [];
+    const pushTopic = (t) => { const n = normalizeTag(t); if (n && !topicSet.includes(n)) topicSet.push(n); };
+    if (ui.topicFilter) pushTopic(ui.topicFilter);
+    if (ui.drafts.postTopic) pushTopic(ui.drafts.postTopic);
+    for (const x of vm.weibo.hotSearches.slice(0, 6)) pushTopic(x.tag);
+
+    const customInput = h('input', {
+      class: 'st-cp-input st-cp-input--topic',
+      type: 'text',
+      maxlength: '30',
+      placeholder: '自定义话题',
+      'aria-label': '自定义话题',
+      'data-cp-focus': 'composer-topic',
+      value: ui.drafts.customTopic,
+    });
+    const topicLabel = h('span', { class: 'st-cp-composer__topic', text: currentTopic });
+    topicLabel.hidden = !currentTopic;
+    customInput.addEventListener('input', () => {
+      ui.drafts.customTopic = customInput.value;
+      const t = composerTopic();
+      topicLabel.textContent = t;
+      topicLabel.hidden = !t;
+    });
+    customInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); paint(true); } });
+
+    const topics = h('div', { class: 'st-cp-topicpicker', role: 'radiogroup', 'aria-label': '#带话题#' },
+      h('span', { class: 'st-cp-topicpicker__label', text: '#话题#' }),
+      h('button', {
+        type: 'button',
+        role: 'radio',
+        class: `st-cp-chip${!currentTopic ? ' is-active' : ''}`,
+        'aria-checked': !currentTopic ? 'true' : 'false',
+        'data-cp-focus': 'topic:none',
+        onclick: () => { ui.drafts.postTopic = ''; ui.drafts.customTopic = ''; paint(true); },
+      }, '不带话题'),
+      topicSet.map((t) => h('button', {
+        type: 'button',
+        role: 'radio',
+        class: `st-cp-chip${currentTopic === t ? ' is-active' : ''}`,
+        'aria-checked': currentTopic === t ? 'true' : 'false',
+        'data-cp-focus': `topic:${t}`,
+        onclick: () => { ui.drafts.postTopic = t; ui.drafts.customTopic = ''; paint(true); },
+      }, t)),
+      customInput);
+
+    const sheet = h('div', {
+      class: 'st-cp-composer st-cp-composer--open',
+      role: 'dialog',
+      'aria-label': '发微博',
+      onclick: (e) => e.stopPropagation(),
+    },
+    h('div', { class: 'st-cp-composer__head' },
+      h('button', {
+        type: 'button',
+        class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+        'data-cp-focus': 'composer-fold',
+        onclick: () => { ui.drafts.composerOpen = false; paint(true); },
+      }, '取消'),
+      h('span', { class: 'st-cp-composer__title' }, '发微博', h('span', { class: 'st-cp-composer__as', text: ` · ${modeLabel(mode)}「${accountName(acc)}」` })),
+      sendBtn),
+    textarea,
+    topics,
+    h('div', { class: 'st-cp-composer__foot' }, topicLabel, counter));
+
+    return h('div', {
+      class: 'st-cp-wb-sheet-backdrop',
+      onclick: () => { ui.drafts.composerOpen = false; paint(true); },
+    }, sheet);
+  }
+
+  /* ---------------------------- 跨 App 转发到信息 & 信息 (iMessage) ---------------------------- */
+  function collectShareRecipients() {
+    const seen = new Set();
+    const selfSet = new Set(['我', 'me', 'self', str(vm.userName).trim()].filter(Boolean).map((s) => s.toLowerCase()));
+    const out = [];
+    const pushName = (raw) => {
+      const n = str(raw).trim();
+      if (!n || selfSet.has(n.toLowerCase()) || seen.has(n)) return;
+      seen.add(n);
+      out.push(n);
+    };
+    for (const c of arr(vm.imessage && vm.imessage.contacts)) pushName(c && c.name);
+    for (const c of arr(vm.contacts && vm.contacts.items)) pushName(c && c.name);
+    const wbMode = (vm.weibo && vm.weibo.activeAccount) === 'alt' ? 'alt' : 'main';
+    const wbPool = (vm.weibo && vm.weibo.contacts && vm.weibo.contacts[wbMode]) || [];
+    for (const c of arr(wbPool)) pushName(c && c.name);
+    pushName(vm.charName);
+    if (!out.length) pushName('黎曜');
+    return out;
+  }
+
+  function openShareToIMessage(rawItem) {
+    const src = isObj(rawItem) ? rawItem : {};
+    const appId = oneOf(str(src.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const appLabel = str(src.appLabel).trim() || SHARE_APP_LABELS[appId] || '动态';
+    const itemId = str(src.itemId).trim();
+    const author = str(src.author).trim() || appLabel;
+    const rawTitle = str(src.title).trim();
+    const rawSnippet = str(src.snippet).trim();
+    let snippet = rawSnippet || rawTitle || '分享了一条动态';
+    if (rawTitle && rawSnippet && !rawSnippet.includes(rawTitle)) {
+      snippet = `${rawTitle} · ${rawSnippet}`;
+    }
+    const candidates = collectShareRecipients();
+    const activeIm = str(vm.imessage && vm.imessage.activeContact).trim();
+    const defaultRecipient = (activeIm && candidates.includes(activeIm)) ? activeIm : (candidates[0] || '');
+    ui.shareSheet = {
+      item: {
+        appId,
+        appLabel,
+        itemId,
+        author,
+        title: rawTitle,
+        snippet: snippet.replace(/\s+/g, ' ').trim(),
+        isLive: Boolean(src.isLive || appId === 'live'),
+      },
+      recipient: defaultRecipient,
+      note: '',
+      customMode: !defaultRecipient,
+      customName: '',
+    };
+    paint(true);
+  }
+
+  function confirmShareToIMessage() {
+    const sh = ui.shareSheet;
+    if (!sh || !sh.item) return;
+    const recipient = (sh.customMode ? str(sh.customName).trim() : str(sh.recipient).trim()).slice(0, 30);
+    if (!recipient) {
+      notifyIsland('请先选择或输入要转发给谁', 'info');
+      sh.customMode = true;
+      ui.focusRequest = 'share-custom-name';
+      paint(true);
+      return;
+    }
+    if (!vm.imessage.contacts.some((c) => c.name === recipient)) {
+      vm.imessage.contacts.unshift({
+        name: recipient,
+        time: '刚刚',
+        original: '',
+        translation: '',
+        unread: false,
+        translatedMessageIds: [],
+        messages: [],
+      });
+      emit('onCreateIMessageContact', { name: recipient });
+    }
+    const token = formatIMessageShareToken({
+      appId: sh.item.appId,
+      appLabel: sh.item.appLabel,
+      author: sh.item.author,
+      snippet: sh.item.snippet,
+      itemId: sh.item.itemId,
+    });
+    const draft = getImDraft(recipient);
+    draft.parts.push(token);
+    const cleanNote = str(sh.note).trim();
+    if (cleanNote) draft.parts.push(cleanNote);
+
+    ui.shareSheet = null;
+    ui.imFilterMenu = false;
+    ui.imMoreMenu = false;
+    ui.imComposeOpen = false;
+    vm.imessage.activeContact = recipient;
+    const targetContact = vm.imessage.contacts.find((c) => c.name === recipient);
+    if (targetContact && targetContact.unread) {
+      targetContact.unread = false;
+      vm.imessage.unreadCount = Math.max(0, vm.imessage.contacts.filter((x) => x.unread).length);
+    }
+    emit('onSelectIMessageContact', recipient);
+    ui.imAutoScroll = true;
+    ui.focusRequest = 'im-input';
+    switchScreen('imessage');
+    notifyIsland(`已塞进与 ${recipient} 的聊天框 · 点绿键发送`, 'success');
+  }
+
+  function renderShareBrandBadge(appId, appLabel, isLive) {
+    const cleanId = oneOf(appId, ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const label = str(appLabel).trim() || SHARE_APP_LABELS[cleanId] || '动态';
+    const liveFlag = Boolean(isLive || cleanId === 'live');
+    return h('span', { class: `st-cp-share-badge st-cp-share-badge--${cleanId}` },
+      liveFlag ? h('span', { class: 'st-cp-share-badge__livedot', 'aria-hidden': 'true' }) : null,
+      h('span', { text: label }));
+  }
+
+  function buildShareSheetOverlay() {
+    const sh = ui.shareSheet;
+    if (!sh || !sh.item) return null;
+    const candidates = collectShareRecipients();
+    if (!sh.customMode && sh.recipient && !candidates.includes(sh.recipient)) {
+      candidates.unshift(sh.recipient);
+    }
+
+    const customInput = sh.customMode
+      ? h('input', {
+        class: 'st-cp-input st-cp-share-custom',
+        type: 'text',
+        maxlength: '30',
+        placeholder: '输入任意角色名…',
+        'aria-label': '自定义收件人名字',
+        'data-cp-focus': 'share-custom-name',
+        value: str(sh.customName),
+      })
+      : null;
+    if (customInput) {
+      customInput.addEventListener('input', () => { sh.customName = customInput.value; });
+      customInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && !composing) {
+          e.preventDefault();
+          confirmShareToIMessage();
+        }
+      });
+    }
+
+    const noteInput = h('input', {
+      class: 'st-cp-input st-cp-share-note',
+      type: 'text',
+      maxlength: '160',
+      placeholder: '顺手附言（可选，会一起暂存进聊天框）…',
+      'aria-label': '转发附言',
+      'data-cp-focus': 'share-note',
+      value: str(sh.note),
+    });
+    noteInput.addEventListener('input', () => { sh.note = noteInput.value; });
+    noteInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && !composing) {
+        e.preventDefault();
+        confirmShareToIMessage();
+      }
+    });
+
+    const contactNodes = candidates.map((name) => {
+      const selected = !sh.customMode && sh.recipient === name;
+      return h('button', {
+        type: 'button',
+        class: `st-cp-share-contact${selected ? ' is-selected' : ''}`,
+        'aria-pressed': selected ? 'true' : 'false',
+        'data-cp-focus': `share-to:${name}`,
+        onclick: () => {
+          sh.customMode = false;
+          sh.recipient = name;
+          paint(true);
+        },
+      },
+      h('span', { class: 'st-cp-share-contact__ring' },
+        h('span', { class: `st-cp-share-contact__avatar st-cp-imapp-avatar-tone-${imAvatarTone(name)}`, text: imFirstLetter(name) }),
+        selected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
+      h('span', { class: 'st-cp-share-contact__name', text: name }));
+    });
+
+    contactNodes.push(h('button', {
+      type: 'button',
+      class: `st-cp-share-contact st-cp-share-contact--new${sh.customMode ? ' is-selected' : ''}`,
+      'aria-pressed': sh.customMode ? 'true' : 'false',
+      'data-cp-focus': 'share-new-toggle',
+      onclick: () => {
+        sh.customMode = !sh.customMode;
+        if (sh.customMode) ui.focusRequest = 'share-custom-name';
+        paint(true);
+      },
+    },
+    h('span', { class: 'st-cp-share-contact__ring' },
+      h('span', { class: 'st-cp-share-contact__avatar' }, icon('plus')),
+      sh.customMode ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
+    h('span', { class: 'st-cp-share-contact__name', text: '新联系人' })));
+
+    const sheet = h('div', {
+      class: 'st-cp-share-sheet',
+      role: 'dialog',
+      'aria-label': '转发到信息',
+      onclick: (e) => e.stopPropagation(),
+    },
+    h('span', { class: 'st-cp-share-sheet__grabber', 'aria-hidden': 'true' }),
+    h('div', { class: 'st-cp-share-sheet__head' },
+      h('span', { class: 'st-cp-share-sheet__title', text: '转发到信息' }),
+      h('button', {
+        type: 'button',
+        class: 'st-cp-share-sheet__close',
+        'aria-label': '关闭转发面板',
+        'data-cp-focus': 'share-close',
+        onclick: () => { ui.shareSheet = null; paint(true); },
+      }, icon('close'))),
+    h('div', { class: 'st-cp-share-preview' },
+      h('div', { class: 'st-cp-share-preview__top' },
+        renderShareBrandBadge(sh.item.appId, sh.item.appLabel, sh.item.isLive),
+        h('span', { class: 'st-cp-share-preview__author', text: sh.item.author })),
+      h('div', { class: 'st-cp-share-preview__snippet', text: sh.item.snippet })),
+    h('div', { class: 'st-cp-share-contacts', role: 'group', 'aria-label': '选择转发收件人' }, contactNodes),
+    customInput,
+    noteInput,
+    h('button', {
+      type: 'button',
+      class: 'st-cp-share-submit',
+      'data-cp-focus': 'share-confirm',
+      onclick: confirmShareToIMessage,
+    }, icon('send'), h('span', { text: '塞进聊天框并跳转' })));
+
+    return h('div', {
+      class: 'st-cp-share-backdrop',
+      onclick: () => { ui.shareSheet = null; paint(true); },
+    }, sheet);
+  }
+
+  function jumpToSharedSource(parsed) {
+    if (!parsed || !parsed.isShare) return;
+    const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const targetId = str(parsed.targetId).trim();
+    if (appId === 'weibo') {
+      ui.topicFilter = '';
+      ui.personFilter = null;
+      ui.weiboTab = 'feed';
+      if (targetId) ui.expanded.add(targetId);
+      switchScreen('weibo');
+      return;
+    }
+    if (appId === 'forum') {
+      if (targetId) {
+        vm.forum.activePostId = targetId;
+        emit('onSelectForumPost', { postId: targetId });
+      }
+      switchScreen('forum');
+      return;
+    }
+    if (appId === 'x') {
+      if (targetId && xSubApp && typeof xSubApp.openPost === 'function') {
+        try { xSubApp.openPost(targetId); } catch (_) { /* ignore */ }
+      }
+      switchScreen('x');
+      return;
+    }
+    if (appId === 'live') {
+      if (targetId) emit('onSelectLiveRoom', { roomId: targetId });
+      switchScreen('live');
+      return;
+    }
+    switchScreen(appId);
+  }
+
+  function getActiveImCurrency() {
+    const def = vm.prefs.defaultLanguage === 'en' ? '$' : '¥';
+    return oneOf(ui.imCurrency, CURRENCY_LIST, def);
+  }
+
+  function resolveIncomingMoney(contactName, msg, parsedMoney, action) {
+    const resolved = action === 'returned' ? 'returned' : 'accepted';
+    if (msg) msg.moneyStatus = resolved;
+    paint(true);
+    emit('onResolveIMessageMoney', {
+      contactName,
+      messageId: msg ? msg.id : '',
+      action: resolved,
+    });
+    const amt = (parsedMoney && parsedMoney.displayAmount) || '';
+    if (resolved === 'returned') {
+      notifyIsland(`已退回 ${amt}`.trim(), 'info');
+    } else if (parsedMoney && parsedMoney.kind === 'redpacket') {
+      notifyIsland(`已拆开红包 ${amt}`.trim(), 'success');
+    } else {
+      notifyIsland(`已收款 ${amt}`.trim(), 'success');
+    }
+  }
+
+  function imHash(text) {
+    let hash = 2166136261;
+    const s = str(text);
+    for (let i = 0; i < s.length; i += 1) {
+      hash ^= s.charCodeAt(i);
+      hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24);
+    }
+    return (hash >>> 0).toString(36);
+  }
+  function imAvatarTone(name) {
+    return Math.abs(parseInt(imHash(str(name || 'I')), 36) || 0) % 6;
+  }
+  function imFirstLetter(name) {
+    const v = str(name || 'I').trim();
+    const m = v.match(/[A-Za-z0-9]/);
+    if (m) return m[0].toUpperCase();
+    return Array.from(v)[0] || 'I';
+  }
+  function getImDraft(contactName) {
+    const key = str(contactName);
+    if (!ui.imDrafts[key]) {
+      ui.imDrafts[key] = {
+        text: '',
+        parts: [],
+        photoOpen: false,
+        attachTab: 'photo',
+        photoCaption: '',
+        photoUrl: '',
+        photoUrlInput: '',
+        transferAmount: '',
+        transferNote: '',
+        redpacketAmount: '',
+        redpacketNote: '',
+      };
+    }
+    return ui.imDrafts[key];
+  }
+  function normalizeImDraftPart(part) {
+    if (typeof part === 'string') {
+      const text = part.trim();
+      return text ? text : null;
+    }
+    if (isObj(part)) {
+      const imageUrl = sanitizeIMessageImageUrl(part.imageUrl);
+      const rawText = str(part.text).trim();
+      const text = rawText || (imageUrl ? '[图片：照片]' : '');
+      if (!text && !imageUrl) return null;
+      return imageUrl ? { text, imageUrl } : text;
+    }
+    return null;
+  }
+  function compressImageFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || typeof FileReader === 'undefined') {
+        reject(new Error('当前环境不支持读取本地图片'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        if (!win || typeof win.Image !== 'function' || !doc) {
+          const clean = sanitizeIMessageImageUrl(rawDataUrl);
+          if (clean) resolve(clean);
+          else reject(new Error('图片体积过大，请换一张小一点的图'));
+          return;
+        }
+        const img = new win.Image();
+        img.onerror = () => reject(new Error('图片解码失败'));
+        img.onload = () => {
+          try {
+            const maxSide = 320;
+            const w = img.naturalWidth || img.width || 320;
+            const hgt = img.naturalHeight || img.height || 240;
+            const scale = Math.min(1, maxSide / Math.max(1, w, hgt));
+            const cw = Math.max(1, Math.round(w * scale));
+            const ch = Math.max(1, Math.round(hgt * scale));
+            const canvas = doc.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              const clean = sanitizeIMessageImageUrl(rawDataUrl);
+              if (clean) resolve(clean);
+              else reject(new Error('当前浏览器不支持压缩图片'));
+              return;
+            }
+            ctx.fillStyle = '#111216';
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, 0, 0, cw, ch);
+            let out = canvas.toDataURL('image/jpeg', 0.78);
+            if (out.length > 64000) out = canvas.toDataURL('image/jpeg', 0.56);
+            const clean = sanitizeIMessageImageUrl(out);
+            if (!clean) reject(new Error('压缩后图片仍超出大小限制'));
+            else resolve(clean);
+          } catch (err) {
+            const clean = sanitizeIMessageImageUrl(rawDataUrl);
+            if (clean) resolve(clean);
+            else reject(err);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  function appendSafeLinkText(el, text) {
+    const v = str(text);
+    const re = /(https?:\/\/[^\s]+)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(v)) !== null) {
+      if (m.index > last) el.appendChild(doc.createTextNode(v.slice(last, m.index)));
+      const url = m[0];
+      const a = h('a', {
+        class: 'st-cp-imapp-message-link',
+        href: url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: url,
+      });
+      el.appendChild(a);
+      last = re.lastIndex;
+    }
+    if (last < v.length) el.appendChild(doc.createTextNode(v.slice(last)));
+  }
+
+  function selectIMessageContact(contactName) {
+    const name = str(contactName).trim();
+    ui.imFilterMenu = false;
+    ui.imMoreMenu = false;
+    ui.imComposeOpen = false;
+    vm.imessage.activeContact = name;
+    if (name) {
+      const c = vm.imessage.contacts.find((x) => x.name === name);
+      if (c && c.unread) {
+        c.unread = false;
+        vm.imessage.unreadCount = Math.max(0, vm.imessage.contacts.filter((x) => x.unread).length);
+      }
+      ui.imAutoScroll = true;
+    }
+    paint(true);
+    emit('onSelectIMessageContact', name);
+  }
+  function setIMessageFilter(filter) {
+    const f = oneOf(filter, ['all', 'unread'], 'all');
+    ui.imFilterMenu = false;
+    ui.imMoreMenu = false;
+    vm.imessage.filter = f;
+    ui.scroll['imessage:list'] = 0;
+    paint(true);
+    emit('onSetIMessageFilter', f);
+  }
+  function markAllIMessageRead() {
+    ui.imFilterMenu = false;
+    ui.imMoreMenu = false;
+    for (const c of vm.imessage.contacts) c.unread = false;
+    vm.imessage.unreadCount = 0;
+    paint(true);
+    emit('onMarkAllIMessageRead');
+  }
+  function submitNewIMessageContact() {
+    const name = str(ui.imNewContact).trim().slice(0, 30);
+    if (!name) {
+      notifyIsland('先输入联系人名字吧', 'info');
+      ui.focusRequest = 'im-new-name';
+      paint(true);
+      return;
+    }
+    ui.imNewContact = '';
+    ui.imComposeOpen = false;
+    ui.imAutoScroll = true;
+    if (!vm.imessage.contacts.some((c) => c.name === name)) {
+      vm.imessage.contacts.unshift({ name, time: '刚刚', original: '', translation: '', unread: false, translatedMessageIds: [], messages: [] });
+    }
+    vm.imessage.activeContact = name;
+    paint(true);
+    emit('onCreateIMessageContact', { name });
+  }
+  function toggleIMessageTranslation(contactName, messageId) {
+    const c = vm.imessage.contacts.find((x) => x.name === contactName);
+    if (c) {
+      const idx = c.translatedMessageIds.indexOf(messageId);
+      if (idx >= 0) c.translatedMessageIds.splice(idx, 1);
+      else c.translatedMessageIds.push(messageId);
+    }
+    paint(true);
+    emit('onToggleIMessageTranslation', { contactName, messageId });
+  }
+  function collectIMessageParts(contactName) {
+    const d = getImDraft(contactName);
+    const parts = d.parts.map(normalizeImDraftPart).filter(Boolean);
+    const cur = str(d.text).trim();
+    if (cur) parts.push(cur);
+    return parts;
+  }
+  async function submitIMessage(contactName) {
+    const parts = collectIMessageParts(contactName);
+    if (!parts.length) {
+      notifyIsland('先输入内容再发送吧', 'info');
+      return;
+    }
+    if (ui.pending.imessage || vm.isGenerating) return;
+    const deliveryMode = 'silent_refresh';
+    const draft = getImDraft(contactName);
+    const snapText = draft.text;
+    const snapParts = draft.parts.slice();
+    ui.pending.imessage = true;
+    ui.imAutoScroll = true;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onSendIMessage', { contactName, parts, deliveryMode });
+      if (draft.text === snapText && draft.parts.length === snapParts.length) {
+        draft.text = '';
+        draft.parts = [];
+      }
+      ui.imAutoScroll = true;
+      if (ui.islandSeq === seq) {
+        notifyIsland('已发送', 'success');
+      }
+    } catch (err) {
+      notifyIsland(errText(err, '消息没发出去，草稿帮你留着'), 'error');
+    } finally {
+      ui.pending.imessage = false;
+      paint(true);
+    }
+  }
+  async function submitIMessageFaceTime(contactName) {
+    if (ui.pending.imessage || vm.isGenerating) return;
+    const parts = collectIMessageParts(contactName);
+    const deliveryMode = 'silent_refresh';
+    const draft = getImDraft(contactName);
+    const snapText = draft.text;
+    const snapParts = draft.parts.slice();
+    ui.pending.imessage = true;
+    ui.imAutoScroll = true;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      await callAsync('onSendIMessageFaceTime', { contactName, parts, deliveryMode });
+      if (parts.length && draft.text === snapText && draft.parts.length === snapParts.length) {
+        draft.text = '';
+        draft.parts = [];
+      }
+      ui.imAutoScroll = true;
+      if (ui.islandSeq === seq) {
+        notifyIsland(`已向 ${contactName} 发起 FaceTime`, 'info');
+      }
+    } catch (err) {
+      notifyIsland(errText(err, 'FaceTime 没发出去，稍后再试'), 'error');
+    } finally {
+      ui.pending.imessage = false;
+      paint(true);
+    }
+  }
+
+  function buildIMessage() {
+    return vm.imessage.activeContact ? buildIMessageChat() : buildIMessageHome();
+  }
+
+  function buildIMessageHome() {
+    const im = vm.imessage;
+    const visibleContacts = im.contacts.filter((c) => (im.filter === 'unread' ? c.unread : true));
+    const closeMenus = () => {
+      if (ui.imFilterMenu || ui.imMoreMenu) {
+        ui.imFilterMenu = false;
+        ui.imMoreMenu = false;
+        paint(true);
+      }
+    };
+
+    const nav = h('nav', { class: 'st-cp-imapp-nav', 'aria-label': '信息导航' },
+      h('div', { class: 'st-cp-imapp-nav-left' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-icon-button',
+          'aria-label': '返回桌面',
+          title: '返回桌面',
+          'data-cp-focus': 'im-home',
+          onclick: (e) => { e.stopPropagation(); switchScreen('home'); },
+        }, icon('back')),
+        h('button', {
+          type: 'button',
+          class: `st-cp-imapp-navbtn st-cp-imapp-filters${im.filter === 'unread' ? ' is-filtered' : ''}`,
+          'aria-expanded': ui.imFilterMenu ? 'true' : 'false',
+          'data-cp-focus': 'im-filters',
+          onclick: (e) => {
+            e.stopPropagation();
+            const next = !ui.imFilterMenu;
+            ui.imFilterMenu = next;
+            ui.imMoreMenu = false;
+            paint(true);
+          },
+        }, h('span', { text: im.filter === 'unread' ? '未读' : '筛选' }))),
+      h('div', { class: 'st-cp-imapp-nav-actions' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-icon-button',
+          'aria-label': '更多选项',
+          'aria-expanded': ui.imMoreMenu ? 'true' : 'false',
+          'data-cp-focus': 'im-more',
+          onclick: (e) => {
+            e.stopPropagation();
+            const next = !ui.imMoreMenu;
+            ui.imMoreMenu = next;
+            ui.imFilterMenu = false;
+            paint(true);
+          },
+        }, icon('more')),
+        h('button', {
+          type: 'button',
+          class: `st-cp-imapp-icon-button${ui.imComposeOpen ? ' is-active' : ''}`,
+          'aria-label': '新建会话',
+          'aria-expanded': ui.imComposeOpen ? 'true' : 'false',
+          'data-cp-focus': 'im-compose',
+          onclick: (e) => {
+            e.stopPropagation();
+            ui.imFilterMenu = false;
+            ui.imMoreMenu = false;
+            ui.imComposeOpen = !ui.imComposeOpen;
+            if (ui.imComposeOpen) ui.focusRequest = 'im-new-name';
+            paint(true);
+          },
+        }, icon('compose')),
+        closeBtn()));
+
+    const filterMenu = ui.imFilterMenu
+      ? h('div', { class: 'st-cp-imapp-menu st-cp-imapp-filter-menu', role: 'menu', onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'st-cp-imapp-menu-title', text: '筛选' }),
+        h('button', {
+          type: 'button',
+          role: 'menuitemradio',
+          'aria-checked': im.filter === 'all' ? 'true' : 'false',
+          'aria-pressed': im.filter === 'all' ? 'true' : 'false',
+          'data-cp-focus': 'im-filter-all',
+          onclick: () => setIMessageFilter('all'),
+        }, '全部信息'),
+        h('button', {
+          type: 'button',
+          role: 'menuitemradio',
+          'aria-checked': im.filter === 'unread' ? 'true' : 'false',
+          'aria-pressed': im.filter === 'unread' ? 'true' : 'false',
+          'data-cp-focus': 'im-filter-unread',
+          onclick: () => setIMessageFilter('unread'),
+        }, '未读'))
+      : null;
+
+    const moreMenu = ui.imMoreMenu
+      ? h('div', { class: 'st-cp-imapp-menu st-cp-imapp-more-menu', role: 'menu', onclick: (e) => e.stopPropagation() },
+        h('button', {
+          type: 'button',
+          role: 'menuitem',
+          'data-cp-focus': 'im-read-all',
+          onclick: markAllIMessageRead,
+        }, '全部标为已读'),
+        h('button', {
+          type: 'button',
+          role: 'menuitem',
+          'data-cp-focus': 'im-show-all',
+          onclick: () => setIMessageFilter('all'),
+        }, '显示全部'))
+      : null;
+
+    let composeBar = null;
+    if (ui.imComposeOpen) {
+      const nameInput = h('input', {
+        class: 'st-cp-input st-cp-imapp-newinput',
+        type: 'text',
+        maxlength: '30',
+        placeholder: '输入联系人名字，例如：黎曜',
+        'aria-label': '新会话联系人名字',
+        'data-cp-focus': 'im-new-name',
+        value: ui.imNewContact,
+      });
+      nameInput.addEventListener('input', () => { ui.imNewContact = nameInput.value; });
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); submitNewIMessageContact(); }
+      });
+      composeBar = h('div', { class: 'st-cp-imapp-newbar', onclick: (e) => e.stopPropagation() },
+        nameInput,
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'im-new-ok', onclick: submitNewIMessageContact }, '新建'),
+        h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', 'data-cp-focus': 'im-new-cancel', onclick: () => { ui.imComposeOpen = false; paint(true); } }, '取消'));
+    }
+
+    const banners = bannerEls(false);
+    if (im.lastError) {
+      banners.push(h('div', { class: 'st-cp-banner st-cp-banner--error', role: 'alert' },
+        h('span', { class: 'st-cp-banner__dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-banner__text', text: im.lastError })));
+    }
+
+    const preferZh = vm.prefs.defaultLanguage === 'zh';
+    const rows = visibleContacts.length
+      ? visibleContacts.map((c) => {
+        const lastMsg = c.messages && c.messages.length ? c.messages[c.messages.length - 1] : null;
+        const rawPreview = preferZh
+          ? (c.translation || c.original || '')
+          : (c.original || '');
+        const previewText = formatIMessagePreviewLabel(rawPreview, !!(lastMsg && lastMsg.imageUrl)) || '点击开始发消息';
+        const row = h('div', {
+          class: 'st-cp-imapp-conversation',
+          role: 'button',
+          tabindex: '0',
+          'data-cp-focus': `im-row:${c.name}`,
+          'aria-label': `打开和 ${c.name} 的对话${c.unread ? '，有未读消息' : ''}`,
+          onclick: () => selectIMessageContact(c.name),
+        },
+        c.unread ? h('span', { class: 'st-cp-imapp-unread-dot', 'aria-label': '未读' }) : null,
+        h('div', { class: `st-cp-imapp-home-avatar st-cp-imapp-avatar-tone-${imAvatarTone(c.name)}`, 'aria-hidden': 'true', text: imFirstLetter(c.name) }),
+        h('div', { class: 'st-cp-imapp-home-main' },
+          h('div', { class: 'st-cp-imapp-home-topline' },
+            h('div', { class: 'st-cp-imapp-home-contact', text: c.name }),
+            h('div', { class: 'st-cp-imapp-home-time', text: c.time || '刚刚' }),
+            icon('chevron', 'st-cp-imapp-home-chevron')),
+          h('div', { class: 'st-cp-imapp-preview' },
+            h('div', { class: 'st-cp-imapp-preview-text', text: previewText }))),
+        h('div', { class: 'st-cp-imapp-separator', 'aria-hidden': 'true' }));
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectIMessageContact(c.name); }
+        });
+        return row;
+      })
+      : [h('div', { class: 'st-cp-imapp-empty', text: im.filter === 'unread' ? '没有未读信息' : '还没有对话，点右上角新建一个吧' })];
+
+    return h('section', { class: 'st-cp-app st-cp-imapp st-cp-imapp-home', 'aria-label': '信息会话列表', onclick: closeMenus },
+      nav,
+      filterMenu,
+      moreMenu,
+      h('h1', { class: 'st-cp-imapp-large-title', text: '信息' }),
+      composeBar,
+      banners.length ? h('div', { class: 'st-cp-imapp-banners' }, banners) : null,
+      scroller('imessage:list', 'st-cp-imapp-home-list', rows));
+  }
+
+  function buildIMessageChat() {
+    const im = vm.imessage;
+    const contactName = im.activeContact;
+    const contact = im.contacts.find((c) => c.name === contactName)
+      || { name: contactName, time: '刚刚', original: '', translation: '', unread: false, translatedMessageIds: [], messages: [] };
+    const otherUnread = im.contacts.filter((c) => c.unread && c.name !== contactName).length;
+    const draft = getImDraft(contactName);
+    const delivery = oneOf(ui.imDelivery, DELIVERY, 'silent_refresh');
+    const busy = ui.pending.imessage || vm.isGenerating;
+    const tone = imAvatarTone(contactName);
+
+    const header = h('header', { class: 'st-cp-imapp-chat-header st-cp-glass' },
+      h('button', {
+        type: 'button',
+        class: 'st-cp-imapp-chat-back',
+        'aria-label': '返回会话列表',
+        'data-cp-focus': 'im-back',
+        onclick: () => selectIMessageContact(''),
+      },
+      icon('back'),
+      otherUnread > 0 ? h('span', { class: 'st-cp-imapp-unread-badge', text: String(otherUnread) }) : null),
+      h('div', { class: 'st-cp-imapp-chat-center' },
+        h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
+          h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) })),
+        h('div', { class: 'st-cp-imapp-contact-name-row' },
+          h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
+          icon('chevron', 'st-cp-imapp-name-arrow'))),
+      h('div', { class: 'st-cp-imapp-chat-right' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-facetime-btn',
+          'aria-label': `向 ${contactName} 发起 FaceTime`,
+          title: 'FaceTime',
+          'data-cp-focus': 'im-facetime',
+          disabled: busy ? true : null,
+          onclick: () => submitIMessageFaceTime(contactName),
+        }, icon('facetime', 'st-cp-imapp-facetime-icon')),
+        closeBtn()));
+
+    const msgNodes = [];
+    const banners = bannerEls(false);
+    if (im.lastError) {
+      banners.push(h('div', { class: 'st-cp-banner st-cp-banner--error', role: 'alert' },
+        h('span', { class: 'st-cp-banner__dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-banner__text', text: im.lastError })));
+    }
+    if (banners.length) msgNodes.push(h('div', { class: 'st-cp-imapp-banners' }, banners));
+
+    const renderPhotoCard = ({ text, imageUrl, pendingFlag, draftFlag, focusKey }) => {
+      const cleanUrl = sanitizeIMessageImageUrl(imageUrl);
+      const parsed = parseIMessageImageContent(text);
+      const caption = parsed.isImage ? parsed.caption : (str(text).trim() || '照片');
+      const stateCls = `${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+      if (cleanUrl) {
+        return h('button', {
+          type: 'button',
+          class: `st-cp-imapp-photo-card st-cp-imapp-photo-card--img${stateCls}`,
+          'data-cp-focus': focusKey || null,
+          'aria-label': `查看照片大图：${caption}`,
+          onclick: () => {
+            ui.imLightbox = { url: cleanUrl, caption };
+            paint(true);
+          },
+        },
+        h('img', { class: 'st-cp-imapp-photo-img', src: cleanUrl, alt: caption, draggable: 'false' }),
+        caption ? h('span', { class: 'st-cp-imapp-photo-captionbar', text: caption }) : null);
+      }
+      return h('div', {
+        class: `st-cp-imapp-photo-card st-cp-imapp-photo-card--scene${stateCls}`,
+        role: 'img',
+        'aria-label': `照片画面：${caption}`,
+      },
+      h('div', { class: 'st-cp-imapp-photo-head' },
+        h('span', { class: 'st-cp-imapp-photo-badge' }, icon('photo'), h('span', { text: 'PHOTO' })),
+        h('span', { class: 'st-cp-imapp-photo-lens', 'aria-hidden': 'true' })),
+      h('div', { class: 'st-cp-imapp-photo-scene', text: caption }));
+    };
+
+    const renderShareCard = ({ parsed, pendingFlag, draftFlag, focusKey }) => {
+      const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+      const appLabel = str(parsed.appLabel).trim() || SHARE_APP_LABELS[appId] || '动态';
+      const isLive = appId === 'live' || /live|直播/i.test(appLabel);
+      const stateCls = `${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+      const ctaText = isLive ? '进入直播间' : '查看原帖';
+      return h('button', {
+        type: 'button',
+        class: `st-cp-imapp-share-card${stateCls}`,
+        'data-cp-focus': focusKey || null,
+        'aria-label': `${appLabel} 分享卡片：${parsed.author || ''} ${parsed.snippet || ''}，点击${ctaText}`,
+        onclick: () => jumpToSharedSource(parsed),
+      },
+      h('div', { class: 'st-cp-imapp-share-card__top' },
+        renderShareBrandBadge(appId, appLabel, isLive),
+        parsed.author ? h('span', { class: 'st-cp-imapp-share-card__author', text: parsed.author }) : null),
+      h('div', { class: 'st-cp-imapp-share-card__snippet', text: parsed.snippet || '分享了一条动态' }),
+      h('div', { class: 'st-cp-imapp-share-card__foot' },
+        h('span', { text: ctaText }),
+        icon('chevron')));
+    };
+
+    const renderMoneyCard = ({ msg, parsed, pendingFlag, draftFlag }) => {
+      const isRed = parsed.kind === 'redpacket';
+      const status = draftFlag
+        ? 'pending'
+        : oneOf((msg && msg.moneyStatus) || parsed.inlineStatus, ['pending', 'accepted', 'returned'], 'pending');
+      const settled = !draftFlag && (status === 'accepted' || status === 'returned');
+      const canAct = !draftFlag && msg && msg.side === 'other' && status === 'pending';
+      const stateCls = `${settled ? ' is-settled' : ''}${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+
+      const actionsNode = canAct
+        ? h('div', { class: 'st-cp-imapp-money-actions' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-imapp-money-btn st-cp-imapp-money-btn--accept',
+            'data-cp-focus': `im-money-accept:${msg.id}`,
+            onclick: () => resolveIncomingMoney(contactName, msg, parsed, 'accepted'),
+          }, isRed ? '拆红包' : '收款'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-imapp-money-btn st-cp-imapp-money-btn--return',
+            'data-cp-focus': `im-money-return:${msg.id}`,
+            onclick: () => resolveIncomingMoney(contactName, msg, parsed, 'returned'),
+          }, '退回'))
+        : null;
+
+      if (isRed) {
+        const statusLabel = draftFlag
+          ? '待发送'
+          : (status === 'accepted' ? '已领取' : status === 'returned' ? '已退回' : '待拆开');
+        const sealChar = status === 'accepted' ? '✓' : (status === 'returned' ? '退' : '開');
+        return h('div', {
+          class: `st-cp-imapp-money-card st-cp-imapp-money-card--redpacket${stateCls}`,
+          role: 'group',
+          'aria-label': `红包 ${parsed.displayAmount}，${parsed.note || '恭喜发财，大吉大利'}，${statusLabel}`,
+        },
+        h('div', { class: 'st-cp-imapp-rp-body' },
+          h('div', { class: 'st-cp-imapp-rp-info' },
+            h('div', { class: 'st-cp-imapp-rp-wish', text: parsed.note || '恭喜发财，大吉大利' }),
+            h('div', { class: 'st-cp-imapp-rp-amount', text: parsed.displayAmount })),
+          h('span', { class: 'st-cp-imapp-rp-seal', 'aria-hidden': 'true', text: sealChar })),
+        actionsNode,
+        h('div', { class: 'st-cp-imapp-money-card__foot' },
+          h('span', { text: '红包' }),
+          h('span', { text: statusLabel })));
+      }
+
+      const statusLabel = draftFlag
+        ? '待发送 · 转账'
+        : (status === 'accepted' ? '✓ 已收款' : status === 'returned' ? '↩ 已退回' : '待收款');
+      return h('div', {
+        class: `st-cp-imapp-money-card st-cp-imapp-money-card--transfer${stateCls}`,
+        role: 'group',
+        'aria-label': `转账 ${parsed.displayAmount}${parsed.note ? `，${parsed.note}` : ''}，${statusLabel}`,
+      },
+      h('div', { class: 'st-cp-imapp-money-card__top' },
+        h('span', { class: 'st-cp-imapp-money-card__kind' }, icon('transfer'), h('span', { text: '转账' })),
+        h('span', { class: 'st-cp-imapp-money-card__chip', 'aria-hidden': 'true' })),
+      h('div', { class: 'st-cp-imapp-money-card__amount', text: parsed.displayAmount }),
+      parsed.note ? h('div', { class: 'st-cp-imapp-money-card__note', text: parsed.note }) : null,
+      actionsNode,
+      h('div', { class: 'st-cp-imapp-money-card__foot' },
+        h('span', { text: 'iMessage 转账' }),
+        h('span', { text: statusLabel })));
+    };
+
+    const msgs = contact.messages;
+    if (!msgs.length && !draft.parts.length) {
+      msgNodes.push(h('div', { class: 'st-cp-imapp-empty', text: `和 ${contactName} 的对话从这里开始` }));
+    } else {
+      let prevTime = '';
+      for (let i = 0; i < msgs.length; i += 1) {
+        const m = msgs[i];
+        const prev = i > 0 ? msgs[i - 1] : null;
+        const next = i < msgs.length - 1 ? msgs[i + 1] : null;
+        if (m.time !== prevTime) {
+          msgNodes.push(h('div', { class: 'st-cp-imapp-time-separator', text: m.time || '今天' }));
+          prevTime = m.time;
+        }
+        const parsedReceipt = typeof parseIMessageMoneyReceipt === 'function' ? parseIMessageMoneyReceipt(m.original) : null;
+        if (parsedReceipt && parsedReceipt.isReceipt) {
+          const actor = m.side === 'me' ? '你' : (str(m.sender).trim() || contactName);
+          const amtSuffix = parsedReceipt.amountText ? ` ${parsedReceipt.amountText}` : '';
+          let pillText;
+          if (parsedReceipt.action === 'returned') {
+            pillText = `${actor} 已退回${parsedReceipt.kind === 'redpacket' ? '红包' : ''}${amtSuffix}`;
+          } else if (parsedReceipt.kind === 'redpacket') {
+            pillText = `${actor} 已领取红包${amtSuffix}`;
+          } else {
+            pillText = `${actor} 已收款${amtSuffix}`;
+          }
+          msgNodes.push(h('div', { class: 'st-cp-imapp-receipt-row' },
+            h('span', { class: 'st-cp-imapp-receipt-pill', role: 'status', text: pillText })));
+          continue;
+        }
+
+        const continuous = !!(prev && prev.side === m.side && prev.time === m.time);
+        const hasTail = !next || next.side !== m.side || next.time !== m.time;
+        const preferZh = vm.prefs.defaultLanguage === 'zh';
+        const isToggled = contact.translatedMessageIds.includes(m.id);
+        const showTr = !!m.translation && (preferZh ? !isToggled : isToggled);
+        const shownText = showTr ? m.translation : m.original;
+        const parsedShare = typeof parseIMessageShareContent === 'function'
+          ? (parseIMessageShareContent(m.original).isShare ? parseIMessageShareContent(m.original) : parseIMessageShareContent(shownText))
+          : null;
+        const parsedMoney = typeof parseIMessageMoneyContent === 'function'
+          ? (parseIMessageMoneyContent(m.original).isMoney ? parseIMessageMoneyContent(m.original) : parseIMessageMoneyContent(shownText))
+          : null;
+        const parsedOrig = parseIMessageImageContent(m.original);
+        const parsedShown = parseIMessageImageContent(shownText);
+        const isPhotoMsg = !!(m.imageUrl || parsedOrig.isImage || parsedShown.isImage);
+
+        let contentNode;
+        if (parsedShare && parsedShare.isShare) {
+          contentNode = renderShareCard({
+            parsed: parsedShare,
+            pendingFlag: m.pending,
+            draftFlag: false,
+            focusKey: `im-share-view:${m.id}`,
+          });
+        } else if (parsedMoney && parsedMoney.isMoney) {
+          contentNode = renderMoneyCard({
+            msg: m,
+            parsed: parsedMoney,
+            pendingFlag: m.pending,
+            draftFlag: false,
+          });
+        } else if (isPhotoMsg) {
+          const photoText = parsedShown.isImage
+            ? shownText
+            : (showTr && m.translation ? `[图片：${m.translation}]` : m.original);
+          contentNode = renderPhotoCard({
+            text: photoText,
+            imageUrl: m.imageUrl,
+            pendingFlag: m.pending,
+            draftFlag: false,
+            focusKey: `im-photo-view:${m.id}`,
+          });
+        } else {
+          const textSpan = h('span', { class: 'st-cp-imapp-bubble-text' });
+          appendSafeLinkText(textSpan, shownText);
+          contentNode = h('div', { class: `st-cp-imapp-bubble ${m.side}${hasTail ? ' tail' : ''}${m.pending ? ' is-pending' : ''}` }, textSpan);
+        }
+
+        const row = h('div', { class: `st-cp-imapp-bubble-row ${m.side}${continuous ? ' continuous' : ''}` },
+          contentNode,
+          m.translation ? h('button', {
+            type: 'button',
+            class: 'st-cp-imapp-chat-translation',
+            'data-cp-focus': `im-tr:${m.id}`,
+            'aria-label': showTr ? '查看原文' : '查看译文',
+            onclick: () => toggleIMessageTranslation(contactName, m.id),
+          }, showTr ? '查看原文' : '查看译文') : null);
+        msgNodes.push(row);
+      }
+      if (draft.parts.length) {
+        msgNodes.push(h('div', { class: 'st-cp-imapp-time-separator st-cp-imapp-time-separator--draft', text: '待发送' }));
+        draft.parts.forEach((part, idx) => {
+          const isLast = idx === draft.parts.length - 1;
+          const partText = isObj(part) ? str(part.text) : str(part);
+          const partImg = isObj(part) ? sanitizeIMessageImageUrl(part.imageUrl) : '';
+          const parsedDraftShare = !partImg && typeof parseIMessageShareContent === 'function' ? parseIMessageShareContent(partText) : null;
+          const parsedDraftMoney = !partImg && typeof parseIMessageMoneyContent === 'function' ? parseIMessageMoneyContent(partText) : null;
+          const parsedPart = parseIMessageImageContent(partText);
+          const isPhotoDraft = !!(partImg || parsedPart.isImage);
+          let draftBubble;
+          if (parsedDraftShare && parsedDraftShare.isShare) {
+            draftBubble = renderShareCard({
+              parsed: parsedDraftShare,
+              pendingFlag: false,
+              draftFlag: true,
+              focusKey: `im-draft-share:${idx}`,
+            });
+          } else if (parsedDraftMoney && parsedDraftMoney.isMoney) {
+            draftBubble = renderMoneyCard({
+              msg: null,
+              parsed: parsedDraftMoney,
+              pendingFlag: false,
+              draftFlag: true,
+            });
+          } else if (isPhotoDraft) {
+            draftBubble = renderPhotoCard({
+              text: partText,
+              imageUrl: partImg,
+              pendingFlag: false,
+              draftFlag: true,
+              focusKey: `im-draft-photo:${idx}`,
+            });
+          } else {
+            const textSpan = h('span', { class: 'st-cp-imapp-bubble-text' });
+            appendSafeLinkText(textSpan, partText);
+            draftBubble = h('div', { class: `st-cp-imapp-bubble me is-draft${isLast ? ' tail' : ''}` }, textSpan);
+          }
+          msgNodes.push(h('div', { class: `st-cp-imapp-bubble-row me is-draft${idx > 0 ? ' continuous' : ''}` },
+            h('div', { class: 'st-cp-imapp-draft-line' },
+              h('button', {
+                type: 'button',
+                class: 'st-cp-imapp-draft-rm',
+                'aria-label': '删除这条待发消息',
+                'data-cp-focus': `im-draft-rm:${idx}`,
+                onclick: () => { draft.parts.splice(idx, 1); paint(true); },
+              }, '×'),
+              draftBubble)));
+        });
+      }
+    }
+
+    if (busy) {
+      msgNodes.push(h('div', { class: 'st-cp-imapp-bubble-row other', 'aria-label': '对方正在输入' },
+        h('div', { class: 'st-cp-imapp-bubble other tail st-cp-imapp-typing' },
+          h('span', { class: 'st-cp-imapp-dot' }),
+          h('span', { class: 'st-cp-imapp-dot' }),
+          h('span', { class: 'st-cp-imapp-dot' }))));
+    }
+
+    const inputEl = h('textarea', {
+      class: 'st-cp-imapp-input',
+      rows: '1',
+      placeholder: draft.parts.length ? `已暂存 ${draft.parts.length} 条 · 点绿键发送` : '回车暂存多条 · 点绿键发送',
+      'aria-label': `给 ${contactName} 发信息`,
+      'data-cp-focus': 'im-input',
+      value: draft.text,
+      disabled: ui.pending.imessage ? true : null,
+    });
+    const sendBtn = h('button', {
+      type: 'button',
+      class: `st-cp-imapp-action-btn${draft.text.trim() || draft.parts.length ? ' send' : ''}`,
+      'aria-label': '发送信息',
+      'data-cp-focus': 'im-send',
+      disabled: busy ? true : null,
+      onclick: () => submitIMessage(contactName),
+    }, icon('mic', 'st-cp-imapp-mic-icon'), icon('arrowup', 'st-cp-imapp-send-icon'));
+
+    const syncInputHeight = () => {
+      inputEl.style.height = '28px';
+      const sh = inputEl.scrollHeight || 28;
+      if (sh > 110) {
+        inputEl.style.height = '110px';
+        inputEl.style.overflowY = 'auto';
+      } else {
+        inputEl.style.height = `${Math.max(28, sh)}px`;
+        inputEl.style.overflowY = 'hidden';
+      }
+      sendBtn.classList.toggle('send', !!(inputEl.value.trim() || draft.parts.length));
+    };
+
+    inputEl.addEventListener('input', () => {
+      draft.text = inputEl.value;
+      syncInputHeight();
+    });
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        submitIMessage(contactName);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing) {
+        e.preventDefault();
+        const cur = inputEl.value.trim();
+        if (!cur) return;
+        draft.parts.push(cur);
+        draft.text = '';
+        ui.imAutoScroll = true;
+        ui.focusRequest = 'im-input';
+        paint(true);
+      }
+    });
+
+    const plusBtn = h('button', {
+      type: 'button',
+      class: `st-cp-imapp-plus-btn${draft.photoOpen ? ' is-open' : ''}`,
+      'aria-label': draft.photoOpen ? '收起附件面板' : '打开照片、转账与红包面板',
+      'aria-expanded': draft.photoOpen ? 'true' : 'false',
+      title: '照片 / 转账 / 红包',
+      'data-cp-focus': 'im-plus',
+      disabled: ui.pending.imessage ? true : null,
+      onclick: (e) => {
+        e.preventDefault();
+        draft.photoOpen = !draft.photoOpen;
+        if (draft.photoOpen) {
+          const tab = oneOf(draft.attachTab, ['photo', 'transfer', 'redpacket'], 'photo');
+          ui.focusRequest = tab === 'photo' ? 'im-photo-caption' : 'im-money-amount';
+        }
+        paint(true);
+      },
+    }, icon('plus', 'st-cp-imapp-plus-icon'));
+
+    const stagePhotoPart = () => {
+      const cap = str(draft.photoCaption).trim();
+      const cleanUrl = sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput);
+      if (!cap && !cleanUrl) {
+        notifyIsland('先写一句画面描述，或选一张图片吧', 'info');
+        ui.focusRequest = 'im-photo-caption';
+        paint(true);
+        return false;
+      }
+      const finalCap = cap || '分享了一张照片';
+      const formatted = `[图片：${finalCap}]`;
+      draft.parts.push(cleanUrl ? { text: formatted, imageUrl: cleanUrl } : formatted);
+      draft.photoCaption = '';
+      draft.photoUrl = '';
+      draft.photoUrlInput = '';
+      draft.photoOpen = false;
+      ui.imAutoScroll = true;
+      return true;
+    };
+
+    const stageMoneyPart = (kind) => {
+      const isRed = kind === 'redpacket';
+      const amtKey = isRed ? 'redpacketAmount' : 'transferAmount';
+      const noteKey = isRed ? 'redpacketNote' : 'transferNote';
+      const rawAmt = str(draft[amtKey]).replace(/[^\d.,]/g, '').trim();
+      const numeric = parseFloat(rawAmt.replace(/,/g, ''));
+      if (!rawAmt || !Number.isFinite(numeric) || numeric <= 0) {
+        notifyIsland('请先输入大于 0 的金额', 'info');
+        ui.focusRequest = 'im-money-amount';
+        paint(true);
+        return false;
+      }
+      const cur = getActiveImCurrency();
+      const rawNote = str(draft[noteKey]).trim();
+      const finalNote = rawNote || (isRed ? '恭喜发财，大吉大利' : '');
+      const token = formatIMessageMoneyToken({
+        kind: isRed ? 'redpacket' : 'transfer',
+        currency: cur,
+        amount: rawAmt,
+        note: finalNote,
+      });
+      draft.parts.push(token);
+      draft[amtKey] = '';
+      draft[noteKey] = '';
+      draft.photoOpen = false;
+      ui.imAutoScroll = true;
+      return true;
+    };
+
+    let photoSheet = null;
+    if (draft.photoOpen) {
+      const attachTab = oneOf(draft.attachTab, ['photo', 'transfer', 'redpacket'], 'photo');
+      draft.attachTab = attachTab;
+
+      const tabHead = h('div', { class: 'st-cp-imapp-photo-sheet__head' },
+        h('div', { class: 'st-cp-imapp-attach-tabs', role: 'tablist', 'aria-label': '附件类型' },
+          [
+            ['photo', '照片', 'photo'],
+            ['transfer', '转账', 'transfer'],
+            ['redpacket', '红包', 'redpacket'],
+          ].map(([tKey, tLabel, tIcon]) => h('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': attachTab === tKey ? 'true' : 'false',
+            class: `st-cp-imapp-attach-tab st-cp-imapp-attach-tab--${tKey}${attachTab === tKey ? ' is-active' : ''}`,
+            'data-cp-focus': `im-attach-tab:${tKey}`,
+            onclick: () => {
+              draft.attachTab = tKey;
+              ui.focusRequest = tKey === 'photo' ? 'im-photo-caption' : 'im-money-amount';
+              paint(true);
+            },
+          }, icon(tIcon), h('span', { text: tLabel })))),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-chip',
+          'data-cp-focus': 'im-photo-fold',
+          onclick: () => { draft.photoOpen = false; paint(true); },
+        }, '收起'));
+
+      if (attachTab === 'photo') {
+        const capInput = h('input', {
+          class: 'st-cp-input',
+          type: 'text',
+          maxlength: '140',
+          placeholder: '画面描述，如：片场深夜的半杯芋泥奶茶',
+          'aria-label': '照片画面描述',
+          'data-cp-focus': 'im-photo-caption',
+          value: str(draft.photoCaption),
+        });
+        capInput.addEventListener('input', () => { draft.photoCaption = capInput.value; });
+        capInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing && !composing) {
+            e.preventDefault();
+            if (stagePhotoPart()) paint(true);
+          }
+        });
+
+        const fileInput = h('input', {
+          type: 'file',
+          accept: 'image/*',
+          class: 'st-cp-sr-only',
+          tabindex: '-1',
+        });
+        fileInput.addEventListener('change', async () => {
+          const f = fileInput.files && fileInput.files[0];
+          fileInput.value = '';
+          if (!f) return;
+          try {
+            const dataUrl = await compressImageFileToDataUrl(f);
+            draft.photoUrl = dataUrl;
+            draft.photoUrlInput = '';
+            notifyIsland('照片已压缩就绪', 'success');
+            paint(true);
+          } catch (err) {
+            notifyIsland(errText(err, '读取本地图片失败'), 'error');
+          }
+        });
+
+        const urlInput = h('input', {
+          class: 'st-cp-input st-cp-imapp-photo-sheet__url',
+          type: 'text',
+          inputmode: 'url',
+          autocomplete: 'off',
+          spellcheck: 'false',
+          placeholder: '或贴 https:// 图片链接（选填）',
+          'aria-label': '可选图片链接',
+          'data-cp-focus': 'im-photo-url',
+          value: str(draft.photoUrlInput),
+        });
+        urlInput.addEventListener('input', () => {
+          draft.photoUrlInput = urlInput.value;
+          const prevUrl = draft.photoUrl;
+          const clean = sanitizeIMessageImageUrl(urlInput.value);
+          if (clean) draft.photoUrl = clean;
+          else if (!str(draft.photoUrl).startsWith('data:image/')) draft.photoUrl = '';
+          if (draft.photoUrl !== prevUrl) paint(true);
+        });
+
+        const activePreviewUrl = sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput);
+        photoSheet = h('div', { class: 'st-cp-imapp-photo-sheet', role: 'region', 'aria-label': '发送照片卡片' },
+          tabHead,
+          capInput,
+          h('div', { class: 'st-cp-imapp-photo-sheet__row' },
+            fileInput,
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              'data-cp-focus': 'im-photo-file',
+              onclick: () => fileInput.click(),
+            }, icon('upload'), '本地选图'),
+            urlInput),
+          activePreviewUrl
+            ? h('div', { class: 'st-cp-imapp-photo-preview' },
+              h('img', { class: 'st-cp-imapp-photo-preview__img', src: activePreviewUrl, alt: '已选照片缩略图' }),
+              h('span', { class: 'st-cp-imapp-photo-preview__meta', text: activePreviewUrl.startsWith('data:image/') ? '已附本地压缩照片（≤320px）' : activePreviewUrl }),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip st-cp-chip--danger',
+                'data-cp-focus': 'im-photo-clear',
+                onclick: () => { draft.photoUrl = ''; draft.photoUrlInput = ''; paint(true); },
+              }, '清除'))
+            : null,
+          h('div', { class: 'st-cp-imapp-photo-sheet__actions' },
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+              'data-cp-focus': 'im-photo-stage',
+              disabled: busy ? true : null,
+              onclick: () => { if (stagePhotoPart()) paint(true); },
+            }, '暂存进聊天框'),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              'data-cp-focus': 'im-photo-send',
+              disabled: busy ? true : null,
+              onclick: () => { if (stagePhotoPart()) submitIMessage(contactName); },
+            }, '直接发送')));
+      } else {
+        const isRed = attachTab === 'redpacket';
+        const amtKey = isRed ? 'redpacketAmount' : 'transferAmount';
+        const noteKey = isRed ? 'redpacketNote' : 'transferNote';
+        const cur = getActiveImCurrency();
+
+        const currencyBar = h('div', { class: 'st-cp-imapp-currencies' },
+          h('span', { class: 'st-cp-imapp-currencies__label', text: isRed ? '红包币种' : '转账币种' }),
+          h('div', { class: 'st-cp-imapp-currencies__pills', role: 'radiogroup', 'aria-label': '选择币种' },
+            CURRENCY_LIST.map((sym) => h('button', {
+              type: 'button',
+              role: 'radio',
+              'aria-checked': cur === sym ? 'true' : 'false',
+              class: `st-cp-imapp-curbtn${isRed ? ' st-cp-imapp-curbtn--rp' : ''}${cur === sym ? ' is-active' : ''}`,
+              'data-cp-focus': `im-cur:${sym}`,
+              onclick: () => {
+                ui.imCurrency = sym;
+                paint(true);
+              },
+            }, sym))));
+
+        const amtInput = h('input', {
+          class: 'st-cp-imapp-amountbox__input',
+          type: 'text',
+          inputmode: 'decimal',
+          autocomplete: 'off',
+          maxlength: '16',
+          placeholder: isRed ? '8888' : '5200',
+          'aria-label': isRed ? '红包金额' : '转账金额',
+          'data-cp-focus': 'im-money-amount',
+          value: str(draft[amtKey]),
+        });
+        amtInput.addEventListener('input', () => { draft[amtKey] = amtInput.value; });
+        amtInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing && !composing) {
+            e.preventDefault();
+            if (stageMoneyPart(attachTab)) paint(true);
+          }
+        });
+
+        const quickAmts = h('div', { class: 'st-cp-imapp-quickamts', 'aria-label': '快捷金额' },
+          ['520', '1314', '8888', '52000'].map((val) => h('button', {
+            type: 'button',
+            class: 'st-cp-imapp-quickamt',
+            'data-cp-focus': `im-quick-amt:${val}`,
+            onclick: () => {
+              draft[amtKey] = val;
+              paint(true);
+            },
+          }, `${cur}${val}`)));
+
+        const noteInput = h('input', {
+          class: 'st-cp-input',
+          type: 'text',
+          maxlength: '60',
+          placeholder: isRed ? '恭喜发财，大吉大利' : '转账说明（可选，如：拿去买包）',
+          'aria-label': isRed ? '红包祝福语' : '转账说明',
+          'data-cp-focus': 'im-money-note',
+          value: str(draft[noteKey]),
+        });
+        noteInput.addEventListener('input', () => { draft[noteKey] = noteInput.value; });
+        noteInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing && !composing) {
+            e.preventDefault();
+            if (stageMoneyPart(attachTab)) paint(true);
+          }
+        });
+
+        photoSheet = h('div', {
+          class: 'st-cp-imapp-photo-sheet',
+          role: 'region',
+          'aria-label': isRed ? '发送红包' : '发送转账',
+        },
+        tabHead,
+        currencyBar,
+        h('div', { class: 'st-cp-imapp-amountbox' },
+          h('span', { class: 'st-cp-imapp-amountbox__sym', text: cur }),
+          amtInput),
+        quickAmts,
+        noteInput,
+        h('div', { class: 'st-cp-imapp-photo-sheet__actions' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+            'data-cp-focus': 'im-money-stage',
+            disabled: busy ? true : null,
+            onclick: () => { if (stageMoneyPart(attachTab)) paint(true); },
+          }, '暂存进聊天框'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+            'data-cp-focus': 'im-money-send',
+            disabled: busy ? true : null,
+            onclick: () => { if (stageMoneyPart(attachTab)) submitIMessage(contactName); },
+          }, '直接发送')));
+      }
+    }
+
+    const inputArea = h('div', { class: 'st-cp-imapp-input-area st-cp-glass' },
+      photoSheet,
+      h('div', { class: 'st-cp-imapp-input-row' },
+        plusBtn,
+        h('div', { class: 'st-cp-imapp-input-wrapper' }, inputEl, sendBtn)));
+
+    const lightboxNode = ui.imLightbox && sanitizeIMessageImageUrl(ui.imLightbox.url)
+      ? h('div', {
+        class: 'st-cp-imapp-lightbox',
+        role: 'dialog',
+        'aria-label': '照片大图预览',
+        onclick: () => { ui.imLightbox = null; paint(true); },
+      },
+      h('img', {
+        class: 'st-cp-imapp-lightbox__img',
+        src: sanitizeIMessageImageUrl(ui.imLightbox.url),
+        alt: str(ui.imLightbox.caption) || '照片大图',
+        onclick: (e) => e.stopPropagation(),
+      }),
+      ui.imLightbox.caption ? h('div', { class: 'st-cp-imapp-lightbox__cap', text: ui.imLightbox.caption }) : null,
+      h('button', {
+        type: 'button',
+        class: 'st-cp-imapp-lightbox__close',
+        'data-cp-focus': 'im-lightbox-close',
+        onclick: () => { ui.imLightbox = null; paint(true); },
+      }, '关闭 ×'))
+      : null;
+
+    return h('section', { class: 'st-cp-app st-cp-imapp st-cp-imapp-chat', 'aria-label': `与 ${contactName} 的聊天` },
+      header,
+      scroller(`imessage:chat:${contactName}`, 'st-cp-imapp-message-list', msgNodes),
+      inputArea,
+      lightboxNode);
+  }
+
+  /* ---------------------------- 线上专属预设（设置内） ---------------------------- */
+  function formatSamplingSummary(sampling) {
+    if (!isObj(sampling)) return '';
+    const parts = [];
+    if (sampling.temperature !== null) parts.push(`Temp ${sampling.temperature}`);
+    if (sampling.topP !== null) parts.push(`Top P ${sampling.topP}`);
+    if (sampling.maxTokens !== null) parts.push(`Max ${sampling.maxTokens}`);
+    return parts.join(' · ');
+  }
+  async function handlePresetFile(scopeId, file) {
+    if (!file || ui.pending.presetImport) return;
+    ui.pending.presetImport = true;
+    ui.presetStatus = null;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      const jsonText = await readFileText(file);
+      const res = await callAsync('onImportOnlinePreset', { scopeId, fileName: str(file.name) || 'preset.json', jsonText });
+      const r = isObj(res) ? res : { ok: false, message: '导入没有返回结果' };
+      const ok = r.ok === true;
+      const msg = str(r.message) || (ok ? `已导入预设「${str(r.presetName) || file.name}」` : '预设 JSON 格式无法识别');
+      ui.presetStatus = { scopeId, ok, text: msg };
+      if (ui.islandSeq === seq) notifyIsland(msg, ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = errText(err, '导入预设失败');
+      ui.presetStatus = { scopeId, ok: false, text: msg };
+      notifyIsland(msg, 'error');
+    } finally {
+      ui.pending.presetImport = false;
+      paint(true);
+    }
+  }
+  function buildOnlinePresetSection(group) {
+    const scopeId = oneOf(ui.presetScopeId, PRESET_SCOPE_IDS, 'global');
+    const cfg = vm.onlinePresets[scopeId] || { enabled: true, useSampling: false, effectiveSource: 'none', preset: null };
+    const globalCfg = vm.onlinePresets.global || { enabled: false, useSampling: false, effectiveSource: 'none', preset: null };
+    const scopeLabel = (PRESET_SCOPES.find(([id]) => id === scopeId) || ['', scopeId])[1];
+
+    const scopeTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择线上预设作用域' },
+      PRESET_SCOPES.map(([id, label]) => {
+        const sc = vm.onlinePresets[id];
+        const hasOwn = !!(sc && sc.preset);
+        return h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-chip st-cp-wb-appbtn${scopeId === id ? ' is-active' : ''}`,
+          'aria-selected': scopeId === id ? 'true' : 'false',
+          'data-cp-focus': `preset-scope:${id}`,
+          onclick: () => { if (ui.presetScopeId !== id) { ui.presetScopeId = id; paint(true); } },
+        },
+        label,
+        hasOwn ? h('span', { class: 'st-cp-wb-count', text: '1' }) : null);
+      }));
+
+    const fileInput = h('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      class: 'st-cp-sr-only',
+      'data-cp-focus': 'preset-file',
+      tabindex: '-1',
+    });
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (file) handlePresetFile(scopeId, file);
+    });
+
+    const enableTitle = scopeId === 'global' ? '启用线上全局预设' : `启用「${scopeLabel}」独立预设`;
+    const samplingSummary = cfg.preset ? formatSamplingSummary(cfg.preset.sampling) : '';
+
+    const rows = [
+      h('div', { class: 'st-cp-row st-cp-row--wbapps' }, scopeTabs),
+      h('div', { class: 'st-cp-row' },
+        h('div', { class: 'st-cp-row__text' },
+          h('span', { class: 'st-cp-row__label', text: enableTitle }),
+          h('span', { class: 'st-cp-row__desc', text: cfg.preset ? `当前已挂载：${cfg.preset.name}` : '导入酒馆 Chat Completion 预设 JSON 后生效' })),
+        switchEl(cfg.enabled, enableTitle, (next) => {
+          cfg.enabled = next;
+          paint(true);
+          emit('onToggleOnlinePresetEnabled', { scopeId, enabled: next });
+        }, 'preset-enabled')),
+      h('div', { class: 'st-cp-row' },
+        h('div', { class: 'st-cp-row__text' },
+          h('span', { class: 'st-cp-row__label', text: '应用预设采样参数（温度 / Top P）' }),
+          h('span', { class: 'st-cp-row__desc', text: samplingSummary ? `预设含参数：${samplingSummary}` : '开启后会把预设里的温度与 Top P 仅用于小手机后台刷帖' })),
+        switchEl(cfg.useSampling, '应用预设采样参数', (next) => {
+          cfg.useSampling = next;
+          paint(true);
+          emit('onToggleOnlinePresetSampling', { scopeId, useSampling: next });
+        }, 'preset-sampling')),
+      h('div', { class: 'st-cp-row st-cp-row--actions' },
+        fileInput,
+        h('span', { class: 'st-cp-row__desc', text: '仅作用于线上小手机后台生成，绝不动线下主预设' }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+          'data-cp-focus': 'preset-import',
+          disabled: ui.pending.presetImport ? true : null,
+          onclick: () => fileInput.click(),
+        }, icon('upload'), ui.pending.presetImport ? '导入中…' : '导入预设 JSON')),
+    ];
+
+    if (ui.presetStatus && ui.presetStatus.scopeId === scopeId) {
+      rows.push(h('div', {
+        class: `st-cp-testline st-cp-testline--${ui.presetStatus.ok ? 'ok' : 'fail'}`,
+        role: ui.presetStatus.ok ? 'status' : 'alert',
+      },
+      h('span', { class: 'st-cp-testline__dot', 'aria-hidden': 'true' }),
+      h('span', { text: ui.presetStatus.text })));
+    }
+
+    if (scopeId !== 'global' && !cfg.preset && globalCfg.preset && globalCfg.enabled) {
+      rows.push(h('div', { class: 'st-cp-preset-inherit', role: 'status' },
+        h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: '继承全局' }),
+        h('span', { class: 'st-cp-preset-inherit__text', text: `当前沿用「线上全局」预设（${globalCfg.preset.name}）；也可单独导入覆盖该 App` })));
+    }
+
+    if (!cfg.preset) {
+      rows.push(h('div', { class: 'st-cp-wb-empty', text: scopeId === 'global' ? '还没有导入「线上全局」预设' : `「${scopeLabel}」还没有单独导入独立预设` }));
+    } else {
+      const p = cfg.preset;
+      const expanded = ui.presetExpanded.has(scopeId);
+      const activeCount = p.entries.filter((e) => e.enabled).length;
+      const beforeCount = p.entries.filter((e) => e.position !== 'after').length;
+      const afterCount = p.entries.length - beforeCount;
+      const metaParts = [`已启 ${activeCount}/${p.entries.length} · 前置 ${beforeCount} · 后置 ${afterCount}`];
+      if (samplingSummary) metaParts.push(samplingSummary);
+
+      rows.push(h('div', { class: `st-cp-wb-book${cfg.enabled ? '' : ' is-off'}` },
+        h('div', { class: 'st-cp-wb-book__head' },
+          h('span', { class: 'st-cp-wb-book__icon', 'aria-hidden': 'true' }, icon('gear')),
+          h('div', { class: 'st-cp-wb-book__info' },
+            h('div', { class: 'st-cp-wb-book__name', text: p.name }),
+            h('div', { class: 'st-cp-wb-book__meta', text: metaParts.join(' · ') }))),
+        h('div', { class: 'st-cp-wb-book__btns' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
+            'aria-expanded': expanded ? 'true' : 'false',
+            'data-cp-focus': `preset-expand:${scopeId}`,
+            onclick: () => {
+              if (expanded) ui.presetExpanded.delete(scopeId);
+              else ui.presetExpanded.add(scopeId);
+              paint(true);
+            },
+          }, expanded ? '收起条目' : `展开条目 (${p.entries.length})`),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip st-cp-chip--danger',
+            'data-cp-focus': `preset-rm:${scopeId}`,
+            onclick: () => {
+              ui.presetExpanded.delete(scopeId);
+              cfg.preset = null;
+              paint(true);
+              emit('onRemoveOnlinePreset', { scopeId });
+            },
+          }, icon('trash'), '移除')),
+        expanded ? h('div', { class: 'st-cp-wb-entries' },
+          p.entries.length
+            ? p.entries.map((entry) => h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },
+              h('div', { class: 'st-cp-wb-entry__main' },
+                h('div', { class: 'st-cp-wb-entry__top' },
+                  h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.position === 'after' ? 'after' : 'before'}`, text: entry.position === 'after' ? '后置' : '前置' }),
+                  h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: entry.role }),
+                  h('span', { class: 'st-cp-wb-entry__title', text: entry.name }),
+                  entry.charCount ? h('span', { class: 'st-cp-wb-entry__chars', text: `${entry.charCount} 字` }) : null),
+                entry.contentPreview
+                  ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
+                  : null),
+              switchEl(entry.enabled, `开关预设条目 ${entry.name}`, (next) => {
+                entry.enabled = next;
+                paint(true);
+                emit('onToggleOnlinePresetEntry', { scopeId, entryUid: entry.uid, enabled: next });
+              }, `preset-entry:${scopeId}:${entry.uid}`)))
+            : h('div', { class: 'st-cp-wb-empty', text: '这份预设里没有可用的提示词条目' })) : null));
+    }
+
+    return group('线上专属预设（JSON）', rows, '可导入酒馆预设作为小手机专属文风/破限提示词（全局通用或按 App 独立覆盖），绝不修改酒馆线下主预设，也不保存任何 API 密钥。');
+  }
+
+  /* ---------------------------- 世界书挂载（设置内） ---------------------------- */
+  function readFileText(file) {
+    if (file && typeof file.text === 'function') return file.text();
+    return new Promise((resolve, reject) => {
+      if (typeof FileReader === 'undefined') { reject(new Error('当前浏览器不支持读取本地文件')); return; }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取世界书文件失败'));
+      reader.readAsText(file);
+    });
+  }
+  async function handleWorldbookFile(appId, file) {
+    if (!file || ui.pending.wbImport) return;
+    ui.pending.wbImport = true;
+    ui.wbStatus = null;
+    const seq = ui.islandSeq;
+    paint(true);
+    try {
+      const jsonText = await readFileText(file);
+      const res = await callAsync('onImportWorldbook', { appId, fileName: str(file.name) || 'worldbook.json', jsonText });
+      const r = isObj(res) ? res : { ok: false, message: '导入没有返回结果' };
+      const ok = r.ok === true;
+      const msg = str(r.message) || (ok ? `已导入「${str(r.bookName) || file.name}」` : '世界书 JSON 格式无法识别');
+      ui.wbStatus = { appId, ok, text: msg };
+      if (ui.islandSeq === seq) notifyIsland(msg, ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = errText(err, '导入世界书失败');
+      ui.wbStatus = { appId, ok: false, text: msg };
+      notifyIsland(msg, 'error');
+    } finally {
+      ui.pending.wbImport = false;
+      paint(true);
+    }
+  }
+  function buildWorldbookSection(group) {
+    const appId = oneOf(ui.wbAppId, WB_APP_IDS, 'weibo');
+    const cfg = vm.appWorldbooks[appId] || { enabled: true, mode: 'append', books: [] };
+    const appLabel = (WB_APPS.find(([id]) => id === appId) || ['', appId])[1];
+
+    const appTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择要挂载世界书的应用' },
+      WB_APPS.map(([id, label]) => {
+        const count = (vm.appWorldbooks[id] && vm.appWorldbooks[id].books.length) || 0;
+        return h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-chip st-cp-wb-appbtn${appId === id ? ' is-active' : ''}`,
+          'aria-selected': appId === id ? 'true' : 'false',
+          'data-cp-focus': `wb-app:${id}`,
+          onclick: () => { if (ui.wbAppId !== id) { ui.wbAppId = id; paint(true); } },
+        },
+        label,
+        count > 0 ? h('span', { class: 'st-cp-wb-count', text: String(count) }) : null);
+      }));
+
+    const fileInput = h('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      class: 'st-cp-sr-only',
+      'data-cp-focus': 'wb-file',
+      tabindex: '-1',
+    });
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (file) handleWorldbookFile(appId, file);
+    });
+
+    const rows = [
+      h('div', { class: 'st-cp-row st-cp-row--wbapps' }, appTabs),
+      h('div', { class: 'st-cp-row' },
+        h('div', { class: 'st-cp-row__text' },
+          h('span', { class: 'st-cp-row__label', text: `启用「${appLabel}」挂载的世界书` }),
+          h('span', {
+            class: 'st-cp-row__desc',
+            text: cfg.books.length
+              ? `已挂载 ${cfg.books.length} 本 · 保留内置格式识别，挂载的世界书作为补充设定注入`
+              : '保留内置格式识别，挂载的世界书作为补充设定注入',
+          })),
+        switchEl(cfg.enabled, `启用${appLabel}世界书`, (next) => {
+          cfg.enabled = next;
+          paint(true);
+          emit('onToggleAppWorldbookEnabled', { appId, enabled: next });
+        }, 'wb-enabled')),
+      h('div', { class: 'st-cp-row st-cp-row--actions' },
+        fileInput,
+        h('span', { class: 'st-cp-row__desc', text: '支持酒馆导出的标准 .json 世界书' }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+          'data-cp-focus': 'wb-import',
+          disabled: ui.pending.wbImport ? true : null,
+          onclick: () => fileInput.click(),
+        }, icon('upload'), ui.pending.wbImport ? '导入中…' : '导入世界书 JSON')),
+    ];
+
+    if (ui.wbStatus && ui.wbStatus.appId === appId) {
+      rows.push(h('div', {
+        class: `st-cp-testline st-cp-testline--${ui.wbStatus.ok ? 'ok' : 'fail'}`,
+        role: ui.wbStatus.ok ? 'status' : 'alert',
+      },
+      h('span', { class: 'st-cp-testline__dot', 'aria-hidden': 'true' }),
+      h('span', { text: ui.wbStatus.text })));
+    }
+
+    if (!cfg.books.length) {
+      rows.push(h('div', { class: 'st-cp-wb-empty', text: `「${appLabel}」还没有挂载世界书` }));
+    } else {
+      for (const book of cfg.books) {
+        const expKey = `${appId}:${book.id}`;
+        const expanded = ui.wbExpandedBooks.has(expKey);
+        const activeEntries = book.entries.filter((e) => e.enabled);
+        const constCount = book.entries.filter((e) => e.constant).length;
+        const keyCount = book.entries.length - constCount;
+        rows.push(h('div', { class: `st-cp-wb-book${book.enabled ? '' : ' is-off'}` },
+          h('div', { class: 'st-cp-wb-book__head' },
+            h('span', { class: 'st-cp-wb-book__icon', 'aria-hidden': 'true' }, icon('book')),
+            h('div', { class: 'st-cp-wb-book__info' },
+              h('div', { class: 'st-cp-wb-book__name', text: book.name }),
+              h('div', { class: 'st-cp-wb-book__meta', text: `已启 ${activeEntries.length}/${book.entries.length} · 常驻 ${constCount} · 关键词 ${keyCount}` })),
+            switchEl(book.enabled, `开关世界书 ${book.name}`, (next) => {
+              book.enabled = next;
+              paint(true);
+              emit('onToggleWorldbookBook', { appId, bookId: book.id, enabled: next });
+            }, `wb-book:${book.id}`)),
+          h('div', { class: 'st-cp-wb-book__btns' },
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              'aria-expanded': expanded ? 'true' : 'false',
+              'data-cp-focus': `wb-expand:${book.id}`,
+              onclick: () => {
+                if (expanded) ui.wbExpandedBooks.delete(expKey);
+                else ui.wbExpandedBooks.add(expKey);
+                paint(true);
+              },
+            }, expanded ? '收起条目' : `展开条目 (${book.entries.length})`),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip st-cp-chip--danger',
+              'data-cp-focus': `wb-rm:${book.id}`,
+              onclick: () => {
+                ui.wbExpandedBooks.delete(expKey);
+                cfg.books = cfg.books.filter((b) => b.id !== book.id);
+                paint(true);
+                emit('onRemoveWorldbook', { appId, bookId: book.id });
+              },
+            }, icon('trash'), '移除')),
+          expanded ? h('div', { class: 'st-cp-wb-entries' },
+            book.entries.length
+              ? book.entries.map((entry) => h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },
+                h('div', { class: 'st-cp-wb-entry__main' },
+                  h('div', { class: 'st-cp-wb-entry__top' },
+                    h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.constant ? 'const' : 'key'}`, text: entry.constant ? '常驻' : '关键词' }),
+                    h('span', { class: 'st-cp-wb-entry__title', text: entry.comment }),
+                    entry.charCount ? h('span', { class: 'st-cp-wb-entry__chars', text: `${entry.charCount} 字` }) : null),
+                  !entry.constant && entry.keys.length
+                    ? h('div', { class: 'st-cp-wb-entry__keys', text: `触发词：${entry.keys.slice(0, 6).join('、')}` })
+                    : null,
+                  entry.contentPreview
+                    ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
+                    : null),
+                switchEl(entry.enabled, `开关条目 ${entry.comment}`, (next) => {
+                  entry.enabled = next;
+                  paint(true);
+                  emit('onToggleWorldbookEntry', { appId, bookId: book.id, entryUid: entry.uid, enabled: next });
+                }, `wb-entry:${book.id}:${entry.uid}`)))
+              : h('div', { class: 'st-cp-wb-empty', text: '这本世界书里没有条目' })) : null));
+      }
+    }
+
+    return group('应用专属世界书（JSON）', rows, '每个 App 可单独挂载酒馆世界书，只在对应 App 生效，不污染其他角色卡。');
+  }
+
+  /* ---------------------------- App Store（桌面应用管理） ---------------------------- */
+  function buildAppStore() {
+    const installed = vm.desktop.installedApps;
+    const aiInstalled = installed.includes('ai');
+    const aiBrand = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+
+    const group = (title, rows, footer) => h('section', { class: 'st-cp-group' },
+      title ? h('div', { class: 'st-cp-group__title', text: title }) : null,
+      h('div', { class: 'st-cp-group__body' }, rows),
+      footer ? h('div', { class: 'st-cp-group__footer', text: footer }) : null);
+
+    const iconBox = (key, fallbackTxt) => {
+      const img = nativeIconImg(key);
+      return h('span', { class: 'st-cp-as-icon', 'aria-hidden': 'true' },
+        img || h('span', { class: 'st-cp-glyph', text: fallbackTxt }));
+    };
+
+    const aiBrandRow = (brandKey, name, desc) => {
+      const isCurrent = aiInstalled && aiBrand === brandKey;
+      const actions = isCurrent
+        ? [
+          h('button', {
+            type: 'button',
+            class: 'st-cp-as-btn st-cp-as-btn--active',
+            'data-cp-focus': `as-ai-open:${brandKey}`,
+            onclick: () => switchScreen('ai'),
+          }, '打开'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-as-btn st-cp-as-btn--remove',
+            'data-cp-focus': `as-ai-rm:${brandKey}`,
+            onclick: () => {
+              selectAiBrand(brandKey, false);
+              notifyIsland(`已从桌面隐藏 ${name}`, 'info');
+            },
+          }, '移除'),
+        ]
+        : [
+          h('button', {
+            type: 'button',
+            class: 'st-cp-as-btn st-cp-as-btn--get',
+            'data-cp-focus': `as-ai-use:${brandKey}`,
+            onclick: () => {
+              selectAiBrand(brandKey, true);
+              notifyIsland(`桌面 AI 助手已切换为 ${name}`, 'success');
+            },
+          }, '使用'),
+        ];
+      return h('div', { class: 'st-cp-as-row', 'data-cp-as-app': `ai:${brandKey}` },
+        iconBox(brandKey, name[0]),
+        h('div', { class: 'st-cp-as-info' },
+          h('span', { class: 'st-cp-as-name', text: name }),
+          h('span', { class: 'st-cp-as-desc', text: desc })),
+        h('div', { class: 'st-cp-as-actions' }, actions));
+    };
+
+    const appCatalog = [
+      ['weibo', '微博', '内娱广场、热搜榜、大小号互关吃瓜'],
+      ['wechat', '微信', '朋友圈动态、配图九宫格、好友赞评'],
+      ['forum', 'Reddit', '海外双语论坛、社区热帖与楼中楼'],
+      ['facebook', 'Facebook', '个人主页、好友动态与互动通知'],
+      ['live', 'TikTok', '直播发现大厅、自选方向刷直播间'],
+      ['x', 'X', '外网时间线、世界趋势、锁推私密小号'],
+    ];
+    const toggleRows = appCatalog.map(([id, name, desc]) => {
+      const on = installed.includes(id);
+      return h('div', { class: 'st-cp-as-row', 'data-cp-as-app': id },
+        iconBox(id, name[0]),
+        h('div', { class: 'st-cp-as-info' },
+          h('span', { class: 'st-cp-as-name', text: name }),
+          h('span', { class: 'st-cp-as-desc', text: desc })),
+        h('div', { class: 'st-cp-as-actions' },
+          h('button', {
+            type: 'button',
+            class: `st-cp-as-btn ${on ? 'st-cp-as-btn--remove' : 'st-cp-as-btn--get'}`,
+            'data-cp-focus': `as-toggle:${id}`,
+            onclick: () => {
+              toggleDesktopApp(id, !on);
+              notifyIsland(on ? `已从桌面隐藏「${name}」` : `已添加「${name}」到桌面`, on ? 'info' : 'success');
+            },
+          }, on ? '移除' : '获取')));
+    });
+
+    const systemCatalog = [
+      ['wallet', '钱包', '社交刷帖与 AI 助手双算力路由中心'],
+      ['messages', '信息（Dock）', '双语私聊、多条暂存与 FaceTime'],
+      ['contacts', '通讯录（Dock）', '剧情自动建档、拼音索引与一键私聊'],
+      ['settings', '设置（Dock）', '主题、语言、线上专属预设与世界书'],
+    ];
+    const systemRows = systemCatalog.map(([iconKey, name, desc]) => h('div', { class: 'st-cp-as-row' },
+      iconBox(iconKey, name[0]),
+      h('div', { class: 'st-cp-as-info' },
+        h('span', { class: 'st-cp-as-name', text: name }),
+        h('span', { class: 'st-cp-as-desc', text: desc })),
+      h('span', { class: 'st-cp-as-badge', text: '系统内置' })));
+
+    const header = h('header', { class: 'st-cp-navbar st-cp-glass' },
+      h('button', { type: 'button', class: 'st-cp-iconbtn st-cp-btn--back', 'data-cp-focus': 'as-back', 'aria-label': '返回桌面', title: '返回桌面', onclick: () => switchScreen('home') }, icon('back')),
+      h('span', { class: 'st-cp-navbar__title', text: 'App Store' }),
+      closeBtn());
+
+    return h('div', { class: 'st-cp-app st-cp-appstore' },
+      scroller('appstore', 'st-cp-appstore__scroll',
+        header,
+        h('div', { class: 'st-cp-appstore__body' },
+          h('h2', { class: 'st-cp-largetitle', text: 'App Store' }),
+          bannerEls(false),
+          group('AI 助手（二选一或隐藏）', [
+            aiBrandRow('chatgpt', 'ChatGPT', '日常陪聊、剧情探讨与人设打磨'),
+            aiBrandRow('gemini', 'Gemini', '灵感碰撞、角色分析与人设共创'),
+          ], '桌面只展示当前选中的 AI 图标；移除后随时可重新开启，历史对话保留。'),
+          group('桌面应用', toggleRows, '隐藏不需要的社交平台可保持桌面清爽，已有聊天记录不会被删除。'),
+          group('系统常驻', systemRows))));
+  }
+
+  /* ---------------------------- 钱包（API 与算力中心） ---------------------------- */
+  function describeAiApiCard(aiApi) {
+    const mode = oneOf(aiApi && aiApi.mode, ['follow_phone', 'main', 'custom_model', 'proxy_preset'], 'follow_phone');
+    const customModel = str(aiApi && aiApi.customModel).trim();
+    const proxyPreset = str(aiApi && aiApi.proxyPreset).trim();
+    const brandLabel = vm.desktop.aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
+    if (mode === 'main') {
+      return {
+        mode,
+        title: `${brandLabel} 主连直通卡`,
+        kicker: '直接沿用酒馆主 API 与主模型',
+        targetCaption: 'AI 助手当前路由',
+        targetValue: '跟随酒馆当前主模型',
+        summary: '独立跟随主 API',
+      };
+    }
+    if (mode === 'custom_model') {
+      return {
+        mode,
+        title: `${brandLabel} 独立模型卡`,
+        kicker: '沿用主连接 · 独立切换模型',
+        targetCaption: 'AI 助手分流模型',
+        targetValue: customModel || '未填模型名（将回退主模型）',
+        summary: `独立模型 · ${customModel || '待填模型名'}`,
+      };
+    }
+    if (mode === 'proxy_preset') {
+      return {
+        mode,
+        title: `${brandLabel} 代理预设卡`,
+        kicker: 'AI 助手独享酒馆代理预设通道',
+        targetCaption: 'AI 助手代理预设',
+        targetValue: proxyPreset
+          ? (customModel ? `${proxyPreset} · ${customModel}` : proxyPreset)
+          : '未指定代理预设名',
+        summary: `代理预设 · ${proxyPreset || '待填预设名'}`,
+      };
+    }
+    return {
+      mode: 'follow_phone',
+      title: `${brandLabel} 随行卡`,
+      kicker: '自动跟随「社交刷帖算力卡」配置',
+      targetCaption: 'AI 助手当前路由',
+      targetValue: describeApiCard(getApiDraft()).targetValue,
+      summary: '跟随社交刷帖卡',
+    };
+  }
+
+  function describeApiCard(api) {
+    const mode = oneOf(api && api.mode, ['main', 'custom_model', 'proxy_preset'], 'main');
+    const customModel = str(api && api.customModel).trim();
+    const proxyPreset = str(api && api.proxyPreset).trim();
+    if (mode === 'custom_model') {
+      return {
+        mode,
+        title: '轻量模型分流卡',
+        kicker: '沿用主连接 · 独立切换模型',
+        targetCaption: '当前分流模型',
+        targetValue: customModel || '未填模型名（将回退主模型）',
+        summary: `轻量模型分流卡 · ${customModel || '待填模型名'}`,
+      };
+    }
+    if (mode === 'proxy_preset') {
+      return {
+        mode,
+        title: '代理预设黑卡',
+        kicker: '独立通道 · 不干扰线下正文',
+        targetCaption: '酒馆代理预设',
+        targetValue: proxyPreset
+          ? (customModel ? `${proxyPreset} · ${customModel}` : proxyPreset)
+          : '未指定代理预设名',
+        summary: `代理预设黑卡 · ${proxyPreset || '待填预设名'}`,
+      };
+    }
+    return {
+      mode: 'main',
+      title: '主连接直通卡',
+      kicker: '与主剧情共用酒馆主 API',
+      targetCaption: '当前刷帖路由',
+      targetValue: '跟随酒馆当前主模型',
+      summary: '主连接直通卡 · 跟随主 API 与主模型',
+    };
+  }
+
+  function summarizeOnlinePreset() {
+    const globalCfg = vm.onlinePresets.global || { enabled: false, preset: null };
+    const appOverrides = PRESET_SCOPE_IDS.filter((id) => id !== 'global' && vm.onlinePresets[id] && vm.onlinePresets[id].enabled && vm.onlinePresets[id].preset);
+    if (globalCfg.enabled && globalCfg.preset) {
+      return {
+        active: true,
+        badge: appOverrides.length
+          ? `线上预设：${globalCfg.preset.name}（+${appOverrides.length} 个独立覆盖）`
+          : `线上预设：${globalCfg.preset.name}`,
+        desc: appOverrides.length
+          ? `已启用全局预设，另有 ${appOverrides.length} 个 App 使用独立预设`
+          : `全局生效中：${globalCfg.preset.name}`,
+      };
+    }
+    if (appOverrides.length) {
+      return {
+        active: true,
+        badge: `线上预设：${appOverrides.length} 个 App 独立生效`,
+        desc: `当前有 ${appOverrides.length} 个 App 挂载了独立线上预设`,
+      };
+    }
+    return {
+      active: false,
+      badge: '线上预设：未挂载',
+      desc: '可到设置导入酒馆预设 JSON，仅用于小手机后台刷帖',
+    };
+  }
+
+  function buildWallet() {
+    const walletTab = ui.walletTab === 'ai' ? 'ai' : 'phone';
+    const api = getApiDraft();
+    const aiApi = getAiApiDraft();
+    const brandLabel = vm.desktop.aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
+    const cardMeta = walletTab === 'ai' ? describeAiApiCard(aiApi) : describeApiCard(api);
+    const presetInfo = summarizeOnlinePreset();
+
+    const group = (title, rows, footer) => h('section', { class: 'st-cp-group' },
+      title ? h('div', { class: 'st-cp-group__title', text: title }) : null,
+      h('div', { class: 'st-cp-group__body' }, rows),
+      footer ? h('div', { class: 'st-cp-group__footer', text: footer }) : null);
+    const row = (label, control, desc) => h('div', { class: 'st-cp-row' },
+      h('div', { class: 'st-cp-row__text' },
+        h('span', { class: 'st-cp-row__label', text: label }),
+        desc ? h('span', { class: 'st-cp-row__desc', text: desc }) : null),
+      control);
+    const radioRow = (key, label, desc, checked, onPick) => h('button', {
+      type: 'button',
+      role: 'radio',
+      class: `st-cp-row st-cp-row--radio${checked ? ' is-checked' : ''}`,
+      'aria-checked': checked ? 'true' : 'false',
+      'data-cp-focus': key,
+      onclick: onPick,
+    },
+    h('span', { class: 'st-cp-row__text' },
+      h('span', { class: 'st-cp-row__label', text: label }),
+      desc ? h('span', { class: 'st-cp-row__desc', text: desc }) : null),
+    h('span', { class: 'st-cp-row__check', 'aria-hidden': 'true' }, checked ? icon('check') : null));
+
+    const isPendingTest = walletTab === 'ai' ? ui.pending.aiTest : ui.pending.test;
+    const testResult = walletTab === 'ai' ? ui.aiApiTest : ui.apiTest;
+    const isDirty = walletTab === 'ai' ? ui.aiApiDirty : ui.apiDirty;
+
+    let badgeCls = 'st-cp-wallet-pass__badge';
+    let badgeText = isDirty ? '改动待保存' : '随时可用';
+    if (isPendingTest) {
+      badgeCls += ' st-cp-wallet-pass__badge--pending';
+      badgeText = '测速中…';
+    } else if (testResult) {
+      if (testResult.ok) {
+        badgeCls += ' st-cp-wallet-pass__badge--ok';
+        badgeText = testResult.latencyMs !== null ? `连通 · ${Math.round(testResult.latencyMs)}ms` : '连通正常';
+      } else {
+        badgeCls += ' st-cp-wallet-pass__badge--fail';
+        badgeText = '连接异常';
+      }
+    }
+
+    const passModCls = walletTab === 'ai'
+      ? `st-cp-wallet-pass--ai-${cardMeta.mode}`
+      : `st-cp-wallet-pass--${cardMeta.mode}`;
+
+    const aiBrandKey = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+    const aiEmblemImg = walletTab === 'ai' ? nativeIconImg(aiBrandKey) : null;
+    const leadVisual = walletTab === 'ai' && aiEmblemImg
+      ? h('span', { class: 'st-cp-wallet-pass__aiemblem', 'aria-hidden': 'true' }, aiEmblemImg)
+      : h('span', { class: 'st-cp-wallet-pass__chip', 'aria-hidden': 'true' });
+
+    const passCard = h('div', {
+      class: `st-cp-wallet-hero${walletTab === 'ai' ? ' st-cp-wallet-hero--ai' : ''}`,
+      onclick: () => {
+        ui.walletTab = walletTab === 'ai' ? 'phone' : 'ai';
+        paint(true);
+      },
+      title: '点击卡包也可快速切换另一张算力卡',
+    },
+    h('div', {
+      class: `st-cp-wallet-pass ${passModCls}`,
+      'data-cp-wallet-tab': walletTab,
+      'data-cp-wallet-mode': cardMeta.mode,
+    },
+    h('div', { class: 'st-cp-wallet-pass__top' },
+      h('div', { class: 'st-cp-wallet-pass__brand' },
+        leadVisual,
+        h('div', { class: 'st-cp-wallet-pass__titles' },
+          h('span', { class: 'st-cp-wallet-pass__name', text: cardMeta.title }),
+          h('span', { class: 'st-cp-wallet-pass__kicker', text: cardMeta.kicker }))),
+      h('span', { class: badgeCls },
+        h('span', { class: 'st-cp-wallet-pass__dot', 'aria-hidden': 'true' }),
+        h('span', { text: badgeText }))),
+    h('div', { class: 'st-cp-wallet-pass__mid' },
+      h('span', { class: 'st-cp-wallet-pass__caption', text: cardMeta.targetCaption }),
+      h('span', { class: 'st-cp-wallet-pass__target', text: cardMeta.targetValue })),
+    h('div', { class: 'st-cp-wallet-pass__foot' },
+      h('span', { class: `st-cp-wallet-pass__pill${presetInfo.active ? ' st-cp-wallet-pass__pill--preset' : ''}`, text: presetInfo.badge }),
+      h('span', { class: 'st-cp-wallet-pass__security', text: '零密钥 · 仅记路由名' }))));
+
+    const catalog = getMergedCatalog();
+    const buildCatalogPickers = ({ target, draftObj, setDirty, describeFn, focusPrefix }) => {
+      const isFetching = target === 'ai' ? ui.pending.catalogAi : ui.pending.catalogPhone;
+      const presetVal = str(draftObj.proxyPreset).trim();
+      const availPresets = catalog.proxyPresets;
+      const availModels = (draftObj.mode === 'proxy_preset' && presetVal && arr(catalog.byPreset[presetVal]).length)
+        ? catalog.byPreset[presetVal]
+        : catalog.models;
+
+      const fieldWithBtn = (key, label, placeholder, btnText, btnFocus, onFetch) => {
+        const el = h('input', {
+          class: 'st-cp-input',
+          type: 'text',
+          placeholder,
+          autocomplete: 'off',
+          spellcheck: 'false',
+          'aria-label': label,
+          'data-cp-focus': `${focusPrefix}-${key}`,
+          value: draftObj[key],
+        });
+        el.addEventListener('input', () => {
+          draftObj[key] = el.value;
+          const targetEl = refs.screen && refs.screen.querySelector('.st-cp-wallet-pass__target');
+          if (targetEl) targetEl.textContent = describeFn(draftObj).targetValue;
+          setDirty();
+          if ((key === 'customModel' && availModels.length) || (key === 'proxyPreset' && availPresets.length)) {
+            paint(true);
+          }
+        });
+        return h('div', { class: 'st-cp-field st-cp-field--inset' },
+          h('div', { class: 'st-cp-field__head' },
+            h('span', { class: 'st-cp-field__label', text: label }),
+            h('button', {
+              type: 'button',
+              class: `st-cp-fetchbtn${isFetching ? ' is-spinning' : ''}`,
+              'data-cp-focus': btnFocus,
+              disabled: isFetching ? true : null,
+              onclick: (e) => { e.preventDefault(); onFetch(); },
+            }, icon('refresh'), isFetching ? '拉取中…' : btnText)),
+          el);
+      };
+
+      const renderPresetList = () => {
+        if (!availPresets.length) return null;
+        const open = ui.presetListOpen[target] !== false;
+        const cur = str(draftObj.proxyPreset).trim();
+        const q = cur.toLowerCase();
+        const list = (q && !availPresets.includes(cur))
+          ? availPresets.filter((p) => p.toLowerCase().includes(q))
+          : availPresets;
+        return h('div', { class: 'st-cp-catalog', 'data-cp-catalog': `${target}-presets` },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-catalog__head',
+            'aria-expanded': open ? 'true' : 'false',
+            'data-cp-focus': `${focusPrefix}-presets-toggle`,
+            onclick: () => { ui.presetListOpen[target] = !open; paint(true); },
+          },
+          h('span', { text: `已读取 ${availPresets.length} 个代理预设` }),
+          h('span', { class: 'st-cp-catalog__toggle', text: open ? '收起' : '展开选择' })),
+          open ? h('div', { class: 'st-cp-catalog__list', role: 'listbox', 'aria-label': '选择酒馆代理预设' },
+            list.length
+              ? list.map((pName) => {
+                const selected = pName === cur;
+                return h('button', {
+                  type: 'button',
+                  role: 'option',
+                  'aria-selected': selected ? 'true' : 'false',
+                  class: `st-cp-catalog__item${selected ? ' is-selected' : ''}`,
+                  'data-cp-focus': `${focusPrefix}-pick-preset:${pName}`,
+                  onclick: () => {
+                    draftObj.proxyPreset = pName;
+                    setDirty();
+                    paint(true);
+                    fetchApiCatalog(target, { proxyPreset: pName, forceRefresh: true, kind: 'models' });
+                  },
+                },
+                h('span', { class: 'st-cp-catalog__name', text: pName }),
+                selected ? h('span', { class: 'st-cp-catalog__check', 'aria-hidden': 'true' }, icon('check')) : null);
+              })
+              : h('div', { class: 'st-cp-wb-empty', text: '没有匹配的预设名，将使用当前手输名称' })) : null);
+      };
+
+      const renderModelList = () => {
+        if (!availModels.length) return null;
+        const open = ui.modelListOpen[target] !== false;
+        const cur = str(draftObj.customModel).trim();
+        const q = cur.toLowerCase();
+        const list = (q && !availModels.includes(cur))
+          ? availModels.filter((m) => m.toLowerCase().includes(q))
+          : availModels;
+        const srcHint = draftObj.mode === 'proxy_preset' && presetVal && arr(catalog.byPreset[presetVal]).length
+          ? `（来自预设「${presetVal}」）`
+          : (catalog.source ? `（${catalog.source}）` : '');
+        return h('div', { class: 'st-cp-catalog', 'data-cp-catalog': `${target}-models` },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-catalog__head',
+            'aria-expanded': open ? 'true' : 'false',
+            'data-cp-focus': `${focusPrefix}-models-toggle`,
+            onclick: () => { ui.modelListOpen[target] = !open; paint(true); },
+          },
+          h('span', { text: `已拉取 ${availModels.length} 个模型${srcHint}` }),
+          h('span', { class: 'st-cp-catalog__toggle', text: open ? '收起' : '展开选择' })),
+          open ? h('div', { class: 'st-cp-catalog__list', role: 'listbox', 'aria-label': '选择模型' },
+            list.length
+              ? list.map((mName) => {
+                const selected = mName === cur;
+                return h('button', {
+                  type: 'button',
+                  role: 'option',
+                  'aria-selected': selected ? 'true' : 'false',
+                  class: `st-cp-catalog__item${selected ? ' is-selected' : ''}`,
+                  'data-cp-focus': `${focusPrefix}-pick-model:${mName}`,
+                  onclick: () => {
+                    draftObj.customModel = mName;
+                    setDirty();
+                    paint(true);
+                  },
+                },
+                h('span', { class: 'st-cp-catalog__name', text: mName }),
+                selected ? h('span', { class: 'st-cp-catalog__check', 'aria-hidden': 'true' }, icon('check')) : null);
+              })
+              : h('div', { class: 'st-cp-wb-empty', text: '列表中无匹配项，可直接保存手输模型名' })) : null);
+      };
+
+      const out = [];
+      if (draftObj.mode === 'proxy_preset') {
+        out.push(fieldWithBtn(
+          'proxyPreset',
+          '代理预设名',
+          '酒馆里保存的代理预设名称',
+          '读取预设',
+          `${focusPrefix}-fetch-presets`,
+          () => fetchApiCatalog(target, { proxyPreset: '', forceRefresh: true, kind: 'presets' }),
+        ));
+        const pList = renderPresetList();
+        if (pList) out.push(pList);
+        out.push(fieldWithBtn(
+          'customModel',
+          '模型名（可选）',
+          '留空则用预设默认模型，也可拉取选择',
+          '拉取模型',
+          `${focusPrefix}-fetch-models`,
+          () => fetchApiCatalog(target, { proxyPreset: str(draftObj.proxyPreset).trim(), forceRefresh: true, kind: 'models' }),
+        ));
+        const mList = renderModelList();
+        if (mList) out.push(mList);
+      } else if (draftObj.mode === 'custom_model') {
+        out.push(fieldWithBtn(
+          'customModel',
+          target === 'ai' ? 'AI 助手模型名' : '模型名',
+          target === 'ai' ? '例如 claude-sonnet-4-5 或 gemini-2.5-pro' : '例如 gemini-2.5-flash',
+          '拉取模型',
+          `${focusPrefix}-fetch-models`,
+          () => fetchApiCatalog(target, { proxyPreset: '', forceRefresh: true, kind: 'models' }),
+        ));
+        const mList = renderModelList();
+        if (mList) out.push(mList);
+      }
+      return out;
+    };
+
+    let formGroup;
+    if (walletTab === 'ai') {
+      const markAiDirty = () => {
+        if (!ui.aiApiDirty) {
+          ui.aiApiDirty = true;
+          const tag = refs.screen && refs.screen.querySelector('.st-cp-dirty');
+          if (tag) tag.hidden = false;
+        }
+      };
+      const pickAiMode = (m) => () => {
+        if (aiApi.mode === m) return;
+        aiApi.mode = m;
+        ui.aiApiDirty = true;
+        ui.aiApiTest = null;
+        paint(true);
+      };
+      let aiTestLine = null;
+      if (ui.pending.aiTest) aiTestLine = h('div', { class: 'st-cp-testline st-cp-testline--pending', role: 'status' }, h('span', { class: 'st-cp-spinner', 'aria-hidden': 'true' }), '正在测试 AI 助手连通性…');
+      else if (ui.aiApiTest) {
+        const t = ui.aiApiTest;
+        aiTestLine = h('div', { class: `st-cp-testline st-cp-testline--${t.ok ? 'ok' : 'fail'}`, role: t.ok ? 'status' : 'alert' },
+          h('span', { class: 'st-cp-testline__dot', 'aria-hidden': 'true' }),
+          h('span', { text: t.ok ? `连通正常${t.latencyMs !== null ? ` · ${Math.round(t.latencyMs)}ms` : ''}` : '没连上' }),
+          h('span', { class: 'st-cp-testline__msg', text: t.message }));
+      }
+      const aiRows = [
+        radioRow('ai-api:follow_phone', '跟随社交刷帖卡', '与微博/微信/X 等社交 App 共用同一套刷帖模型配置。', aiApi.mode === 'follow_phone', pickAiMode('follow_phone')),
+        radioRow('ai-api:main', '跟随酒馆主 API 与主模型', '无视社交刷帖卡分流，直接用酒馆当前主力大模型陪聊/写人设。', aiApi.mode === 'main', pickAiMode('main')),
+        radioRow('ai-api:custom_model', '跟随主 API，单独换模型', '沿用酒馆主 API 连接，但为 AI 助手指定单独模型名（需要酒馆助手）。', aiApi.mode === 'custom_model', pickAiMode('custom_model')),
+        radioRow('ai-api:proxy_preset', '单独指定酒馆代理预设', '为 AI 助手单独指定一个已保存的酒馆代理预设。', aiApi.mode === 'proxy_preset', pickAiMode('proxy_preset')),
+        ...buildCatalogPickers({
+          target: 'ai',
+          draftObj: aiApi,
+          setDirty: markAiDirty,
+          describeFn: describeAiApiCard,
+          focusPrefix: 'ai-api',
+        }),
+      ];
+      const dirtyTag = h('span', { class: 'st-cp-dirty', text: '有改动未保存' });
+      dirtyTag.hidden = !ui.aiApiDirty;
+      aiRows.push(h('div', { class: 'st-cp-row st-cp-row--actions' },
+        dirtyTag,
+        h('div', { class: 'st-cp-row__btns' },
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', disabled: ui.pending.aiTest ? true : null, 'data-cp-focus': 'ai-api-test', onclick: testAiApi }, ui.pending.aiTest ? '测试中…' : '测一下连通性'),
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'ai-api-save', onclick: saveAiApi }, '保存'))));
+      if (aiTestLine) aiRows.push(aiTestLine);
+      formGroup = group(`AI 助手专属路由（${brandLabel}）`, aiRows, '可一键拉取模型列表点选，也可直接手输模型名；绝不保存任何 API 密钥。');
+    } else {
+      const markPhoneDirty = () => {
+        if (!ui.apiDirty) {
+          ui.apiDirty = true;
+          const tag = refs.screen && refs.screen.querySelector('.st-cp-dirty');
+          if (tag) tag.hidden = false;
+        }
+      };
+      const pickMode = (m) => () => {
+        if (api.mode === m) return;
+        api.mode = m;
+        ui.apiDirty = true;
+        ui.apiTest = null;
+        paint(true);
+      };
+
+      let testLine = null;
+      if (ui.pending.test) testLine = h('div', { class: 'st-cp-testline st-cp-testline--pending', role: 'status' }, h('span', { class: 'st-cp-spinner', 'aria-hidden': 'true' }), '正在敲门，看看模型在不在…');
+      else if (ui.apiTest) {
+        const t = ui.apiTest;
+        testLine = h('div', { class: `st-cp-testline st-cp-testline--${t.ok ? 'ok' : 'fail'}`, role: t.ok ? 'status' : 'alert' },
+          h('span', { class: 'st-cp-testline__dot', 'aria-hidden': 'true' }),
+          h('span', { text: t.ok ? `连通正常${t.latencyMs !== null ? ` · ${Math.round(t.latencyMs)}ms` : ''}` : '没连上' }),
+          h('span', { class: 'st-cp-testline__msg', text: t.message }));
+      }
+
+      const apiRows = [
+        radioRow('api:main', '完全跟随主 API 与主模型', '刷帖和正文共用同一个连接和模型，最省心。', api.mode === 'main', pickMode('main')),
+        radioRow('api:custom_model', '跟随主 API，仅切换模型名', '沿用当前 API 连接，只把刷帖换成另一个模型（比如更快更便宜的）。需要安装酒馆助手。', api.mode === 'custom_model', pickMode('custom_model')),
+        radioRow('api:proxy_preset', '指定酒馆代理预设', '用酒馆里已保存的代理预设单独刷帖，不影响正文对话。', api.mode === 'proxy_preset', pickMode('proxy_preset')),
+        ...buildCatalogPickers({
+          target: 'phone',
+          draftObj: api,
+          setDirty: markPhoneDirty,
+          describeFn: describeApiCard,
+          focusPrefix: 'api',
+        }),
+      ];
+      const dirtyTag = h('span', { class: 'st-cp-dirty', text: '有改动未保存' });
+      dirtyTag.hidden = !ui.apiDirty;
+      apiRows.push(h('div', { class: 'st-cp-row st-cp-row--actions' },
+        dirtyTag,
+        h('div', { class: 'st-cp-row__btns' },
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', disabled: ui.pending.test ? true : null, 'data-cp-focus': 'api-test', onclick: testApi }, ui.pending.test ? '测试中…' : '测一下连通性'),
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'api-save', onclick: saveApi }, '保存'))));
+      if (testLine) apiRows.push(testLine);
+      formGroup = group('算力与刷帖模型路由', apiRows, '支持拉取主连接或指定代理预设下的可用模型列表，也保留手动输入兜底。');
+    }
+
+    const presetJumpRow = h('button', {
+      type: 'button',
+      class: 'st-cp-row st-cp-row--link',
+      'data-cp-focus': 'wallet-jump-preset',
+      onclick: () => {
+        ui.focusRequest = 'preset-scope:global';
+        switchScreen('settings');
+      },
+    },
+    h('span', { class: 'st-cp-row__lead st-cp-row__lead--preset', 'aria-hidden': 'true' }, icon('gear')),
+    h('span', { class: 'st-cp-row__text' },
+      h('span', { class: 'st-cp-row__label', text: '线上专属预设' }),
+      h('span', { class: 'st-cp-row__desc', text: presetInfo.desc })),
+    h('span', { class: 'st-cp-row__trail' }, '去设置', icon('chevron')));
+
+    const linkRows = [presetJumpRow];
+    if (walletTab === 'ai' && vm.desktop.installedApps.includes('ai')) {
+      linkRows.unshift(h('button', {
+        type: 'button',
+        class: 'st-cp-row st-cp-row--link',
+        'data-cp-focus': 'wallet-jump-ai',
+        onclick: () => switchScreen('ai'),
+      },
+      h('span', { class: 'st-cp-row__lead', 'aria-hidden': 'true' }, icon('wallet')),
+      h('span', { class: 'st-cp-row__text' },
+        h('span', { class: 'st-cp-row__label', text: `返回 ${brandLabel}` }),
+        h('span', { class: 'st-cp-row__desc', text: '保存后立即用新配置继续对话' })),
+      h('span', { class: 'st-cp-row__trail' }, '打开', icon('chevron'))));
+    }
+
+    const header = h('header', { class: 'st-cp-navbar st-cp-glass' },
+      h('button', { type: 'button', class: 'st-cp-iconbtn st-cp-btn--back', 'data-cp-focus': 'wallet-back', 'aria-label': '返回桌面', title: '返回桌面', onclick: () => switchScreen('home') }, icon('back')),
+      h('span', { class: 'st-cp-navbar__title', text: '钱包' }),
+      closeBtn());
+
+    return h('div', { class: 'st-cp-app st-cp-wallet' },
+      scroller('wallet', 'st-cp-wallet__scroll',
+        header,
+        h('div', { class: 'st-cp-wallet__body' },
+          h('h2', { class: 'st-cp-largetitle', text: '钱包' }),
+          bannerEls(false),
+          h('div', { class: 'st-cp-wallet-tabs' },
+            segmented([
+              { value: 'phone', label: '社交刷帖算力卡' },
+              { value: 'ai', label: 'AI 助手专属卡' },
+            ], walletTab, (v) => { ui.walletTab = v; paint(true); }, '切换算力卡', 'wallet-tab', 'st-cp-seg--block')),
+          passCard,
+          formGroup,
+          group('联动配置', linkRows),
+          group('安全与隔离', [
+            row('密钥管理', h('span', { class: 'st-cp-row__value', text: '零密钥保存' }), '所有鉴权完全交由酒馆主连接或酒馆代理预设完成。'),
+            row('生效范围', h('span', { class: 'st-cp-row__value', text: '仅线上小手机' }), '只影响小手机后台刷帖、AI 助手与联系人提取，绝不改主对话。'),
+          ]))));
+  }
+
+  /* ---------------------------- 提示词透视镜（设置内实时查看） ---------------------------- */
+  const FALLBACK_INSPECTOR_CATALOG = [
+    { appId: 'weibo', appLabel: '微博', actions: [{ id: 'refresh', label: '刷新广场', desc: '生成热搜与广场微博' }, { id: 'post', label: '发微博反馈', desc: '玩家发博后生成评论' }] },
+    { appId: 'wechat', appLabel: '微信', actions: [{ id: 'refresh', label: '刷新朋友圈', desc: '生成好友朋友圈动态' }, { id: 'publish', label: '发朋友圈反馈', desc: '发布动态后好友赞评' }] },
+    { appId: 'imessage', appLabel: '信息', actions: [{ id: 'send', label: '发送 iMessage', desc: '发送文字或照片卡片后对方回复' }] },
+    { appId: 'forum', appLabel: 'Reddit', actions: [{ id: 'refresh', label: '刷新论坛首页', desc: '生成双语社区热帖' }, { id: 'open_post', label: '展开帖子评论楼', desc: '生成楼中楼回复' }] },
+    { appId: 'facebook', appLabel: 'Facebook', actions: [{ id: 'refresh', label: '刷新动态流', desc: '生成好友动态与通知' }] },
+    { appId: 'live', appLabel: 'TikTok', actions: [{ id: 'lobby', label: '刷新直播大厅', desc: '按方向发现直播间' }, { id: 'room', label: '刷新直播间画面', desc: '推进直播画面与弹幕' }] },
+    { appId: 'x', appLabel: 'X', actions: [{ id: 'refresh', label: '刷新时间线', desc: '生成外网推文与趋势' }] },
+    { appId: 'contacts', appLabel: '通讯录', actions: [{ id: 'sync', label: '根据剧情生成', desc: '从最近剧情提取联系人' }] },
+    { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }] },
+  ];
+  function formatOrderedPromptsForCopy(orderedPrompts) {
+    return arr(orderedPrompts).map((p, idx) => `### [${idx + 1}] ${str(p.role || 'system').toUpperCase()}\n${str(p.content)}`).join('\n\n');
+  }
+  function renderOrderedPromptBlocks(orderedPrompts) {
+    const list = arr(orderedPrompts);
+    if (!list.length) return h('div', { class: 'st-cp-wb-empty', text: '暂无提示词消息块' });
+    return h('div', { class: 'st-cp-insp-prompts' },
+      list.map((item, idx) => {
+        const role = oneOf(str(item.role).toLowerCase(), ['system', 'user', 'assistant'], 'system');
+        const content = str(item.content);
+        return h('div', { class: 'st-cp-insp-block' },
+          h('div', { class: 'st-cp-insp-block__head' },
+            h('span', { class: `st-cp-insp-role st-cp-insp-role--${role}`, text: `[${role}] #${idx + 1}` }),
+            h('span', { class: 'st-cp-wb-entry__chars', text: `${content.length} 字` })),
+          h('div', { class: 'st-cp-insp-block__body', text: content }));
+      }));
+  }
+  function buildPromptInspectorSection(group) {
+    const tab = oneOf(ui.inspectorTab, ['main', 'preview', 'last'], 'main');
+    const pi = vm.promptInspector || { mainChatInjection: { key: 'st_cyber_phone_context', positionLabel: '主聊天上下文', active: false, charCount: 0, text: '' }, catalog: [], lastDispatched: null };
+    const catalog = pi.catalog && pi.catalog.length ? pi.catalog : FALLBACK_INSPECTOR_CATALOG;
+
+    const rows = [
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        segmented([
+          { value: 'main', label: '主对话注入' },
+          { value: 'preview', label: '按按钮预览' },
+          { value: 'last', label: '最近一次实发' },
+        ], tab, (nextTab) => { ui.inspectorTab = nextTab; paint(true); }, '提示词透视镜模式', 'insp-tab', 'st-cp-seg--block st-cp-seg--sm')),
+    ];
+
+    if (tab === 'main') {
+      const mci = pi.mainChatInjection;
+      const isIsolated = !vm.prefs.injectMainContext || mci.pausedByIsolation === true;
+      const hasText = !isIsolated && !!(mci.active && str(mci.text).trim());
+      const shownChars = isIsolated ? 0 : mci.charCount;
+      rows.push(
+        h('div', { class: 'st-cp-insp-meta' },
+          h('span', {
+            class: `st-cp-wb-pill ${isIsolated ? 'st-cp-wb-pill--isolated' : (hasText ? 'st-cp-wb-pill--key' : 'st-cp-wb-pill--role')}`,
+            text: isIsolated ? '测试隔离中 · 0 字注入' : (hasText ? '实时生效中' : '当前为空（零 Token）'),
+          }),
+          h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: mci.positionLabel || '主聊天上下文' }),
+          h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: `${shownChars} 字` })),
+        h('div', { class: 'st-cp-insp-note', text: `注入键：${mci.key} · 严格防天眼：仅含角色合理已知的线上公开近况，零 XML/JSON 协议代码，绝不泄露匿名小号、锁推、他人私聊与 AI 助手记录。` }),
+        h('div', {
+          class: 'st-cp-insp-code',
+          'data-cp-inspector': 'main-text',
+          text: isIsolated
+            ? '（测试隔离模式已开启：暂停向主聊天注入任何小手机上下文，0 字 / 0 Token 占用）'
+            : (str(mci.text).trim() || '（当前没有需要注入主对话的公开近况，零额外 Token 占用）'),
+        }),
+        h('div', { class: 'st-cp-row st-cp-row--actions' },
+          h('span', { class: 'st-cp-row__desc', text: '随桌面开关与各 App 公开动态实时更新' }),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+            'data-cp-focus': 'insp-copy-main',
+            onclick: () => copyPlainText(mci.text, '主对话注入内容已复制'),
+          }, icon('copy'), '复制内容')),
+      );
+    } else if (tab === 'preview') {
+      const appIds = catalog.map((c) => c.appId);
+      const curAppId = oneOf(ui.inspectorAppId, appIds, appIds[0] || 'weibo');
+      ui.inspectorAppId = curAppId;
+      const appEntry = catalog.find((c) => c.appId === curAppId) || catalog[0];
+      const actions = appEntry ? appEntry.actions : [];
+      const actionIds = actions.map((a) => a.id);
+      const curActionId = actionIds.length ? oneOf(ui.inspectorActionId, actionIds, actionIds[0]) : '';
+      ui.inspectorActionId = curActionId;
+
+      const wantedKey = `${curAppId}:${curActionId}`;
+      if (ui.inspectorKey !== wantedKey && !ui.pending.inspect && typeof cb.onInspectPrompt === 'function') {
+        win.setTimeout(() => {
+          if (ui.inspectorTab === 'preview' && `${ui.inspectorAppId}:${ui.inspectorActionId}` === wantedKey && ui.inspectorKey !== wantedKey && !ui.pending.inspect) {
+            inspectPrompt(curAppId, curActionId);
+          }
+        }, 0);
+      }
+
+      const appTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择要预览提示词的应用' },
+        catalog.map((cat) => h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-chip st-cp-wb-appbtn${cat.appId === curAppId ? ' is-active' : ''}`,
+          'aria-selected': cat.appId === curAppId ? 'true' : 'false',
+          'data-cp-focus': `insp-app:${cat.appId}`,
+          onclick: () => {
+            if (ui.inspectorAppId !== cat.appId) {
+              ui.inspectorAppId = cat.appId;
+              const firstAct = (cat.actions && cat.actions[0] && cat.actions[0].id) || '';
+              ui.inspectorActionId = firstAct;
+              inspectPrompt(cat.appId, firstAct);
+            }
+          },
+        }, cat.appLabel)));
+
+      const actTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择具体按钮动作' },
+        actions.map((act) => h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-chip${act.id === curActionId ? ' is-active' : ''}`,
+          'aria-selected': act.id === curActionId ? 'true' : 'false',
+          'data-cp-focus': `insp-act:${act.id}`,
+          onclick: () => {
+            ui.inspectorActionId = act.id;
+            inspectPrompt(curAppId, act.id);
+          },
+        }, act.label)),
+        h('button', {
+          type: 'button',
+          class: `st-cp-fetchbtn${ui.pending.inspect ? ' is-spinning' : ''}`,
+          'data-cp-focus': 'insp-refresh',
+          disabled: ui.pending.inspect ? true : null,
+          onclick: () => inspectPrompt(curAppId, curActionId),
+        }, icon('refresh'), ui.pending.inspect ? '生成预览…' : '刷新预览'));
+
+      rows.push(
+        h('div', { class: 'st-cp-row st-cp-row--wbapps' }, appTabs),
+        h('div', { class: 'st-cp-row st-cp-row--wbapps' }, actTabs),
+      );
+
+      const res = ui.inspectorResult && ui.inspectorResult.appId === curAppId ? ui.inspectorResult : null;
+      if (ui.pending.inspect && !res) {
+        rows.push(h('div', { class: 'st-cp-testline st-cp-testline--pending', role: 'status' }, h('span', { class: 'st-cp-spinner', 'aria-hidden': 'true' }), '正在实时拼装该按钮将发出的提示词…'));
+      } else if (res) {
+        rows.push(
+          h('div', { class: 'st-cp-insp-summary' },
+            res.actionLabel ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '动作：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.actionLabel })) : null,
+            res.routeSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '算力路由：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.routeSummary })) : null,
+            res.worldbookSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '世界书：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.worldbookSummary })) : null,
+            res.presetSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '线上预设：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.presetSummary })) : null,
+            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${res.totalChars} 字 · ${res.orderedPrompts.length} 段消息` }))),
+          renderOrderedPromptBlocks(res.orderedPrompts),
+          h('div', { class: 'st-cp-row st-cp-row--actions' },
+            h('span', { class: 'st-cp-row__desc', text: '已自动完成敏感字段脱敏' }),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              'data-cp-focus': 'insp-copy-preview',
+              onclick: () => copyPlainText(formatOrderedPromptsForCopy(res.orderedPrompts), '完整提示词已复制'),
+            }, icon('copy'), '复制完整提示词')),
+        );
+      } else {
+        rows.push(h('div', { class: 'st-cp-wb-empty', text: '点上方任意动作按钮，即可实时预览真实发给模型的完整提示词' }));
+      }
+    } else {
+      const last = pi.lastDispatched;
+      if (!last || !last.orderedPrompts || !last.orderedPrompts.length) {
+        rows.push(h('div', { class: 'st-cp-wb-empty', text: '本次会话还没有点过生成或刷新按钮。去任意 App 刷一次动态或发条消息，这里就会完整记录实际发出的提示词。' }));
+      } else {
+        rows.push(
+          h('div', { class: 'st-cp-insp-summary' },
+            last.timestamp ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '发送时间：' }), h('span', { class: 'st-cp-insp-summary__v', text: last.timestamp })) : null,
+            last.label ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '触发动作：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${last.label}${last.appId ? ` (${last.appId})` : ''}` })) : null,
+            last.routeSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '算力路由：' }), h('span', { class: 'st-cp-insp-summary__v', text: last.routeSummary })) : null,
+            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${last.totalChars} 字 · ${last.orderedPrompts.length} 段消息` }))),
+          renderOrderedPromptBlocks(last.orderedPrompts),
+          h('div', { class: 'st-cp-row st-cp-row--actions' },
+            h('span', { class: 'st-cp-row__desc', text: '最近一次后台请求实发记录（已脱敏）' }),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              'data-cp-focus': 'insp-copy-last',
+              onclick: () => copyPlainText(formatOrderedPromptsForCopy(last.orderedPrompts), '最近一次实发提示词已复制'),
+            }, icon('copy'), '复制')),
+        );
+      }
+    }
+
+    return group('提示词透视镜（实时查看）', rows, '透明查看小手机注入主聊天的公开摘要、每个按钮将发出的完整提示词与最近一次实发记录。');
+  }
+
+  /* ---------------------------- 数据管理与测试隔离 ---------------------------- */
+  function formatDataStatsSummary(ds) {
+    const s = isObj(ds) ? ds : {};
+    const total = Math.max(0, Math.floor(num(s.totalItems) || 0));
+    if (total === 0) return '当前聊天小手机暂无数据（主聊天零注入）';
+    const parts = [];
+    const wbCount = (num(s.weiboPosts) || 0) + (num(s.weiboHotSearches) || 0);
+    if (wbCount > 0) parts.push(`微博 ${wbCount}`);
+    if ((num(s.imessageMessages) || 0) > 0) parts.push(`信息 ${s.imessageMessages}`);
+    if ((num(s.wechatMoments) || 0) > 0) parts.push(`朋友圈 ${s.wechatMoments}`);
+    if ((num(s.forumPosts) || 0) > 0) parts.push(`Reddit ${s.forumPosts}`);
+    if ((num(s.facebookPosts) || 0) > 0) parts.push(`Facebook ${s.facebookPosts}`);
+    if ((num(s.liveItems) || 0) > 0) parts.push(`直播 ${s.liveItems}`);
+    if ((num(s.xPosts) || 0) > 0) parts.push(`X ${s.xPosts}`);
+    if ((num(s.contactsCount) || 0) > 0) parts.push(`通讯录 ${s.contactsCount}`);
+    if ((num(s.aiMessages) || 0) > 0) parts.push(`AI ${s.aiMessages}`);
+    return parts.length
+      ? `当前聊天存档：共 ${total} 条数据（${parts.join(' · ')}）`
+      : `当前聊天存档：共 ${total} 条数据`;
+  }
+
+  function setInjectMainContext(next) {
+    const enabled = !!next;
+    vm.prefs.injectMainContext = enabled;
+    vm.promptInspector.mainChatInjection.pausedByIsolation = !enabled;
+    if (!enabled) {
+      vm.promptInspector.mainChatInjection.active = false;
+      vm.promptInspector.mainChatInjection.charCount = 0;
+      vm.promptInspector.mainChatInjection.text = '';
+    }
+    emit('onSetInjectMainContext', enabled);
+    notifyIsland(enabled ? '已恢复同步公开动态到主聊天' : '已开启测试隔离（主聊天零注入）', 'info');
+    paint(true);
+  }
+
+  async function handleExportPhoneData() {
+    if (ui.pending.dataExport) return;
+    ui.pending.dataExport = true;
+    ui.dataStatus = null;
+    paint(true);
+    try {
+      const res = await callAsync('onExportPhoneData');
+      const r = isObj(res) ? res : { ok: true };
+      const ok = r.ok !== false;
+      const msg = str(r.message) || (ok ? `已导出小手机备份${r.fileName ? `（${r.fileName}）` : ' (.json)'}` : (str(r.error) || '导出小手机数据失败'));
+      ui.dataStatus = { ok, text: msg };
+      if (!ok) notifyIsland(msg, 'error');
+    } catch (err) {
+      const msg = errText(err, '导出小手机数据失败');
+      ui.dataStatus = { ok: false, text: msg };
+      notifyIsland(msg, 'error');
+    } finally {
+      ui.pending.dataExport = false;
+      paint(true);
+    }
+  }
+
+  async function handleImportPhoneDataFile(file) {
+    if (!file || ui.pending.dataImport) return;
+    ui.pending.dataImport = true;
+    ui.dataStatus = null;
+    paint(true);
+    try {
+      const jsonText = await readFileText(file);
+      const res = await callAsync('onImportPhoneData', {
+        jsonText,
+        fileName: str(file.name) || 'cyber-phone-backup.json',
+      });
+      const r = isObj(res) ? res : { ok: false, error: '导入未返回结果' };
+      const ok = r.ok === true;
+      const restoredCount = isObj(r.counts) && num(r.counts.totalItems) !== null
+        ? Math.max(0, Math.floor(num(r.counts.totalItems)))
+        : null;
+      const msg = str(r.message) || (ok
+        ? `已导入恢复备份${restoredCount !== null ? `（共 ${restoredCount} 条数据）` : ''}`
+        : (str(r.error) || '这不是有效的小手机数据备份 JSON 文件'));
+      ui.dataStatus = { ok, text: msg };
+      ui.confirmClearData = false;
+      notifyIsland(msg, ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = errText(err, '导入小手机数据失败');
+      ui.dataStatus = { ok: false, text: msg };
+      notifyIsland(msg, 'error');
+    } finally {
+      ui.pending.dataImport = false;
+      paint(true);
+    }
+  }
+
+  function handleConfirmClearPhoneData() {
+    ui.confirmClearData = false;
+    ui.inspectorResult = null;
+    ui.inspectorKey = '';
+    emit('onClearPhoneData');
+    ui.dataStatus = { ok: true, text: '已清空当前聊天的小手机数据，主聊天注入已归零' };
+    notifyIsland('已清空小手机数据（主聊天 0 字注入）', 'success');
+    paint(true);
+  }
+
+  /* ---------------------------- 设置 ---------------------------- */
+  function buildSettings() {
+    const api = getApiDraft();
+    const apiCard = describeApiCard(api);
+    const effScalePct = Math.round(computeEffectiveShellScale(shellScale) * 100);
+    const shellModeNow = isFullscreen
+      ? '手机全屏'
+      : `小手机浮窗（${effScalePct}%）· 拖动外壳边角可等比缩放，双击边沿恢复 100%`;
+    const group = (title, rows, footer) => h('section', { class: 'st-cp-group' },
+      title ? h('div', { class: 'st-cp-group__title', text: title }) : null,
+      h('div', { class: 'st-cp-group__body' }, rows),
+      footer ? h('div', { class: 'st-cp-group__footer', text: footer }) : null);
+    const row = (label, control, desc) => h('div', { class: 'st-cp-row' },
+      h('div', { class: 'st-cp-row__text' },
+        h('span', { class: 'st-cp-row__label', text: label }),
+        desc ? h('span', { class: 'st-cp-row__desc', text: desc }) : null),
+      control);
+    const radioRow = (key, label, desc, checked, onPick) => h('button', {
+      type: 'button',
+      role: 'radio',
+      class: `st-cp-row st-cp-row--radio${checked ? ' is-checked' : ''}`,
+      'aria-checked': checked ? 'true' : 'false',
+      'data-cp-focus': key,
+      onclick: onPick,
+    },
+    h('span', { class: 'st-cp-row__text' },
+      h('span', { class: 'st-cp-row__label', text: label }),
+      desc ? h('span', { class: 'st-cp-row__desc', text: desc }) : null),
+    h('span', { class: 'st-cp-row__check', 'aria-hidden': 'true' }, checked ? icon('check') : null));
+
+    const who = vm.charName || '当前角色';
+    const enableRows = [
+      row(`在「${who}」启用小手机`, switchEl(vm.isEnabledForCurrentChar, `在${who}启用小手机`, toggleEnabled, 'set-enabled')),
+    ];
+    if (ui.confirmDisable) {
+      enableRows.push(h('div', { class: 'st-cp-row st-cp-row--confirm', role: 'alert' },
+        h('span', { class: 'st-cp-row__desc', text: '关掉后小手机和悬浮球会一起隐藏，可以在酒馆的扩展设置里重新打开。' }),
+        h('div', { class: 'st-cp-row__btns' },
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', 'data-cp-focus': 'set-disable-cancel', onclick: () => { ui.confirmDisable = false; paint(true); } }, '再想想'),
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--danger st-cp-btn--sm', 'data-cp-focus': 'set-disable-ok', onclick: () => toggleEnabled(false) }, '确定关闭'))));
+    }
+    enableRows.push(row('生效范围', segmented([
+      { value: 'per_character', label: '仅当前角色' },
+      { value: 'all', label: '全部角色' },
+    ], vm.prefs.enabledScope, setScope, '生效范围', 'set-scope')));
+    enableRows.push(h('div', { class: 'st-cp-row st-cp-row--stack' },
+      h('span', { class: 'st-cp-row__label', text: '刷帖触发方式' }),
+      segmented([
+        { value: 'manual_only', label: '手动点 ↻ 刷新（省次数）' },
+        { value: 'auto_on_post', label: '发帖/评论即刷' },
+      ], vm.prefs.refreshTriggerMode, setRefreshTriggerMode, '刷帖触发方式', 'set-refresh-mode', 'st-cp-seg--block st-cp-seg--sm'),
+      h('span', {
+        class: 'st-cp-row__desc',
+        text: '手动模式下发帖或连评多条只先上屏、不耗 API，点右上角 ↻ 一次性把所有待回应动态与新广场打包刷出；私聊信息与 AI 助手保持点发送即回。',
+      })));
+
+    const dataFileInput = h('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      class: 'st-cp-sr-only',
+      'data-cp-focus': 'set-import-file',
+      tabindex: '-1',
+    });
+    dataFileInput.addEventListener('change', () => {
+      const file = dataFileInput.files && dataFileInput.files[0];
+      dataFileInput.value = '';
+      if (file) handleImportPhoneDataFile(file);
+    });
+
+    const dataRows = [
+      row(
+        '同步公开动态到主聊天',
+        switchEl(vm.prefs.injectMainContext, '同步公开动态到主聊天', setInjectMainContext, 'set-inject-context'),
+        '关闭后进入「测试隔离模式」：在小手机里随便刷帖、发私信都不会往主聊天上下文注入任何文字。',
+      ),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        dataFileInput,
+        h('div', { class: 'st-cp-data-summary', text: formatDataStatsSummary(vm.dataStats) }),
+        h('div', { class: 'st-cp-data-actions' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+            'data-cp-focus': 'set-export-data',
+            disabled: ui.pending.dataExport ? true : null,
+            onclick: handleExportPhoneData,
+          }, icon('download'), ui.pending.dataExport ? '导出中…' : '导出数据 (.json)'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+            'data-cp-focus': 'set-import-data',
+            disabled: ui.pending.dataImport ? true : null,
+            onclick: () => dataFileInput.click(),
+          }, icon('upload'), ui.pending.dataImport ? '导入中…' : '导入恢复 (.json)'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--danger st-cp-btn--sm',
+            'data-cp-focus': 'set-clear-data',
+            onclick: () => { ui.confirmClearData = true; paint(true); },
+          }, icon('trash'), '一键清空小手机数据'))),
+    ];
+    if (ui.confirmClearData) {
+      dataRows.push(h('div', { class: 'st-cp-row st-cp-row--confirm', role: 'alert' },
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: '确定清空当前这条聊天里的全部帖子、热搜、私信、朋友圈、直播与 AI 记录吗？（全局设置、挂载的世界书/预设和桌面图标开关会保留，主聊天注入也会立刻清零）',
+        }),
+        h('div', { class: 'st-cp-row__btns' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+            'data-cp-focus': 'set-clear-cancel',
+            onclick: () => { ui.confirmClearData = false; paint(true); },
+          }, '再想想'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--danger st-cp-btn--sm',
+            'data-cp-focus': 'set-clear-ok',
+            onclick: handleConfirmClearPhoneData,
+          }, '确定清空'))));
+    }
+    if (ui.dataStatus) {
+      dataRows.push(h('div', {
+        class: `st-cp-testline st-cp-testline--${ui.dataStatus.ok ? 'ok' : 'fail'}`,
+        role: ui.dataStatus.ok ? 'status' : 'alert',
+      },
+      h('span', { class: 'st-cp-testline__dot', 'aria-hidden': 'true' }),
+      h('span', { text: ui.dataStatus.text })));
+    }
+    const dataFooter = vm.prefs.injectMainContext
+      ? '当前状态：已允许将公开线上近况同步给主聊天角色（可在下方「提示词透视镜」查看实时注入全文）。'
+      : '当前状态：测试隔离中（0 字注入主聊天），可放心单独测试刷帖或先导出备份再清空重来。';
+
+    const walletEntryRow = h('button', {
+      type: 'button',
+      class: 'st-cp-row st-cp-row--link',
+      'data-cp-focus': 'set-open-wallet',
+      onclick: () => switchScreen('wallet'),
+    },
+    h('span', { class: 'st-cp-row__lead', 'aria-hidden': 'true' }, icon('wallet')),
+    h('span', { class: 'st-cp-row__text' },
+      h('span', { class: 'st-cp-row__label', text: 'API 与刷帖模型' }),
+      h('span', { class: 'st-cp-row__desc', text: apiCard.summary })),
+    h('span', { class: 'st-cp-row__trail' }, '去钱包设置', icon('chevron')));
+
+    const header = h('header', { class: 'st-cp-navbar st-cp-glass' },
+      h('button', { type: 'button', class: 'st-cp-iconbtn st-cp-btn--back', 'data-cp-focus': 'set-back', 'aria-label': '返回桌面', title: '返回桌面', onclick: () => switchScreen('home') }, icon('back')),
+      h('span', { class: 'st-cp-navbar__title', text: '设置' }),
+      closeBtn());
+
+    return h('div', { class: 'st-cp-app st-cp-settings' },
+      scroller('settings', 'st-cp-settings__scroll',
+        header,
+        h('div', { class: 'st-cp-settings__body' },
+          h('h2', { class: 'st-cp-largetitle', text: '设置' }),
+          bannerEls(false),
+          group('小手机', enableRows, `当前角色：${vm.charName || '未选择'}${vm.userName ? ` · 当前人设：${vm.userName}` : ''}`),
+          group('数据管理与测试隔离', dataRows, dataFooter),
+          group('外观', [
+            row('主题', segmented([{ value: 'day', label: '日间' }, { value: 'night', label: '夜间' }], vm.prefs.theme, setTheme, '主题', 'set-theme')),
+            row('默认显示语言', segmented([{ value: 'zh', label: '中文' }, { value: 'en', label: '英文' }], vm.prefs.defaultLanguage, setDefaultLanguage, '默认显示语言', 'set-lang'), '双语消息与海外帖子默认先看中文译文还是英文原文，单条仍可随时点按钮切换。'),
+          ]),
+          group('显示方式', [
+            radioRow('shell:auto', '自动：电脑小手机 / 手机全屏', '大屏显示小手机浮窗，手机上自动铺满全屏。', vm.prefs.shellMode === 'auto', () => setShellMode('auto')),
+            radioRow('shell:floating', '强制小手机浮窗', '无论屏幕大小都用浮窗，可以拖动状态栏挪位置、拖边角等比缩放。', vm.prefs.shellMode === 'floating', () => setShellMode('floating')),
+            radioRow('shell:fullscreen', '强制全屏', '始终铺满整个屏幕，适合平板。', vm.prefs.shellMode === 'fullscreen', () => setShellMode('fullscreen')),
+            !isFullscreen ? h('div', { class: 'st-cp-row st-cp-row--actions' },
+              h('span', { class: 'st-cp-row__desc', text: `当前缩放：${effScalePct}%（固定 385:780 比例）` }),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                'data-cp-focus': 'shell:reset-geom',
+                onclick: resetShellGeometry,
+              }, '恢复默认尺寸与位置')) : null,
+          ], `现在显示为：${shellModeNow}`),
+          group('刷帖模型设置', [walletEntryRow], '已在桌面「钱包」中统一管理 3 档零密钥模型分流与连通性测试。'),
+          buildOnlinePresetSection(group),
+          buildWorldbookSection(group),
+          buildPromptInspectorSection(group))));
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 对外 API
+   * ------------------------------------------------------------------ */
+  function computeAiStreamSig(v) {
+    const a = v && isObj(v.ai) ? v.ai : null;
+    if (!a) return '';
+    const threads = arr(a.threads);
+    const active = threads.find((t) => str(t.id) === a.activeThreadId) || threads[0] || null;
+    const msgs = active ? arr(active.messages) : [];
+    const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+    return [
+      a.mode,
+      a.activeThreadId,
+      threads.length,
+      msgs.length,
+      lastMsg ? `${str(lastMsg.id)}:${str(lastMsg.role)}:${str(lastMsg.content).length}` : '',
+      str(a.lastError),
+    ].join('|');
+  }
+
+  function render(next) {
+    if (destroyed) return;
+    const prevGen = vm.isGenerating;
+    const prevApi = vm.prefs.apiConfig;
+    const prevAiApi = vm.prefs.aiApiConfig;
+    const prevScreen = vm.activeScreen;
+    const prevOpen = vm.isOpen;
+    const prevAiSig = computeAiStreamSig(vm);
+    const prevImContact = vm.imessage.activeContact;
+    const prevImMsgCount = prevImContact
+      ? ((vm.imessage.contacts.find((c) => c.name === prevImContact) || {}).messages || []).length
+      : 0;
+    vm = normalizeVM(next === undefined ? safeGetState() : next);
+    const nextAiSig = computeAiStreamSig(vm);
+    const forceAiPaint =
+      vm.activeScreen === 'ai' &&
+      (prevScreen !== 'ai' || prevGen !== vm.isGenerating || prevAiSig !== nextAiSig);
+    if ((prevScreen === 'live' && vm.activeScreen !== 'live') || (prevOpen && !vm.isOpen && (prevScreen === 'live' || vm.activeScreen === 'live'))) {
+      try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
+    }
+    if (vm.imessage.activeContact) {
+      const nextImMsgCount = ((vm.imessage.contacts.find((c) => c.name === vm.imessage.activeContact) || {}).messages || []).length;
+      if (vm.imessage.activeContact !== prevImContact || nextImMsgCount > prevImMsgCount) {
+        ui.imAutoScroll = true;
+      }
+    }
+    if (prevGen && !vm.isGenerating && ui.islandNote && ui.islandNote.kind === 'loading') ui.islandNote = null;
+    if (!ui.apiDirty) ui.apiDraft = { ...vm.prefs.apiConfig };
+    else if (prevApi && JSON.stringify(prevApi) !== JSON.stringify(vm.prefs.apiConfig) && ui.apiDraft
+      && JSON.stringify(ui.apiDraft) === JSON.stringify(vm.prefs.apiConfig)) ui.apiDirty = false;
+    if (!ui.aiApiDirty) ui.aiApiDraft = { ...vm.prefs.aiApiConfig };
+    else if (prevAiApi && JSON.stringify(prevAiApi) !== JSON.stringify(vm.prefs.aiApiConfig) && ui.aiApiDraft
+      && JSON.stringify(ui.aiApiDraft) === JSON.stringify(vm.prefs.aiApiConfig)) ui.aiApiDirty = false;
+    if (vm.isEnabledForCurrentChar) ui.confirmDisable = false;
+    for (const id of Array.from(ui.expanded)) if (!vm.weibo.posts.some((p) => p.id === id)) ui.expanded.delete(id);
+    if (ui.relationEditing && !vm.weibo.contacts[vm.weibo.activeAccount].some((c) => c.id === ui.relationEditing)) ui.relationEditing = '';
+    const shouldForcePaint = forceAiPaint || prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen;
+    paint(shouldForcePaint);
+  }
+
+  function open(screen) {
+    if (destroyed) return;
+    if (screen && SCREENS.includes(screen) && screen !== vm.activeScreen) switchScreen(screen);
+    setOpen(true);
+  }
+
+  function close() {
+    if (destroyed) return;
+    setOpen(false);
+  }
+
+  function teardownDom() {
+    for (const [t, type, fn, opts] of listeners.splice(0)) {
+      try { t.removeEventListener(type, fn, opts); } catch (_) { /* ignore */ }
+    }
+    if (win) {
+      for (const k of Object.keys(timers)) {
+        if (timers[k]) { win.clearTimeout(timers[k]); win.clearInterval(timers[k]); timers[k] = 0; }
+      }
+    }
+    for (const el of [refs.root, refs.orb]) if (el && el.parentNode) el.parentNode.removeChild(el);
+    for (const k of Object.keys(refs)) delete refs[k];
+    mounted = false;
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    try { redditSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { facebookSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { xSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { wechatSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { contactsSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { aiSubApp.resetState(); } catch (_) { /* ignore */ }
+    teardownDom();
+    destroyed = true;
+  }
+
+  return { mount, render, notifyIsland, open, close, destroy };
+}

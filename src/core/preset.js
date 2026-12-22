@@ -1,0 +1,721 @@
+export const PRESET_SCOPE_IDS = ['global', 'weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
+export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
+export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
+
+const VALID_SCOPE_IDS = new Set(PRESET_SCOPE_IDS);
+const VALID_ROLES = new Set(['system', 'user', 'assistant']);
+const VALID_POSITIONS = new Set(['before', 'after']);
+const MAX_ENTRIES_PER_PRESET = 120;
+const MAX_ENTRY_CONTENT_LEN = 24000;
+const MAX_TOTAL_INJECTED_CHARS = 24000;
+
+const PROTOCOL_ANCHOR_TAGS = {
+  weibo: '<!--CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END-->（或 <cyber_phone_weibo>）',
+  wechat: '<wechat-moments>...</wechat-moments>（微信朋友圈）',
+  imessage: '<imessage-app>...</imessage-app>',
+  forum: '<reddit_home>...</reddit_home> 或 <reddit_post>...</reddit_post>',
+  facebook: '<facebook>...</facebook>',
+  live: '<live-room>...</live-room>',
+  x: '<x-app>...</x-app>',
+  contacts: '<contacts-app>...</contacts-app>（通讯录）',
+  ai: '',
+};
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function clampString(value, maxLen = 200, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  return value.trim().slice(0, maxLen);
+}
+
+function redactSecretStrings(text) {
+  return String(text || '')
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_\-]{10,}\b/g, 'sk-[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z\-_]{20,}\b/g, 'AIza[REDACTED]')
+    .replace(/\b(api[_-]?key|secret[_-]?key|access[_-]?token|password)\s*[:=]\s*["']?[A-Za-z0-9._\-+/=]{8,}["']?/gi, '$1=[REDACTED]');
+}
+
+function sanitizeFiniteNumber(value, min, max, decimals = 3) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  const clamped = Math.min(max, Math.max(min, num));
+  if (decimals === 0) return Math.round(clamped);
+  const factor = 10 ** decimals;
+  return Math.round(clamped * factor) / factor;
+}
+
+function sanitizeSampling(raw) {
+  if (!isPlainObject(raw)) {
+    return {
+      temperature: null,
+      topP: null,
+      frequencyPenalty: null,
+      presencePenalty: null,
+      maxTokens: null,
+    };
+  }
+  return {
+    temperature: sanitizeFiniteNumber(raw.temperature ?? raw.temp, 0, 2.5, 3),
+    topP: sanitizeFiniteNumber(raw.topP ?? raw.top_p, 0, 1, 3),
+    frequencyPenalty: sanitizeFiniteNumber(raw.frequencyPenalty ?? raw.frequency_penalty, -2, 2, 3),
+    presencePenalty: sanitizeFiniteNumber(raw.presencePenalty ?? raw.presence_penalty, -2, 2, 3),
+    maxTokens: sanitizeFiniteNumber(
+      raw.maxTokens ?? raw.openai_max_tokens ?? raw.max_tokens ?? raw.max_new_tokens,
+      64,
+      32768,
+      0
+    ),
+  };
+}
+
+function hasAnySamplingValue(sampling) {
+  if (!isPlainObject(sampling)) return false;
+  return (
+    typeof sampling.temperature === 'number'
+    || typeof sampling.topP === 'number'
+    || typeof sampling.frequencyPenalty === 'number'
+    || typeof sampling.presencePenalty === 'number'
+    || typeof sampling.maxTokens === 'number'
+  );
+}
+
+function sanitizeRole(rawRole) {
+  const lowered = String(rawRole || '').trim().toLowerCase();
+  return VALID_ROLES.has(lowered) ? lowered : 'system';
+}
+
+function sanitizeEntry(raw, fallbackIndex = 0) {
+  if (!isPlainObject(raw)) return null;
+  const rawContent = typeof raw.content === 'string' ? raw.content : '';
+  const cleanContent = redactSecretStrings(rawContent).slice(0, MAX_ENTRY_CONTENT_LEN);
+  if (!cleanContent.trim()) return null;
+
+  const identifier = clampString(
+    String(raw.identifier ?? raw.uid ?? raw.id ?? `entry_${fallbackIndex}`),
+    80,
+    `entry_${fallbackIndex}`
+  );
+  const uid = clampString(String(raw.uid ?? raw.id ?? identifier ?? `entry_${fallbackIndex}`), 80, `entry_${fallbackIndex}`);
+  const name = clampString(
+    redactSecretStrings(raw.name || raw.comment || identifier || `条目 ${fallbackIndex + 1}`),
+    100,
+    `条目 ${fallbackIndex + 1}`
+  );
+  const role = sanitizeRole(raw.role);
+  const position = VALID_POSITIONS.has(raw.position) ? raw.position : 'before';
+  const enabled = raw.enabled !== false && raw.disable !== true;
+
+  return {
+    uid,
+    identifier,
+    name,
+    role,
+    position,
+    enabled,
+    content: cleanContent,
+  };
+}
+
+function sanitizePresetRecord(raw) {
+  if (!isPlainObject(raw)) return null;
+  const id = clampString(raw.id, 64, '') || `preset_${Date.now()}`;
+  const name = clampString(redactSecretStrings(raw.name || '未命名预设'), 80, '未命名预设') || '未命名预设';
+  const importedAt = clampString(raw.importedAt, 40, '');
+  const sampling = sanitizeSampling(raw.sampling);
+  const rawEntries = Array.isArray(raw.entries) ? raw.entries : [];
+  const entries = [];
+  const seenUids = new Set();
+
+  for (let i = 0; i < rawEntries.length && entries.length < MAX_ENTRIES_PER_PRESET; i += 1) {
+    const entry = sanitizeEntry(rawEntries[i], i);
+    if (!entry) continue;
+    let uid = entry.uid;
+    if (seenUids.has(uid)) {
+      uid = `${uid}_${i}`;
+      entry.uid = uid;
+    }
+    seenUids.add(uid);
+    entries.push(entry);
+  }
+
+  if (entries.length === 0 && !hasAnySamplingValue(sampling)) {
+    return null;
+  }
+
+  return {
+    id,
+    name,
+    importedAt,
+    sampling,
+    entries,
+  };
+}
+
+export function createDefaultOnlinePresets() {
+  const result = {};
+  for (const scopeId of PRESET_SCOPE_IDS) {
+    result[scopeId] = {
+      enabled: true,
+      useSampling: false,
+      preset: null,
+    };
+  }
+  return result;
+}
+
+export function sanitizeOnlinePresets(raw) {
+  const defaults = createDefaultOnlinePresets();
+  if (!isPlainObject(raw)) return defaults;
+
+  const result = {};
+  for (const scopeId of PRESET_SCOPE_IDS) {
+    const src = isPlainObject(raw[scopeId]) ? raw[scopeId] : {};
+    result[scopeId] = {
+      enabled: src.enabled !== false,
+      useSampling: src.useSampling === true,
+      preset: sanitizePresetRecord(src.preset),
+    };
+  }
+  return result;
+}
+
+function selectPromptOrderList(promptOrderRaw) {
+  if (!Array.isArray(promptOrderRaw) || promptOrderRaw.length === 0) return null;
+
+  // Handle flat array of { identifier, enabled } directly
+  if (promptOrderRaw.every((item) => isPlainObject(item) && typeof item.identifier === 'string' && !Array.isArray(item.order))) {
+    return promptOrderRaw;
+  }
+
+  const groups = promptOrderRaw.filter((item) => isPlainObject(item) && Array.isArray(item.order));
+  if (groups.length === 0) return null;
+
+  const preferred100001 = groups.find((g) => Number(g.character_id) === 100001);
+  if (preferred100001) return preferred100001.order;
+
+  const preferred100000 = groups.find((g) => Number(g.character_id) === 100000);
+  if (preferred100000) return preferred100000.order;
+
+  let longest = groups[0];
+  for (let i = 1; i < groups.length; i += 1) {
+    if (groups[i].order.length > longest.order.length) {
+      longest = groups[i];
+    }
+  }
+  return longest.order;
+}
+
+function inferPositionWithoutChatHistory(prompt, identifier) {
+  if (VALID_POSITIONS.has(prompt?.position)) return prompt.position;
+  if (String(identifier || '').trim().toLowerCase() === 'jailbreak') return 'after';
+  const injPos = Number(prompt?.injection_position);
+  const injDepth = prompt?.injection_depth === undefined ? 0 : Number(prompt.injection_depth);
+  if (injPos === 1 && injDepth === 0) return 'after';
+  return 'before';
+}
+
+function extractEntriesFromStandardPrompts(parsed) {
+  const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
+  const byId = new Map();
+  promptList.forEach((p, idx) => {
+    if (!isPlainObject(p)) return;
+    const id = clampString(String(p.identifier ?? p.uid ?? p.id ?? `prompt_${idx}`), 80, `prompt_${idx}`);
+    if (!byId.has(id)) {
+      byId.set(id, { ...p, _resolvedIdentifier: id });
+    }
+  });
+
+  const orderList = selectPromptOrderList(parsed.prompt_order);
+  const extracted = [];
+  const seenUids = new Set();
+
+  if (Array.isArray(orderList) && orderList.length > 0) {
+    const chatHistoryIdx = orderList.findIndex(
+      (item) => isPlainObject(item) && String(item.identifier || '').trim() === 'chatHistory'
+    );
+
+    for (let i = 0; i < orderList.length && extracted.length < MAX_ENTRIES_PER_PRESET; i += 1) {
+      const orderItem = orderList[i];
+      if (!isPlainObject(orderItem)) continue;
+      const identifier = clampString(String(orderItem.identifier || ''), 80, '');
+      if (!identifier || !byId.has(identifier)) continue;
+
+      const prompt = byId.get(identifier);
+      const rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+      if (prompt.marker === true && !rawContent.trim()) continue;
+      if (!rawContent.trim()) continue;
+
+      const enabled = typeof orderItem.enabled === 'boolean'
+        ? orderItem.enabled
+        : (prompt.enabled !== false && prompt.disable !== true);
+      const position = chatHistoryIdx >= 0
+        ? (i > chatHistoryIdx ? 'after' : 'before')
+        : inferPositionWithoutChatHistory(prompt, identifier);
+
+      const entry = sanitizeEntry(
+        {
+          uid: identifier,
+          identifier,
+          name: prompt.name || prompt.comment || identifier,
+          role: prompt.role,
+          position,
+          enabled,
+          content: rawContent,
+        },
+        extracted.length
+      );
+      if (!entry) continue;
+      if (seenUids.has(entry.uid)) {
+        entry.uid = `${entry.uid}_${i}`;
+      }
+      seenUids.add(entry.uid);
+      extracted.push(entry);
+    }
+
+    if (extracted.length > 0) {
+      return extracted;
+    }
+  }
+
+  // Fallback: walk prompts[] directly when prompt_order is absent or matched nothing
+  const chatHistoryIdx = promptList.findIndex(
+    (p) => isPlainObject(p) && String(p.identifier || '').trim() === 'chatHistory'
+  );
+  for (let i = 0; i < promptList.length && extracted.length < MAX_ENTRIES_PER_PRESET; i += 1) {
+    const prompt = promptList[i];
+    if (!isPlainObject(prompt)) continue;
+    const rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+    if (prompt.marker === true && !rawContent.trim()) continue;
+    if (!rawContent.trim()) continue;
+
+    const identifier = clampString(String(prompt.identifier ?? prompt.uid ?? prompt.id ?? `prompt_${i}`), 80, `prompt_${i}`);
+    const position = chatHistoryIdx >= 0
+      ? (i > chatHistoryIdx ? 'after' : 'before')
+      : inferPositionWithoutChatHistory(prompt, identifier);
+
+    const entry = sanitizeEntry(
+      {
+        uid: identifier,
+        identifier,
+        name: prompt.name || prompt.comment || identifier,
+        role: prompt.role,
+        position,
+        enabled: prompt.enabled !== false && prompt.disable !== true,
+        content: rawContent,
+      },
+      extracted.length
+    );
+    if (!entry) continue;
+    if (seenUids.has(entry.uid)) {
+      entry.uid = `${entry.uid}_${i}`;
+    }
+    seenUids.add(entry.uid);
+    extracted.push(entry);
+  }
+
+  return extracted;
+}
+
+function extractEntriesFromSimplePreset(parsed) {
+  const extracted = [];
+  const seenUids = new Set();
+
+  if (Array.isArray(parsed.entries)) {
+    for (let i = 0; i < parsed.entries.length && extracted.length < MAX_ENTRIES_PER_PRESET; i += 1) {
+      const item = parsed.entries[i];
+      if (!isPlainObject(item)) continue;
+      const entry = sanitizeEntry(
+        {
+          uid: item.uid ?? item.id ?? item.identifier ?? `entry_${i}`,
+          identifier: item.identifier ?? item.uid ?? item.id ?? `entry_${i}`,
+          name: item.name || item.comment || `条目 ${i + 1}`,
+          role: item.role,
+          position: inferPositionWithoutChatHistory(item, item.identifier),
+          enabled: item.enabled !== false && item.disable !== true,
+          content: item.content,
+        },
+        i
+      );
+      if (!entry) continue;
+      if (seenUids.has(entry.uid)) entry.uid = `${entry.uid}_${i}`;
+      seenUids.add(entry.uid);
+      extracted.push(entry);
+    }
+  }
+
+  const simpleFields = [
+    { keys: ['system_prompt', 'systemPrompt'], id: 'system_prompt', name: 'System Prompt', position: 'before' },
+    { keys: ['main_prompt', 'mainPrompt'], id: 'main_prompt', name: 'Main Prompt', position: 'before' },
+    { keys: ['nsfw_prompt', 'nsfwPrompt'], id: 'nsfw_prompt', name: 'NSFW / 风格补充', position: 'before' },
+    {
+      keys: ['jailbreak_prompt', 'jailbreakPrompt', 'post_history_instructions'],
+      id: 'jailbreak',
+      name: 'Jailbreak / 后置指令',
+      position: 'after',
+    },
+  ];
+
+  for (const field of simpleFields) {
+    let matchedContent = '';
+    for (const key of field.keys) {
+      if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+        matchedContent = parsed[key];
+        break;
+      }
+    }
+    if (!matchedContent) continue;
+    const entry = sanitizeEntry(
+      {
+        uid: field.id,
+        identifier: field.id,
+        name: field.name,
+        role: 'system',
+        position: field.position,
+        enabled: true,
+        content: matchedContent,
+      },
+      extracted.length
+    );
+    if (entry && !seenUids.has(entry.uid)) {
+      seenUids.add(entry.uid);
+      extracted.push(entry);
+    }
+  }
+
+  return extracted;
+}
+
+/**
+ * Parses standard SillyTavern Chat Completion Preset JSON (`prompts[]` + `prompt_order[]` + sampling)
+ * or simplified preset JSON (`system_prompt`/`main_prompt`/`nsfw_prompt`/`jailbreak_prompt`/`entries`).
+ * Strictly allow-lists fields and strips any API keys/secrets. Never throws uncaught.
+ */
+export function parseOnlinePresetJson(jsonText, fileName = '') {
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, preset: null, entryCount: 0, error: '预设文件内容为空' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (error) {
+    return {
+      ok: false,
+      preset: null,
+      entryCount: 0,
+      error: `预设 JSON 解析失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  if (!isPlainObject(parsed)) {
+    return {
+      ok: false,
+      preset: null,
+      entryCount: 0,
+      error: '预设 JSON 根节点必须是对象（支持标准 SillyTavern Chat Completion Preset 或简易预设）',
+    };
+  }
+
+  const sampling = sanitizeSampling(parsed);
+  const entries = Array.isArray(parsed.prompts)
+    ? extractEntriesFromStandardPrompts(parsed)
+    : extractEntriesFromSimplePreset(parsed);
+
+  if (entries.length === 0 && !hasAnySamplingValue(sampling)) {
+    return {
+      ok: false,
+      preset: null,
+      entryCount: 0,
+      error: '未在预设 JSON 中找到有效的提示词条目或采样参数',
+    };
+  }
+
+  const cleanFileName = clampString(String(fileName || '').replace(/\.json$/i, ''), 80, '');
+  const presetName = clampString(
+    redactSecretStrings(parsed.name || parsed.preset_name || parsed.title || cleanFileName || '未命名线上预设'),
+    80,
+    '未命名线上预设'
+  ) || '未命名线上预设';
+
+  const preset = {
+    id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name: presetName,
+    importedAt: new Date().toISOString(),
+    sampling,
+    entries,
+  };
+
+  return {
+    ok: true,
+    preset,
+    entryCount: entries.length,
+    error: null,
+  };
+}
+
+export function importPresetForScope(presetsState, { scopeId, fileName = '', jsonText = '' } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!VALID_SCOPE_IDS.has(scopeId)) {
+    return { ok: false, state: next, message: `不支持的预设作用域：${String(scopeId || '')}` };
+  }
+
+  const parsed = parseOnlinePresetJson(jsonText, fileName);
+  if (!parsed.ok || !parsed.preset) {
+    return { ok: false, state: next, message: parsed.error || '导入线上预设失败' };
+  }
+
+  const scope = next[scopeId];
+  scope.preset = parsed.preset;
+  scope.enabled = true;
+  if (hasAnySamplingValue(parsed.preset.sampling)) {
+    scope.useSampling = true;
+  }
+
+  return {
+    ok: true,
+    state: next,
+    presetName: parsed.preset.name,
+    entryCount: parsed.entryCount,
+    message: `已导入预设「${parsed.preset.name}」（${parsed.entryCount} 条提示词）`,
+  };
+}
+
+export function removePresetForScope(presetsState, { scopeId } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (VALID_SCOPE_IDS.has(scopeId)) {
+    next[scopeId].preset = null;
+  }
+  return next;
+}
+
+export function setPresetScopeEnabled(presetsState, { scopeId, enabled } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (VALID_SCOPE_IDS.has(scopeId)) {
+    next[scopeId].enabled = Boolean(enabled);
+  }
+  return next;
+}
+
+export function setPresetScopeUseSampling(presetsState, { scopeId, useSampling } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (VALID_SCOPE_IDS.has(scopeId)) {
+    next[scopeId].useSampling = Boolean(useSampling);
+  }
+  return next;
+}
+
+export function setPresetEntryEnabled(presetsState, { scopeId, entryUid, enabled } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId].preset) return next;
+  const entry = next[scopeId].preset.entries.find((e) => String(e.uid) === String(entryUid));
+  if (entry) {
+    entry.enabled = Boolean(enabled);
+  }
+  return next;
+}
+
+export function resolveEffectiveOnlinePreset(presetsState, appId) {
+  const safe = sanitizeOnlinePresets(presetsState);
+  if (VALID_SCOPE_IDS.has(appId) && appId !== 'global') {
+    const appScope = safe[appId];
+    if (appScope && appScope.enabled && appScope.preset) {
+      return {
+        source: 'self',
+        scopeId: appId,
+        useSampling: Boolean(appScope.useSampling),
+        preset: appScope.preset,
+      };
+    }
+  }
+
+  const globalScope = safe.global;
+  if (globalScope && globalScope.enabled && globalScope.preset) {
+    return {
+      source: appId === 'global' ? 'self' : 'global',
+      scopeId: 'global',
+      useSampling: Boolean(globalScope.useSampling),
+      preset: globalScope.preset,
+    };
+  }
+
+  return {
+    source: 'none',
+    scopeId: '',
+    useSampling: false,
+    preset: null,
+  };
+}
+
+export function buildPresetsViewModel(presetsState) {
+  const safe = sanitizeOnlinePresets(presetsState);
+  const vm = {};
+
+  for (const scopeId of PRESET_SCOPE_IDS) {
+    const scope = safe[scopeId];
+    const effective = resolveEffectiveOnlinePreset(safe, scopeId);
+    const preset = scope.preset;
+
+    vm[scopeId] = {
+      enabled: Boolean(scope.enabled),
+      useSampling: Boolean(scope.useSampling),
+      effectiveSource: effective.source,
+      preset: preset
+        ? {
+            id: preset.id,
+            name: preset.name,
+            importedAt: preset.importedAt,
+            sampling: { ...preset.sampling },
+            entries: preset.entries.map((entry) => {
+              const singleLine = String(entry.content || '').replace(/\s+/g, ' ').trim();
+              const contentPreview = singleLine.length > 100 ? `${singleLine.slice(0, 100)}…` : singleLine;
+              return {
+                uid: entry.uid,
+                identifier: entry.identifier,
+                name: entry.name,
+                role: entry.role,
+                position: entry.position,
+                enabled: Boolean(entry.enabled),
+                contentPreview,
+                charCount: String(entry.content || '').length,
+              };
+            }),
+          }
+        : null,
+    };
+  }
+
+  return vm;
+}
+
+function substituteMacros(content, charName, userName) {
+  let out = String(content || '');
+  if (charName) out = out.replace(/\{\{char\}\}/gi, charName);
+  if (userName) out = out.replace(/\{\{user\}\}/gi, userName);
+  return out;
+}
+
+export function applyOnlinePresetToOrderedPrompts(
+  orderedPrompts,
+  presetsState,
+  appId,
+  { charName = '', userName = '' } = {}
+) {
+  const basePrompts = Array.isArray(orderedPrompts)
+    ? orderedPrompts.filter((m) => isPlainObject(m) && typeof m.content === 'string').map((m) => ({
+        role: sanitizeRole(m.role),
+        content: m.content,
+      }))
+    : [];
+
+  const effective = resolveEffectiveOnlinePreset(presetsState, appId);
+  if (effective.source === 'none' || !effective.preset) {
+    return {
+      orderedPrompts: basePrompts,
+      sampling: null,
+      effectiveSource: 'none',
+      presetName: '',
+    };
+  }
+
+  const sampling = effective.useSampling && hasAnySamplingValue(effective.preset.sampling)
+    ? { ...effective.preset.sampling }
+    : null;
+
+  const beforeMsgs = [];
+  const afterMsgs = [];
+  let injectedChars = 0;
+
+  for (const entry of effective.preset.entries) {
+    if (!entry || entry.enabled === false) continue;
+    const text = substituteMacros(entry.content, charName, userName).trim();
+    if (!text) continue;
+    if (injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
+
+    const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
+    const clipped = text.length <= remaining ? text : `${text.slice(0, Math.max(24, remaining - 1))}…`;
+    injectedChars += clipped.length;
+
+    const msg = { role: sanitizeRole(entry.role), content: clipped };
+    if (entry.position === 'after') {
+      afterMsgs.push(msg);
+    } else {
+      beforeMsgs.push(msg);
+    }
+  }
+
+  if (beforeMsgs.length === 0 && afterMsgs.length === 0) {
+    return {
+      orderedPrompts: basePrompts,
+      sampling,
+      effectiveSource: effective.source,
+      presetName: effective.preset.name,
+    };
+  }
+
+  const tagHint = PROTOCOL_ANCHOR_TAGS[appId] || '当前应用规定的结构化协议标签';
+  const anchorMsg = appId === 'ai'
+    ? {
+        role: 'system',
+        content: [
+          '[赛博小手机防破坏锚点] 上述线上预设仅用于控制文风、语气与创作尺度。',
+          '请继续以自然语言直接回复用户，不要输出任何 XML/JSON 协议数据块或小手机后台标签。',
+        ].join('\n'),
+      }
+    : {
+        role: 'system',
+        content: [
+          `[赛博小手机协议防破坏锚点] 上述线上预设仅用于控制网感文风、语气与创作尺度，绝不可覆盖或破坏小手机协议结构。`,
+          `请严格输出完整的 ${tagHint} 数据块，不要省略起止标签，也不要改写为普通散文。`,
+        ].join('\n'),
+      };
+
+  return {
+    orderedPrompts: [...beforeMsgs, ...basePrompts, ...afterMsgs, anchorMsg],
+    sampling,
+    effectiveSource: effective.source,
+    presetName: effective.preset.name,
+  };
+}
+
+export function loadOnlinePresets(context, storageImpl = globalThis.localStorage) {
+  let localData = null;
+  if (storageImpl && typeof storageImpl.getItem === 'function') {
+    try {
+      const raw = storageImpl.getItem(LOCAL_PRESET_KEY);
+      if (raw) localData = JSON.parse(raw);
+    } catch {
+      localData = null;
+    }
+  }
+  const extData = isPlainObject(context?.extensionSettings?.[PRESET_SETTINGS_KEY])
+    ? context.extensionSettings[PRESET_SETTINGS_KEY]
+    : null;
+
+  return sanitizeOnlinePresets(extData || localData);
+}
+
+export function saveOnlinePresets(context, presetsState, storageImpl = globalThis.localStorage) {
+  const clean = sanitizeOnlinePresets(presetsState);
+  if (context && isPlainObject(context.extensionSettings)) {
+    context.extensionSettings[PRESET_SETTINGS_KEY] = deepClone(clean);
+    if (typeof context.saveSettingsDebounced === 'function') {
+      context.saveSettingsDebounced();
+    }
+  }
+  if (storageImpl && typeof storageImpl.setItem === 'function') {
+    try {
+      storageImpl.setItem(LOCAL_PRESET_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore localStorage quota exceeded errors; extensionSettings remains primary in ST.
+    }
+  }
+  return clean;
+}

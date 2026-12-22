@@ -1,0 +1,2736 @@
+import {
+  sanitizeIMessageImageUrl,
+  parseIMessageMoneyContent,
+  parseIMessageMoneyReceipt,
+} from './imessage-protocol.js';
+import {
+  createFreshFacebookState,
+  normalizeFacebookState,
+  applyFacebookPayload,
+  addFacebookPlayerPost,
+  addFacebookPlayerStory,
+  addFacebookPlayerComment,
+  toggleFacebookReaction,
+  applyFacebookRelationAction,
+  markFacebookRead,
+  applyFacebookCacheEdit,
+} from './facebook-protocol.js';
+import {
+  createFreshLiveState,
+  normalizeLiveState,
+  applyLivePayload,
+  applyLiveLobbyPayload,
+  selectLiveRoomState,
+  appendPlayerLiveInteraction,
+  toggleLiveFollowState,
+  incrementLiveLikes,
+  appendLiveShareNotice,
+  updateLiveRoomMeta,
+} from './live-protocol.js';
+import {
+  createFreshXState,
+  normalizeXState,
+  applyXPayload,
+  switchXAccountState,
+  updateXProfileState,
+  publishPlayerXPosts,
+  replyPlayerXPost,
+  interactXPostState,
+  updateXFollowState,
+  markXReadState,
+} from './x-protocol.js';
+import {
+  createFreshWeChatState,
+  normalizeWeChatState,
+  applyWeChatPayload,
+  addPlayerWeChatMoment,
+  toggleWeChatMomentLike,
+  addWeChatMomentComment,
+  deleteWeChatMoment,
+  updateWeChatMomentItem,
+  clearWeChatUnread,
+} from './wechat-protocol.js';
+import {
+  createFreshContactsState,
+  normalizeContactsState,
+  applyContactsPayload,
+  upsertManualContact,
+  deleteContactEntry,
+  updateMyContactCard,
+  clearContactsUnread,
+  setContactsAutoSync,
+} from './contacts-protocol.js';
+import {
+  createFreshAiState,
+  normalizeAiState,
+  createAiThread,
+  selectAiThread,
+  deleteAiThread,
+  setAiModeState,
+  appendUserAiMessage,
+  appendAssistantAiMessage,
+  replaceLastAssistantAiMessage,
+  setAiLastError,
+} from './ai-protocol.js';
+
+export const EXTENSION_SETTINGS_KEY = 'st_cyber_phone';
+export const CHAT_METADATA_KEY = 'cyber_phone';
+export const LOCAL_PREFS_KEY = 'st_cyber_phone_prefs_v1';
+export const PHONE_DATA_EXPORT_FORMAT = 'st-cyber-phone-chat-backup';
+export const SCHEMA_VERSION = 1;
+
+const VALID_THEMES = new Set(['day', 'night']);
+const VALID_LANGUAGES = new Set(['zh', 'en']);
+const VALID_SHELL_MODES = new Set(['auto', 'floating', 'fullscreen']);
+const VALID_SCOPES = new Set(['per_character', 'all']);
+const VALID_REFRESH_TRIGGER_MODES = new Set(['manual_only', 'auto_on_post']);
+const VALID_API_MODES = new Set(['main', 'custom_model', 'proxy_preset']);
+const VALID_AI_API_MODES = new Set(['follow_phone', 'main', 'custom_model', 'proxy_preset']);
+export const DESKTOP_TOGGLEABLE_APPS = Object.freeze(['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai']);
+const VALID_AI_BRANDS = new Set(['chatgpt', 'gemini']);
+const VALID_VERIFY_TYPES = new Set(['gold_v', 'red_v', 'blue_v', 'none']);
+const NON_EMPTY_WEIBO_BADGES = new Set(['爆', '沸', '热', '新']);
+const VALID_ACCOUNT_MODES = new Set(['main', 'alt']);
+const VALID_RELATIONS = new Set(['mutual', 'following', 'follower', 'none']);
+const VALID_IMESSAGE_FILTERS = new Set(['all', 'unread']);
+const VALID_IMESSAGE_MONEY_STATUSES = new Set(['pending', 'accepted', 'returned']);
+const VALID_FORUM_TABS = new Set(['for_you', 'following']);
+
+const MAX_FINGERPRINTS = 200;
+const MAX_POSTS = 80;
+const MAX_HOT_SEARCHES = 15;
+const MAX_CONTACTS = 80;
+const MAX_IMESSAGE_CONTACTS = 50;
+const MAX_IMESSAGE_PER_CONTACT = 80;
+const MAX_FORUM_POSTS = 60;
+const MAX_FORUM_COMMENTS_PER_POST = 120;
+
+let metadataSaveTimer = null;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function clampNumber(value, min, max, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function clampInt(value, min, max, fallback) {
+  return Math.round(clampNumber(value, min, max, fallback));
+}
+
+function clampString(value, maxLen = 200, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  return value.trim().slice(0, maxLen);
+}
+
+export function createDefaultPrefs() {
+  return {
+    theme: 'day',
+    defaultLanguage: 'zh',
+    shellMode: 'auto',
+    orbPosition: { side: 'right', topRatio: 0.72 },
+    enabledScope: 'per_character',
+    enabledCharacters: {},
+    refreshTriggerMode: 'manual_only',
+    injectMainContext: true,
+    apiConfig: {
+      mode: 'main',
+      customModel: '',
+      proxyPreset: '',
+    },
+    aiApiConfig: {
+      mode: 'follow_phone',
+      customModel: '',
+      proxyPreset: '',
+    },
+  };
+}
+
+/**
+ * Strictly allow-list preference keys so API keys, secrets, or tokens
+ * can NEVER be stored in extensionSettings or localStorage.
+ */
+export function sanitizePrefs(raw) {
+  const defaults = createDefaultPrefs();
+  if (!isPlainObject(raw)) return defaults;
+
+  const orbRaw = isPlainObject(raw.orbPosition) ? raw.orbPosition : {};
+  const side = orbRaw.side === 'left' ? 'left' : 'right';
+  const topRatio = clampNumber(orbRaw.topRatio, 0.08, 0.9, defaults.orbPosition.topRatio);
+
+  const enabledCharacters = {};
+  if (isPlainObject(raw.enabledCharacters)) {
+    for (const [key, val] of Object.entries(raw.enabledCharacters)) {
+      if (typeof key === 'string' && key.trim() && typeof val === 'boolean') {
+        enabledCharacters[key.trim().slice(0, 128)] = val;
+      }
+    }
+  }
+
+  const apiRaw = isPlainObject(raw.apiConfig) ? raw.apiConfig : {};
+  const apiMode = VALID_API_MODES.has(apiRaw.mode) ? apiRaw.mode : 'main';
+  const aiApiRaw = isPlainObject(raw.aiApiConfig) ? raw.aiApiConfig : {};
+  const aiApiMode = VALID_AI_API_MODES.has(aiApiRaw.mode) ? aiApiRaw.mode : 'follow_phone';
+
+  return {
+    theme: VALID_THEMES.has(raw.theme) ? raw.theme : defaults.theme,
+    defaultLanguage: VALID_LANGUAGES.has(raw.defaultLanguage) ? raw.defaultLanguage : defaults.defaultLanguage,
+    shellMode: VALID_SHELL_MODES.has(raw.shellMode) ? raw.shellMode : defaults.shellMode,
+    orbPosition: { side, topRatio },
+    enabledScope: VALID_SCOPES.has(raw.enabledScope) ? raw.enabledScope : defaults.enabledScope,
+    enabledCharacters,
+    refreshTriggerMode: VALID_REFRESH_TRIGGER_MODES.has(raw.refreshTriggerMode)
+      ? raw.refreshTriggerMode
+      : defaults.refreshTriggerMode,
+    injectMainContext: raw.injectMainContext !== false,
+    apiConfig: {
+      mode: apiMode,
+      customModel: clampString(apiRaw.customModel, 120, ''),
+      proxyPreset: clampString(apiRaw.proxyPreset, 120, ''),
+    },
+    aiApiConfig: {
+      mode: aiApiMode,
+      customModel: clampString(aiApiRaw.customModel, 120, ''),
+      proxyPreset: clampString(aiApiRaw.proxyPreset, 120, ''),
+    },
+  };
+}
+
+export function createDefaultDesktopState() {
+  return {
+    installedApps: DESKTOP_TOGGLEABLE_APPS.slice(),
+    aiBrand: 'chatgpt',
+  };
+}
+
+export function normalizeDesktopState(raw) {
+  const defaults = createDefaultDesktopState();
+  if (!isPlainObject(raw)) return defaults;
+  const installed = Array.isArray(raw.installedApps)
+    ? DESKTOP_TOGGLEABLE_APPS.filter((id) => raw.installedApps.includes(id))
+    : defaults.installedApps;
+  return {
+    installedApps: installed,
+    aiBrand: VALID_AI_BRANDS.has(raw.aiBrand) ? raw.aiBrand : defaults.aiBrand,
+  };
+}
+
+function normalizeHandleKey(handle) {
+  return String(handle || '').trim().replace(/^@+/, '').toLowerCase();
+}
+
+function normalizeContactRecord(raw, fallbackIndex = 0) {
+  if (!isPlainObject(raw)) return null;
+  const name = clampString(raw.name ?? raw.authorName ?? raw.handle, 48, '');
+  if (!name) return null;
+  const rawHandle = clampString(raw.handle ?? raw.authorHandle, 48, '');
+  const handle = rawHandle
+    ? (rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`)
+    : `@${name.replace(/\s+/g, '')}`;
+  const avatarText = clampString(raw.avatarText, 2, '') || name.slice(0, 1) || '友';
+  const verifyType = VALID_VERIFY_TYPES.has(raw.verifyType) ? raw.verifyType : 'none';
+  const badgeText = clampString(raw.badgeText, 24, '');
+  const bio = clampString(raw.bio, 180, '');
+  const relationNote = clampString(raw.relationNote, 80, '');
+  const followers = clampInt(raw.followers, 0, 999999999, 0);
+  const relation = VALID_RELATIONS.has(raw.relation) ? raw.relation : 'none';
+  const id = clampString(raw.id, 64, '') || `contact_${fallbackIndex}_${name.replace(/\s+/g, '_')}`;
+  return {
+    id,
+    name,
+    handle,
+    avatarText,
+    verifyType,
+    badgeText,
+    bio,
+    relationNote,
+    followers,
+    relation,
+  };
+}
+
+function normalizeContactList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const list = [];
+  const seenIds = new Set();
+  for (let i = 0; i < rawList.length && list.length < MAX_CONTACTS; i += 1) {
+    const item = normalizeContactRecord(rawList[i], i);
+    if (!item || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    list.push(item);
+  }
+  return list;
+}
+
+function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const original = clampString(raw.original, 1500, '');
+  if (!original) return null;
+  const sender = clampString(raw.sender, 48, contactName || '');
+  const side = raw.side === 'me' ? 'me' : 'other';
+  const time = clampString(raw.time, 48, 'Today') || 'Today';
+  const translation = clampString(raw.translation, 1500, '');
+  const id = clampString(raw.id, 80, '') || `im_${fallbackIdx}_${side}_${time.replace(/\s+/g, '_')}`;
+  const rawMoneyStatus = typeof raw.moneyStatus === 'string' ? raw.moneyStatus.trim() : '';
+  const parsedMoney = parseIMessageMoneyContent(original);
+  const moneyStatus = VALID_IMESSAGE_MONEY_STATUSES.has(rawMoneyStatus)
+    ? rawMoneyStatus
+    : (parsedMoney.isMoney ? (parsedMoney.inlineStatus || 'pending') : '');
+  return {
+    id,
+    sender: sender || contactName || (side === 'me' ? '我' : 'iMessage'),
+    side,
+    time,
+    original,
+    translation,
+    imageUrl: sanitizeIMessageImageUrl(raw.imageUrl),
+    moneyStatus,
+    pending: raw.pending === true,
+  };
+}
+
+function normalizeIMessageContact(raw) {
+  if (!isPlainObject(raw)) return null;
+  const name = clampString(raw.name, 48, '');
+  if (!name) return null;
+  const rawMsgs = Array.isArray(raw.messages) ? raw.messages : [];
+  const messages = [];
+  const seenMsgIds = new Set();
+  for (let i = 0; i < rawMsgs.length; i += 1) {
+    const item = normalizeIMessageItem(rawMsgs[i], name, i);
+    if (!item || seenMsgIds.has(item.id)) continue;
+    seenMsgIds.add(item.id);
+    messages.push(item);
+  }
+  const cappedMessages = messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  const lastMsg = cappedMessages.length > 0 ? cappedMessages[cappedMessages.length - 1] : null;
+  const translatedMessageIds = Array.isArray(raw.translatedMessageIds)
+    ? [...new Set(raw.translatedMessageIds.filter((id) => typeof id === 'string' && id))].slice(-MAX_IMESSAGE_PER_CONTACT)
+    : [];
+
+  return {
+    name,
+    time: clampString(raw.time, 48, lastMsg?.time || 'Today') || lastMsg?.time || 'Today',
+    original: clampString(raw.original, 600, lastMsg?.original || ''),
+    translation: clampString(raw.translation, 600, lastMsg?.translation || ''),
+    unread: raw.unread === true,
+    translatedMessageIds,
+    messages: cappedMessages,
+  };
+}
+
+function normalizeIMessageState(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawContacts = Array.isArray(src.contacts) ? src.contacts : [];
+  const contacts = [];
+  const seenNames = new Set();
+  for (let i = 0; i < rawContacts.length && contacts.length < MAX_IMESSAGE_CONTACTS; i += 1) {
+    const contact = normalizeIMessageContact(rawContacts[i]);
+    if (!contact || seenNames.has(contact.name)) continue;
+    seenNames.add(contact.name);
+    contacts.push(contact);
+  }
+  const activeContact = clampString(src.activeContact, 48, '');
+  const unreadCount = contacts.filter((c) => c.unread).length;
+  return {
+    activeContact: activeContact && seenNames.has(activeContact) ? activeContact : activeContact,
+    filter: VALID_IMESSAGE_FILTERS.has(src.filter) ? src.filter : 'all',
+    unreadCount,
+    lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : null,
+    contacts,
+  };
+}
+
+function normalizeForumComment(raw, fallbackIdx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const body = clampString(raw.body, 2000, '');
+  if (!body) return null;
+  const id = clampString(raw.id, 64, '') || `fc_${fallbackIdx}`;
+  const parentRaw = raw.parent === null || raw.parent === undefined ? null : clampString(String(raw.parent), 64, '');
+  const parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
+  const voteDir = raw.voteDir === 1 ? 1 : (raw.voteDir === -1 ? -1 : 0);
+  return {
+    id,
+    parent,
+    author: clampString(raw.author, 48, 'u/anonymous') || 'u/anonymous',
+    time: clampString(raw.time, 32, 'now') || 'now',
+    votes: clampString(String(raw.votes ?? '0'), 24, '0') || '0',
+    voteDir,
+    body,
+  };
+}
+
+function normalizeForumPost(raw, fallbackIdx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const title = clampString(raw.title, 400, '');
+  if (!title) return null;
+  const id = clampString(raw.id, 64, '') || `fp_${fallbackIdx}`;
+  const rawCommunity = clampString(raw.community, 64, 'r/CpopGossip') || 'r/CpopGossip';
+  const community = /^r\//i.test(rawCommunity) ? rawCommunity : `r/${rawCommunity.replace(/^\/+/, '')}`;
+  const rawComments = Array.isArray(raw.comments) ? raw.comments : [];
+  const comments = [];
+  const seenC = new Set();
+  for (let i = 0; i < rawComments.length && comments.length < MAX_FORUM_COMMENTS_PER_POST; i += 1) {
+    const c = normalizeForumComment(rawComments[i], i);
+    if (!c || seenC.has(c.id)) continue;
+    seenC.add(c.id);
+    comments.push(c);
+  }
+  const voteDir = raw.voteDir === 1 ? 1 : (raw.voteDir === -1 ? -1 : 0);
+  return {
+    id,
+    community,
+    author: clampString(raw.author, 48, 'u/anonymous') || 'u/anonymous',
+    time: clampString(raw.time, 32, 'now') || 'now',
+    votes: clampString(String(raw.votes ?? '0'), 24, '0') || '0',
+    voteDir,
+    commentCount: clampString(String(raw.commentCount ?? comments.length), 24, String(comments.length)),
+    title,
+    body: clampString(raw.body, 4000, ''),
+    commentsLoaded: Boolean(raw.commentsLoaded || comments.length > 0),
+    comments,
+  };
+}
+
+function normalizeForumState(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawPosts = Array.isArray(src.posts) ? src.posts : [];
+  const posts = [];
+  const seenIds = new Set();
+  for (let i = 0; i < rawPosts.length && posts.length < MAX_FORUM_POSTS; i += 1) {
+    const p = normalizeForumPost(rawPosts[i], i);
+    if (!p || seenIds.has(p.id)) continue;
+    seenIds.add(p.id);
+    posts.push(p);
+  }
+  const joinedCommunities = Array.isArray(src.joinedCommunities)
+    ? [...new Set(src.joinedCommunities.map((c) => clampString(c, 64, '')).filter(Boolean))].slice(0, 40)
+    : ['r/CpopGossip', 'r/Cdrama'];
+  const activePostId = clampString(src.activePostId, 64, '');
+  return {
+    activePostId: activePostId && seenIds.has(activePostId) ? activePostId : '',
+    tab: VALID_FORUM_TABS.has(src.tab) ? src.tab : 'for_you',
+    searchQuery: clampString(src.searchQuery, 120, ''),
+    joinedCommunities,
+    unreadCount: clampInt(src.unreadCount, 0, 99, 0),
+    lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : null,
+    posts,
+  };
+}
+
+export function createDefaultChatState() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    processedFingerprints: [],
+    desktop: createDefaultDesktopState(),
+    apps: {
+      weibo: {
+        activeAccount: 'main',
+        accounts: {
+          main: {
+            handle: '',
+            verifyType: 'none',
+            verifyLabel: '',
+            bio: '',
+            followers: 0,
+            following: 12,
+            followerDeltaText: '',
+            initializedFromPersona: false,
+          },
+          alt: {
+            handle: '吃瓜不吐籽儿_99',
+            verifyType: 'none',
+            verifyLabel: '匿名吃瓜小号',
+            bio: '纯路人吃瓜，勿扒',
+            followers: 12,
+            following: 68,
+            followerDeltaText: '',
+          },
+        },
+        contacts: {
+          main: [],
+          alt: [],
+        },
+        recentRelationLog: '',
+        hotSearches: [],
+        posts: [],
+        unreadCount: 0,
+        lastSummary: '',
+        lastError: null,
+      },
+      imessage: {
+        activeContact: '',
+        filter: 'all',
+        unreadCount: 0,
+        lastError: null,
+        contacts: [],
+      },
+      forum: {
+        activePostId: '',
+        tab: 'for_you',
+        searchQuery: '',
+        joinedCommunities: ['r/CpopGossip', 'r/Cdrama'],
+        unreadCount: 0,
+        lastError: null,
+        posts: [],
+      },
+      facebook: createFreshFacebookState('玩家'),
+      live: createFreshLiveState(''),
+      x: createFreshXState('玩家'),
+      wechat: createFreshWeChatState(),
+      contacts: createFreshContactsState('玩家'),
+      ai: createFreshAiState(),
+    },
+  };
+}
+
+function stripWeiboHashWrap(value) {
+  return clampString(value, 80, '').replace(/^#+|#+$/g, '').trim();
+}
+
+function wrapWeiboTopicTag(value) {
+  const clean = stripWeiboHashWrap(value);
+  return clean ? `#${clean}#` : '';
+}
+
+function repairWeiboHotSearches(rawHotSearches, rawPosts) {
+  if (!Array.isArray(rawHotSearches) || rawHotSearches.length === 0) return [];
+
+  // 1. Extract ordered unique valid `#话题#` tags from posts (`topicTag` and `content`)
+  const postHashtags = [];
+  const seenPostTags = new Set();
+  const addPostTag = (rawTopic) => {
+    const clean = stripWeiboHashWrap(rawTopic);
+    if (!clean || clean.length < 2 || NON_EMPTY_WEIBO_BADGES.has(clean)) return;
+    const wrapped = `#${clean}#`;
+    if (seenPostTags.has(wrapped)) return;
+    seenPostTags.add(wrapped);
+    postHashtags.push(wrapped);
+  };
+
+  if (Array.isArray(rawPosts)) {
+    const hashRe = /#([^#\n]{2,48})#/g;
+    for (const post of rawPosts) {
+      if (!isPlainObject(post)) continue;
+      for (const field of [post.topicTag, post.content]) {
+        if (typeof field !== 'string' || !field.trim()) continue;
+        hashRe.lastIndex = 0;
+        let match;
+        let matchedAny = false;
+        while ((match = hashRe.exec(field)) !== null) {
+          matchedAny = true;
+          addPostTag(match[1]);
+        }
+        if (!matchedAny && field === post.topicTag) {
+          addPostTag(field);
+        }
+      }
+    }
+  }
+
+  // 2. Collect already-valid tags from rawHotSearches so backfilling never duplicates
+  const capped = rawHotSearches.slice(0, MAX_HOT_SEARCHES);
+  const usedTags = new Set();
+  for (const item of capped) {
+    if (!isPlainObject(item)) continue;
+    const stripped = stripWeiboHashWrap(item.tag);
+    if (stripped && !NON_EMPTY_WEIBO_BADGES.has(stripped)) {
+      usedTags.add(`#${stripped}#`);
+    }
+  }
+
+  let backfillIdx = 0;
+  const takeUnusedPostTag = () => {
+    while (backfillIdx < postHashtags.length) {
+      const candidate = postHashtags[backfillIdx];
+      backfillIdx += 1;
+      if (!usedTags.has(candidate)) {
+        usedTags.add(candidate);
+        return candidate;
+      }
+    }
+    return '';
+  };
+
+  // 3. Repair corrupted entries and preserve valid ones
+  const emitted = new Set();
+  const repaired = [];
+  for (const item of capped) {
+    if (!isPlainObject(item)) continue;
+    const strippedTag = stripWeiboHashWrap(item.tag);
+    const candBadge = stripWeiboHashWrap(item.badge ?? item.label ?? item.flag ?? '');
+    const badge = NON_EMPTY_WEIBO_BADGES.has(candBadge)
+      ? candBadge
+      : (NON_EMPTY_WEIBO_BADGES.has(strippedTag) ? strippedTag : '');
+
+    let resolvedTag = '';
+    if (!strippedTag || NON_EMPTY_WEIBO_BADGES.has(strippedTag)) {
+      for (const alt of [item.title, item.topic, item.keyword, item.word, item.name]) {
+        const cleanAlt = stripWeiboHashWrap(alt);
+        if (cleanAlt && !NON_EMPTY_WEIBO_BADGES.has(cleanAlt)) {
+          resolvedTag = `#${cleanAlt}#`;
+          break;
+        }
+      }
+      if (!resolvedTag) {
+        resolvedTag = takeUnusedPostTag();
+      }
+      if (!resolvedTag) continue;
+    } else {
+      resolvedTag = wrapWeiboTopicTag(strippedTag);
+    }
+
+    if (!resolvedTag || emitted.has(resolvedTag)) continue;
+    emitted.add(resolvedTag);
+    usedTags.add(resolvedTag);
+
+    repaired.push({
+      rank: repaired.length + 1,
+      tag: resolvedTag,
+      heat: clampString(item.heat ?? item.hotness ?? '', 24, ''),
+      badge,
+    });
+  }
+
+  return repaired.map((item, idx) => ({ ...item, rank: idx + 1 }));
+}
+
+export function normalizeChatState(raw) {
+  const defaults = createDefaultChatState();
+  if (!isPlainObject(raw)) return defaults;
+
+  const rawWeibo = isPlainObject(raw.apps?.weibo) ? raw.apps.weibo : {};
+  const rawMain = isPlainObject(rawWeibo.accounts?.main) ? rawWeibo.accounts.main : {};
+  const rawAlt = isPlainObject(rawWeibo.accounts?.alt) ? rawWeibo.accounts.alt : {};
+
+  const fingerprints = Array.isArray(raw.processedFingerprints)
+    ? raw.processedFingerprints.filter((item) => typeof item === 'string' && item).slice(-MAX_FINGERPRINTS)
+    : [];
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    processedFingerprints: fingerprints,
+    desktop: normalizeDesktopState(raw.desktop),
+    apps: {
+      weibo: {
+        activeAccount: VALID_ACCOUNT_MODES.has(rawWeibo.activeAccount) ? rawWeibo.activeAccount : 'main',
+        accounts: {
+          main: {
+            handle: clampString(rawMain.handle, 48, ''),
+            verifyType: VALID_VERIFY_TYPES.has(rawMain.verifyType) ? rawMain.verifyType : 'none',
+            verifyLabel: clampString(rawMain.verifyLabel, 48, ''),
+            bio: clampString(rawMain.bio, 180, ''),
+            followers: clampInt(rawMain.followers, 0, 999999999, 0),
+            following: clampInt(rawMain.following, 0, 9999999, 12),
+            followerDeltaText: clampString(rawMain.followerDeltaText, 32, ''),
+            initializedFromPersona: Boolean(rawMain.initializedFromPersona),
+          },
+          alt: {
+            handle: clampString(rawAlt.handle, 48, defaults.apps.weibo.accounts.alt.handle) || defaults.apps.weibo.accounts.alt.handle,
+            verifyType: VALID_VERIFY_TYPES.has(rawAlt.verifyType) ? rawAlt.verifyType : 'none',
+            verifyLabel: clampString(rawAlt.verifyLabel, 48, defaults.apps.weibo.accounts.alt.verifyLabel),
+            bio: clampString(rawAlt.bio, 180, defaults.apps.weibo.accounts.alt.bio),
+            followers: clampInt(rawAlt.followers, 0, 999999999, defaults.apps.weibo.accounts.alt.followers),
+            following: clampInt(rawAlt.following, 0, 9999999, defaults.apps.weibo.accounts.alt.following),
+            followerDeltaText: clampString(rawAlt.followerDeltaText, 32, ''),
+          },
+        },
+        contacts: {
+          main: normalizeContactList(rawWeibo.contacts?.main),
+          alt: normalizeContactList(rawWeibo.contacts?.alt),
+        },
+        recentRelationLog: clampString(rawWeibo.recentRelationLog, 200, ''),
+        hotSearches: repairWeiboHotSearches(rawWeibo.hotSearches, rawWeibo.posts),
+        posts: Array.isArray(rawWeibo.posts)
+          ? deepClone(rawWeibo.posts.slice(0, MAX_POSTS))
+          : [],
+        unreadCount: clampInt(rawWeibo.unreadCount, 0, 99, 0),
+        lastSummary: clampString(rawWeibo.lastSummary, 400, ''),
+        lastError: typeof rawWeibo.lastError === 'string' ? rawWeibo.lastError.slice(0, 300) : null,
+      },
+      imessage: normalizeIMessageState(raw.apps?.imessage),
+      forum: normalizeForumState(raw.apps?.forum),
+      facebook: normalizeFacebookState(raw.apps?.facebook),
+      live: normalizeLiveState(raw.apps?.live),
+      x: normalizeXState(raw.apps?.x),
+      wechat: normalizeWeChatState(raw.apps?.wechat),
+      contacts: normalizeContactsState(raw.apps?.contacts),
+      ai: normalizeAiState(raw.apps?.ai),
+    },
+  };
+}
+
+export function getCharacterKey(context) {
+  if (!context) return '';
+  if (context.groupId) return `group:${String(context.groupId)}`;
+  const charId = context.characterId;
+  const charObj = Array.isArray(context.characters) && charId !== undefined && charId !== null
+    ? context.characters[charId]
+    : null;
+  if (charObj?.avatar) return `char:${String(charObj.avatar)}`;
+  if (charObj?.name) return `char_name:${String(charObj.name)}`;
+  if (context.name2) return `char_name:${String(context.name2)}`;
+  return '';
+}
+
+export function isEnabledForCharacter(prefs, charKey) {
+  const safePrefs = sanitizePrefs(prefs);
+  if (charKey && typeof safePrefs.enabledCharacters[charKey] === 'boolean') {
+    return safePrefs.enabledCharacters[charKey];
+  }
+  return safePrefs.enabledScope === 'all';
+}
+
+export function loadPrefs(context, storageImpl = globalThis.localStorage) {
+  let localData = null;
+  if (storageImpl && typeof storageImpl.getItem === 'function') {
+    try {
+      const raw = storageImpl.getItem(LOCAL_PREFS_KEY);
+      if (raw) localData = JSON.parse(raw);
+    } catch {
+      localData = null;
+    }
+  }
+  const extData = isPlainObject(context?.extensionSettings?.[EXTENSION_SETTINGS_KEY])
+    ? context.extensionSettings[EXTENSION_SETTINGS_KEY]
+    : null;
+
+  // Prefer extensionSettings when present, filling missing fields from localStorage mirror.
+  const merged = {
+    ...(isPlainObject(localData) ? localData : {}),
+    ...(isPlainObject(extData) ? extData : {}),
+    orbPosition: {
+      ...(isPlainObject(localData?.orbPosition) ? localData.orbPosition : {}),
+      ...(isPlainObject(extData?.orbPosition) ? extData.orbPosition : {}),
+    },
+    apiConfig: {
+      ...(isPlainObject(localData?.apiConfig) ? localData.apiConfig : {}),
+      ...(isPlainObject(extData?.apiConfig) ? extData.apiConfig : {}),
+    },
+    enabledCharacters: {
+      ...(isPlainObject(localData?.enabledCharacters) ? localData.enabledCharacters : {}),
+      ...(isPlainObject(extData?.enabledCharacters) ? extData.enabledCharacters : {}),
+    },
+  };
+  return sanitizePrefs(merged);
+}
+
+export function savePrefs(context, prefs, storageImpl = globalThis.localStorage) {
+  const clean = sanitizePrefs(prefs);
+  if (context && isPlainObject(context.extensionSettings)) {
+    context.extensionSettings[EXTENSION_SETTINGS_KEY] = deepClone(clean);
+    if (typeof context.saveSettingsDebounced === 'function') {
+      context.saveSettingsDebounced();
+    }
+  }
+  if (storageImpl && typeof storageImpl.setItem === 'function') {
+    try {
+      storageImpl.setItem(LOCAL_PREFS_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+  return clean;
+}
+
+export function loadChatState(context) {
+  const raw = context?.chatMetadata?.[CHAT_METADATA_KEY];
+  return normalizeChatState(raw);
+}
+
+export function saveChatState(context, chatState, { immediate = false, debounceMs = 250 } = {}) {
+  const normalized = normalizeChatState(chatState);
+  if (!context || !isPlainObject(context.chatMetadata)) {
+    return normalized;
+  }
+  context.chatMetadata[CHAT_METADATA_KEY] = deepClone(normalized);
+
+  if (typeof context.saveMetadata === 'function') {
+    if (metadataSaveTimer !== null) {
+      clearTimeout(metadataSaveTimer);
+      metadataSaveTimer = null;
+    }
+    if (immediate) {
+      Promise.resolve(context.saveMetadata()).catch(() => {});
+    } else {
+      metadataSaveTimer = setTimeout(() => {
+        metadataSaveTimer = null;
+        Promise.resolve(context.saveMetadata()).catch(() => {});
+      }, debounceMs);
+    }
+  }
+  return normalized;
+}
+
+export function cancelPendingMetadataSave() {
+  if (metadataSaveTimer !== null) {
+    clearTimeout(metadataSaveTimer);
+    metadataSaveTimer = null;
+  }
+}
+
+export function parseFollowerDelta(deltaText) {
+  if (typeof deltaText !== 'string') return 0;
+  const trimmed = deltaText.trim().replace(/,/g, '');
+  if (!trimmed) return 0;
+  const wanMatch = trimmed.match(/^([+-]?\d+(?:\.\d+)?)\s*万$/);
+  if (wanMatch) {
+    const num = Number(wanMatch[1]);
+    return Number.isFinite(num) ? Math.round(num * 10000) : 0;
+  }
+  const plainMatch = trimmed.match(/^([+-]?\d+)$/);
+  if (plainMatch) {
+    const num = Number(plainMatch[1]);
+    return Number.isFinite(num) ? Math.round(num) : 0;
+  }
+  return 0;
+}
+
+export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', options = {}) {
+  const next = normalizeChatState(chatState);
+  if (!isPlainObject(parsedData)) {
+    return { state: next, applied: false, addedPosts: 0, addedComments: 0, addedContacts: 0, profileInitialized: false };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return { state: next, applied: false, addedPosts: 0, addedComments: 0, addedContacts: 0, profileInitialized: false };
+  }
+
+  const weibo = next.apps.weibo;
+  let profileInitialized = false;
+  let addedPosts = 0;
+  let addedComments = 0;
+  let addedContacts = 0;
+
+  // 1. User Persona auto-init for main account
+  if (isPlainObject(parsedData.userProfileInit)) {
+    const main = weibo.accounts.main;
+    if (!main.initializedFromPersona || options.forceProfileInit) {
+      const init = parsedData.userProfileInit;
+      if (init.handle) main.handle = init.handle;
+      if (VALID_VERIFY_TYPES.has(init.verifyType)) main.verifyType = init.verifyType;
+      if (init.verifyLabel) main.verifyLabel = init.verifyLabel;
+      if (init.bio) main.bio = init.bio;
+      if (typeof init.followers === 'number' && Number.isFinite(init.followers)) {
+        main.followers = clampInt(init.followers, 0, 999999999, main.followers);
+      }
+      if (typeof init.following === 'number' && Number.isFinite(init.following)) {
+        main.following = clampInt(init.following, 0, 9999999, main.following);
+      }
+      main.initializedFromPersona = true;
+      profileInitialized = true;
+    }
+  }
+
+  // 2. Follower delta text (and numeric adjustment if not initialized in same step)
+  if (typeof parsedData.followerDeltaText === 'string' && parsedData.followerDeltaText.trim()) {
+    weibo.accounts.main.followerDeltaText = parsedData.followerDeltaText.trim().slice(0, 32);
+    if (!profileInitialized) {
+      const delta = parseFollowerDelta(parsedData.followerDeltaText);
+      if (delta !== 0) {
+        weibo.accounts.main.followers = Math.max(0, weibo.accounts.main.followers + delta);
+      }
+    }
+  }
+
+  // 3. Hot searches merge/replace
+  if (Array.isArray(parsedData.hotSearches) && parsedData.hotSearches.length > 0) {
+    if (parsedData.hotSearches.length >= 3) {
+      weibo.hotSearches = deepClone(parsedData.hotSearches.slice(0, MAX_HOT_SEARCHES)).map((item, idx) => ({
+        ...item,
+        rank: idx + 1,
+      }));
+    } else {
+      const byTag = new Map();
+      const combined = [...parsedData.hotSearches, ...weibo.hotSearches];
+      const merged = [];
+      for (const item of combined) {
+        if (!item?.tag || byTag.has(item.tag)) continue;
+        byTag.set(item.tag, true);
+        merged.push(deepClone(item));
+        if (merged.length >= MAX_HOT_SEARCHES) break;
+      }
+      weibo.hotSearches = merged.map((item, idx) => ({ ...item, rank: idx + 1 }));
+    }
+  }
+
+  const appendUniqueWeiboComments = (targetPost, commentsList) => {
+    if (!targetPost || !Array.isArray(commentsList) || commentsList.length === 0) return;
+    if (!Array.isArray(targetPost.comments)) targetPost.comments = [];
+    for (const comment of commentsList) {
+      if (!comment || !comment.content) continue;
+      const duplicate = targetPost.comments.some(
+        (c) => c.id === comment.id || (c.authorName === comment.authorName && c.content === comment.content)
+      );
+      if (duplicate) continue;
+      const { postId: _ignoredPostId, ...cleanComment } = comment;
+      targetPost.comments.push(deepClone(cleanComment));
+      targetPost.commentsCount = Math.max(
+        clampInt(targetPost.commentsCount, 0, 99999999, 0) + 1,
+        targetPost.comments.length
+      );
+      addedComments += 1;
+    }
+  };
+
+  // 4. Prepend unique new posts (and merge incremental comments onto already-existing posts)
+  if (Array.isArray(parsedData.newPosts) && parsedData.newPosts.length > 0) {
+    const postsById = new Map(weibo.posts.map((p) => [p.id, p]));
+    const postsBySig = new Map(weibo.posts.map((p) => [`${p.authorName}::${p.content}`, p]));
+    const freshPosts = [];
+
+    for (const post of parsedData.newPosts) {
+      if (!post || !post.id) continue;
+      const sig = post.content ? `${post.authorName}::${post.content}` : '';
+      const existing = postsById.get(post.id) || (sig ? postsBySig.get(sig) : null);
+      if (existing) {
+        if (Array.isArray(post.comments) && post.comments.length > 0) {
+          appendUniqueWeiboComments(existing, post.comments);
+        }
+        continue;
+      }
+      if (!post.content) continue;
+      const cloned = deepClone(post);
+      postsById.set(cloned.id, cloned);
+      postsBySig.set(sig, cloned);
+      freshPosts.push(cloned);
+      addedPosts += 1;
+    }
+
+    if (freshPosts.length > 0) {
+      weibo.posts = [...freshPosts, ...weibo.posts].slice(0, MAX_POSTS);
+    }
+  }
+
+  // 5. Append new comments onto matching posts
+  if (Array.isArray(parsedData.newComments) && parsedData.newComments.length > 0) {
+    for (const comment of parsedData.newComments) {
+      if (!comment || !comment.content) continue;
+      let targetPost = weibo.posts.find((p) => p.id === comment.postId);
+      if (!targetPost && (comment.postId === 'latest' || options.fallbackToLatestPost) && weibo.posts.length > 0) {
+        targetPost = weibo.posts[0];
+      }
+      if (!targetPost) continue;
+      appendUniqueWeiboComments(targetPost, [comment]);
+    }
+  }
+
+  // 5b. Upsert optional contacts into contacts[accountMode || 'main']
+  if (Array.isArray(parsedData.contacts) && parsedData.contacts.length > 0) {
+    for (let i = 0; i < parsedData.contacts.length; i += 1) {
+      const rawContact = parsedData.contacts[i];
+      if (!isPlainObject(rawContact)) continue;
+      const targetMode = VALID_ACCOUNT_MODES.has(rawContact.accountMode)
+        ? rawContact.accountMode
+        : (VALID_ACCOUNT_MODES.has(options.defaultContactAccountMode) ? options.defaultContactAccountMode : 'main');
+      const normalized = normalizeContactRecord(rawContact, i);
+      if (!normalized) continue;
+
+      const list = weibo.contacts[targetMode];
+      const existing = list.find(
+        (c) => c.id === normalized.id || c.name === normalized.name || (normalized.handle && normalizeHandleKey(c.handle) === normalizeHandleKey(normalized.handle))
+      );
+
+      if (existing) {
+        // Preserve manual edits if already present; always honor explicit relation update
+        if (!existing.handle && normalized.handle) existing.handle = normalized.handle;
+        if (!existing.avatarText && normalized.avatarText) existing.avatarText = normalized.avatarText;
+        if (existing.verifyType === 'none' && normalized.verifyType !== 'none') existing.verifyType = normalized.verifyType;
+        if (!existing.badgeText && normalized.badgeText) existing.badgeText = normalized.badgeText;
+        if (!existing.bio && normalized.bio) existing.bio = normalized.bio;
+        if (!existing.relationNote && normalized.relationNote) existing.relationNote = normalized.relationNote;
+        if (normalized.followers > 0 && existing.followers === 0) existing.followers = normalized.followers;
+        if (VALID_RELATIONS.has(rawContact.relation)) {
+          existing.relation = normalized.relation;
+        }
+      } else {
+        list.push(normalized);
+        if (list.length > MAX_CONTACTS) {
+          weibo.contacts[targetMode] = list.slice(0, MAX_CONTACTS);
+        }
+        addedContacts += 1;
+      }
+    }
+  }
+
+  // 6. Summary, unread badge, error reset, fingerprint tracking
+  if (typeof parsedData.summary === 'string' && parsedData.summary.trim()) {
+    weibo.lastSummary = parsedData.summary.trim().slice(0, 400);
+  }
+  weibo.lastError = null;
+
+  if (!options.isOpen) {
+    const unreadDelta = addedPosts > 0 ? addedPosts : (addedComments > 0 ? 1 : 0);
+    weibo.unreadCount = Math.min(99, (weibo.unreadCount || 0) + unreadDelta);
+  }
+
+  if (cleanFingerprint) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: true,
+    addedPosts,
+    addedComments,
+    addedContacts,
+    profileInitialized,
+  };
+}
+
+export function switchWeiboAccount(chatState, accountMode) {
+  const next = normalizeChatState(chatState);
+  if (VALID_ACCOUNT_MODES.has(accountMode)) {
+    next.apps.weibo.activeAccount = accountMode;
+  }
+  return next;
+}
+
+export function updateWeiboProfile(chatState, accountMode, patch) {
+  const next = normalizeChatState(chatState);
+  const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : 'main';
+  if (!isPlainObject(patch)) return next;
+
+  const target = next.apps.weibo.accounts[mode];
+  if (typeof patch.handle === 'string') target.handle = clampString(patch.handle, 48, target.handle);
+  if (VALID_VERIFY_TYPES.has(patch.verifyType)) target.verifyType = patch.verifyType;
+  if (typeof patch.verifyLabel === 'string') target.verifyLabel = clampString(patch.verifyLabel, 48, '');
+  if (typeof patch.bio === 'string') target.bio = clampString(patch.bio, 180, '');
+  if (patch.followers !== undefined) {
+    target.followers = clampInt(patch.followers, 0, 999999999, target.followers);
+  }
+  if (patch.following !== undefined) {
+    target.following = clampInt(patch.following, 0, 9999999, target.following);
+  }
+  if (mode === 'main') {
+    target.initializedFromPersona = true;
+  }
+  return next;
+}
+
+export function togglePostLike(chatState, postId) {
+  const next = normalizeChatState(chatState);
+  const post = next.apps.weibo.posts.find((p) => p.id === postId);
+  if (!post) return next;
+  if (post.likedByMe) {
+    post.likedByMe = false;
+    post.likes = Math.max(0, clampInt(post.likes, 0, 99999999, 0) - 1);
+  } else {
+    post.likedByMe = true;
+    post.likes = clampInt(post.likes, 0, 99999999, 0) + 1;
+  }
+  return next;
+}
+
+export function appendPlayerPost(chatState, { content, topicTag = '', accountMode = 'main', fallbackUserName = '我' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanContent = clampString(content, 1200, '');
+  if (!cleanContent) return { state: next, post: null };
+
+  const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : next.apps.weibo.activeAccount;
+  const account = next.apps.weibo.accounts[mode];
+  const authorName = account.handle || (mode === 'alt' ? '吃瓜不吐籽儿_99' : fallbackUserName);
+  const normalizedTopic = topicTag
+    ? (topicTag.startsWith('#') && topicTag.endsWith('#') ? topicTag : `#${topicTag.replace(/^#+|#+$/g, '')}#`)
+    : '';
+
+  const post = {
+    id: `player_post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    authorName,
+    authorHandle: `@${authorName.replace(/\s+/g, '')}`,
+    avatarText: authorName.slice(0, 1) || '我',
+    verifyType: account.verifyType === 'none' ? 'passerby' : account.verifyType,
+    badgeText: account.verifyLabel || (mode === 'alt' ? '吃瓜小号' : '我'),
+    createdAtLabel: '刚刚',
+    topicTag: normalizedTopic,
+    content: cleanContent,
+    reposts: 0,
+    commentsCount: 0,
+    likes: 0,
+    likedByMe: false,
+    isPlayerPost: true,
+    accountMode: mode,
+    comments: [],
+  };
+
+  next.apps.weibo.posts = [post, ...next.apps.weibo.posts].slice(0, MAX_POSTS);
+  return { state: next, post };
+}
+
+export function appendPlayerComment(chatState, { postId, content, accountMode = 'main', fallbackUserName = '我' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanContent = clampString(content, 600, '');
+  if (!cleanContent || !postId) return { state: next, comment: null, targetPost: null };
+
+  const targetPost = next.apps.weibo.posts.find((p) => p.id === postId);
+  if (!targetPost) return { state: next, comment: null, targetPost: null };
+
+  const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : next.apps.weibo.activeAccount;
+  const account = next.apps.weibo.accounts[mode];
+  const authorName = account.handle || (mode === 'alt' ? '吃瓜不吐籽儿_99' : fallbackUserName);
+
+  const comment = {
+    id: `player_c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    authorName,
+    badgeText: mode === 'alt' ? '小号' : (account.verifyLabel ? '本人' : '我'),
+    content: cleanContent,
+    likes: 0,
+    isPlayerReply: true,
+  };
+
+  if (!Array.isArray(targetPost.comments)) targetPost.comments = [];
+  targetPost.comments.push(comment);
+  targetPost.commentsCount = Math.max(
+    clampInt(targetPost.commentsCount, 0, 99999999, 0) + 1,
+    targetPost.comments.length
+  );
+
+  return { state: next, comment, targetPost };
+}
+
+export function clearUnreadCount(chatState) {
+  const next = normalizeChatState(chatState);
+  next.apps.weibo.unreadCount = 0;
+  return next;
+}
+
+export function updateContactRelation(chatState, { contactId, accountMode, nextRelation } = {}) {
+  const next = normalizeChatState(chatState);
+  const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : next.apps.weibo.activeAccount;
+  if (!contactId || !VALID_RELATIONS.has(nextRelation)) {
+    return { state: next, contact: null, prevRelation: null, nextRelation: null, actionDesc: '', verb: '' };
+  }
+
+  const list = next.apps.weibo.contacts[mode];
+  const contact = list.find((item) => item.id === contactId);
+  if (!contact) {
+    return { state: next, contact: null, prevRelation: null, nextRelation: null, actionDesc: '', verb: '' };
+  }
+
+  const prevRelation = contact.relation;
+  contact.relation = nextRelation;
+
+  const wasFollowing = prevRelation === 'mutual' || prevRelation === 'following';
+  const nowFollowing = nextRelation === 'mutual' || nextRelation === 'following';
+  if (!wasFollowing && nowFollowing) {
+    next.apps.weibo.accounts[mode].following = clampInt(
+      next.apps.weibo.accounts[mode].following + 1,
+      0,
+      9999999,
+      1
+    );
+  } else if (wasFollowing && !nowFollowing) {
+    next.apps.weibo.accounts[mode].following = Math.max(
+      0,
+      clampInt(next.apps.weibo.accounts[mode].following, 0, 9999999, 0) - 1
+    );
+  }
+
+  let verb = '调整了关注';
+  if (prevRelation === 'follower' && nextRelation === 'mutual') {
+    verb = '回关';
+  } else if (wasFollowing && !nowFollowing) {
+    verb = '取关';
+  } else if (!wasFollowing && nowFollowing) {
+    verb = '关注';
+  }
+
+  const actionDesc = mode === 'alt'
+    ? (verb === '关注' ? `小号悄悄关注了 @${contact.name}` : `小号刚刚${verb}了 @${contact.name}`)
+    : `大号刚刚${verb}了 @${contact.name}`;
+
+  next.apps.weibo.recentRelationLog = clampString(actionDesc, 200, '');
+
+  return {
+    state: next,
+    contact: deepClone(contact),
+    prevRelation,
+    nextRelation,
+    actionDesc,
+    verb,
+  };
+}
+
+export function addManualContact(
+  chatState,
+  { accountMode, name, handle = '', verifyType = 'none', badgeText = '', bio = '', relationNote = '', relation = 'following', followers = 0 } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : next.apps.weibo.activeAccount;
+  const cleanName = clampString(name, 48, '');
+  if (!cleanName) {
+    return { state: next, contact: null, duplicated: false };
+  }
+
+  const cleanHandle = clampString(handle, 48, '');
+  const normalizedHandle = cleanHandle
+    ? (cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`)
+    : `@${cleanName.replace(/\s+/g, '')}`;
+  const handleKey = normalizeHandleKey(normalizedHandle);
+  const safeVerify = VALID_VERIFY_TYPES.has(verifyType) ? verifyType : 'none';
+  const safeRelation = VALID_RELATIONS.has(relation) ? relation : 'following';
+
+  const list = next.apps.weibo.contacts[mode];
+  const existing = list.find(
+    (c) => c.name === cleanName || (handleKey && normalizeHandleKey(c.handle) === handleKey)
+  );
+
+  if (existing) {
+    const prevFollowing = existing.relation === 'mutual' || existing.relation === 'following';
+    const nextFollowing = safeRelation === 'mutual' || safeRelation === 'following';
+    if (cleanHandle) existing.handle = normalizedHandle;
+    if (safeVerify !== 'none') existing.verifyType = safeVerify;
+    if (badgeText) existing.badgeText = clampString(badgeText, 24, '');
+    if (bio) existing.bio = clampString(bio, 180, '');
+    if (relationNote) existing.relationNote = clampString(relationNote, 80, '');
+    if (followers > 0) existing.followers = clampInt(followers, 0, 999999999, existing.followers);
+    existing.relation = safeRelation;
+    if (!prevFollowing && nextFollowing) {
+      next.apps.weibo.accounts[mode].following += 1;
+    } else if (prevFollowing && !nextFollowing) {
+      next.apps.weibo.accounts[mode].following = Math.max(0, next.apps.weibo.accounts[mode].following - 1);
+    }
+    return { state: next, contact: deepClone(existing), duplicated: true };
+  }
+
+  const contact = {
+    id: `contact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    handle: normalizedHandle,
+    avatarText: cleanName.slice(0, 1) || '友',
+    verifyType: safeVerify,
+    badgeText: clampString(badgeText, 24, ''),
+    bio: clampString(bio, 180, ''),
+    relationNote: clampString(relationNote, 80, ''),
+    followers: clampInt(followers, 0, 999999999, 0),
+    relation: safeRelation,
+  };
+
+  next.apps.weibo.contacts[mode] = [contact, ...list].slice(0, MAX_CONTACTS);
+  if (safeRelation === 'mutual' || safeRelation === 'following') {
+    next.apps.weibo.accounts[mode].following = clampInt(
+      next.apps.weibo.accounts[mode].following + 1,
+      0,
+      9999999,
+      1
+    );
+  }
+  return { state: next, contact: deepClone(contact), duplicated: false };
+}
+
+function ensureIMessageContactRecord(imState, name) {
+  let contact = imState.contacts.find((c) => c.name === name);
+  if (!contact) {
+    contact = {
+      name,
+      time: 'Today',
+      original: '',
+      translation: '',
+      unread: false,
+      translatedMessageIds: [],
+      messages: [],
+    };
+    imState.contacts.unshift(contact);
+  }
+  return contact;
+}
+
+function moveIMessageContactToFront(imState, name) {
+  const idx = imState.contacts.findIndex((c) => c.name === name);
+  if (idx > 0) {
+    const [item] = imState.contacts.splice(idx, 1);
+    imState.contacts.unshift(item);
+  }
+  if (imState.contacts.length > MAX_IMESSAGE_CONTACTS) {
+    imState.contacts = imState.contacts.slice(0, MAX_IMESSAGE_CONTACTS);
+  }
+}
+
+function mergeSingleIMessageChat(contact, incomingMessages, { commitPending = false } = {}) {
+  const adoptedIds = new Set();
+  const enrichedIncoming = incomingMessages.map((m) => ({ ...m }));
+
+  for (const incoming of enrichedIncoming) {
+    for (const cached of contact.messages) {
+      if (
+        cached.pending
+        && !adoptedIds.has(cached.id)
+        && cached.side === incoming.side
+        && cached.original === incoming.original
+      ) {
+        adoptedIds.add(cached.id);
+        if (!sanitizeIMessageImageUrl(incoming.imageUrl) && sanitizeIMessageImageUrl(cached.imageUrl)) {
+          incoming.imageUrl = sanitizeIMessageImageUrl(cached.imageUrl);
+        }
+        if (!incoming.moneyStatus && cached.moneyStatus) {
+          incoming.moneyStatus = cached.moneyStatus;
+        }
+        break;
+      }
+    }
+  }
+
+  const existingCommitted = contact.messages.filter((m) => !m.pending);
+  const remainingPending = contact.messages.filter((m) => m.pending && !adoptedIds.has(m.id));
+  const shouldCommitRemaining = Boolean(
+    commitPending || enrichedIncoming.some((m) => m.side !== 'me')
+  );
+
+  // Merge existing committed history + incoming AI messages without losing history (cap 80).
+  const merged = [];
+  const seenIds = new Set();
+  const seenSigs = new Set();
+
+  const pushUnique = (msg) => {
+    const clean = normalizeIMessageItem(msg, contact.name, merged.length);
+    if (!clean) return false;
+    const sig = `${clean.side}\u001f${clean.time}\u001f${clean.original}`;
+    if (seenIds.has(clean.id) || seenSigs.has(sig)) return false;
+    seenIds.add(clean.id);
+    seenSigs.add(sig);
+    merged.push(clean);
+    return true;
+  };
+
+  for (const m of existingCommitted) pushUnique(m);
+  if (shouldCommitRemaining && remainingPending.length > 0) {
+    for (const m of remainingPending) {
+      pushUnique({ ...m, pending: false });
+    }
+  }
+  let added = 0;
+  for (const m of enrichedIncoming) {
+    if (pushUnique({ ...m, pending: false })) added += 1;
+  }
+  if (!shouldCommitRemaining && remainingPending.length > 0) {
+    for (const m of remainingPending) pushUnique(m);
+  }
+
+  // Flip the most recent unsettled player money card when the other side sends a receipt
+  for (const m of enrichedIncoming) {
+    if (m.side === 'me') continue;
+    const receipt = parseIMessageMoneyReceipt(m.original);
+    if (!receipt.isReceipt) continue;
+    let targetIdx = -1;
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const candidate = merged[i];
+      if (candidate.side !== 'me') continue;
+      if (candidate.moneyStatus === 'accepted' || candidate.moneyStatus === 'returned') continue;
+      const money = parseIMessageMoneyContent(candidate.original);
+      if (!money.isMoney) continue;
+      if (targetIdx < 0) targetIdx = i;
+      if (money.kind === receipt.kind) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx >= 0) {
+      merged[targetIdx].moneyStatus = receipt.action;
+    }
+  }
+
+  contact.messages = merged.slice(-MAX_IMESSAGE_PER_CONTACT);
+  if (contact.messages.length > 0) {
+    const last = contact.messages[contact.messages.length - 1];
+    contact.time = last.time;
+    contact.original = last.original;
+    contact.translation = last.translation;
+  }
+  return added;
+}
+
+export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '', options = {}) {
+  const next = normalizeChatState(chatState);
+  const blocks = Array.isArray(parsedOrBlocks)
+    ? parsedOrBlocks.filter(isPlainObject)
+    : (isPlainObject(parsedOrBlocks) ? [parsedOrBlocks] : []);
+
+  if (blocks.length === 0) {
+    return { state: next, applied: false, addedMessages: 0, updatedContacts: 0 };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return { state: next, applied: false, addedMessages: 0, updatedContacts: 0 };
+  }
+
+  const im = next.apps.imessage;
+  let addedMessages = 0;
+  let updatedContacts = 0;
+
+  for (const block of blocks) {
+    if (block.page === 'home' && Array.isArray(block.items)) {
+      const incomingOrder = [];
+      for (const item of block.items) {
+        if (!item?.name) continue;
+        const contact = ensureIMessageContactRecord(im, item.name);
+        incomingOrder.push(item.name);
+
+        const changed = contact.original !== item.original
+          || contact.time !== item.time
+          || contact.translation !== item.translation;
+        const pendingMsgs = contact.messages.filter((m) => m.pending);
+        const latestPending = pendingMsgs.length > 0 ? pendingMsgs[pendingMsgs.length - 1] : null;
+
+        if (latestPending && latestPending.original === item.original) {
+          for (const p of pendingMsgs) p.pending = false;
+        }
+
+        if (item.original && (changed || contact.messages.length === 0)) {
+          const added = mergeSingleIMessageChat(contact, [
+            {
+              id: `preview_${item.name}_${item.time}_${item.original.slice(0, 24)}`,
+              sender: item.name,
+              side: 'other',
+              time: item.time,
+              original: item.original,
+              translation: item.translation || '',
+              pending: false,
+            },
+          ]);
+          addedMessages += added;
+        }
+        contact.time = item.time || contact.time;
+        contact.original = item.original || contact.original;
+        contact.translation = item.translation ?? contact.translation;
+        const viewingThisContact = Boolean(
+          options.isOpen && options.activeScreen === 'imessage' && im.activeContact === contact.name
+        );
+        contact.unread = viewingThisContact ? false : Boolean(item.unread);
+        updatedContacts += 1;
+      }
+
+      if (incomingOrder.length > 0) {
+        const ordered = [];
+        for (const name of incomingOrder) {
+          const found = im.contacts.find((c) => c.name === name);
+          if (found && !ordered.includes(found)) ordered.push(found);
+        }
+        for (const c of im.contacts) {
+          if (!ordered.includes(c)) ordered.push(c);
+        }
+        im.contacts = ordered.slice(0, MAX_IMESSAGE_CONTACTS);
+      }
+    } else if (block.page === 'chat' && block.contact) {
+      const contact = ensureIMessageContactRecord(im, block.contact);
+      const incoming = Array.isArray(block.messages) ? block.messages : [];
+      const added = mergeSingleIMessageChat(contact, incoming, {
+        commitPending: Boolean(options.commitPending),
+      });
+      addedMessages += added;
+      updatedContacts += 1;
+      moveIMessageContactToFront(im, contact.name);
+
+      const viewingThisContact = Boolean(
+        options.isOpen && options.activeScreen === 'imessage' && im.activeContact === contact.name
+      );
+      const hasIncomingOther = incoming.some((m) => m.side !== 'me');
+      if (viewingThisContact) {
+        contact.unread = false;
+      } else if (added > 0 && hasIncomingOther) {
+        contact.unread = true;
+      }
+    }
+  }
+
+  im.unreadCount = im.contacts.filter((c) => c.unread).length;
+  im.lastError = null;
+
+  if (cleanFingerprint) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: true,
+    addedMessages,
+    updatedContacts,
+  };
+}
+
+export function selectIMessageContact(chatState, contactName) {
+  const next = normalizeChatState(chatState);
+  const cleanName = clampString(contactName, 48, '');
+  next.apps.imessage.activeContact = cleanName;
+  if (cleanName) {
+    const contact = next.apps.imessage.contacts.find((c) => c.name === cleanName);
+    if (contact) contact.unread = false;
+  }
+  next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
+  return next;
+}
+
+export function setIMessageFilter(chatState, filter) {
+  const next = normalizeChatState(chatState);
+  next.apps.imessage.filter = VALID_IMESSAGE_FILTERS.has(filter) ? filter : 'all';
+  return next;
+}
+
+export function markAllIMessageRead(chatState) {
+  const next = normalizeChatState(chatState);
+  for (const contact of next.apps.imessage.contacts) {
+    contact.unread = false;
+  }
+  next.apps.imessage.unreadCount = 0;
+  return next;
+}
+
+export function resolveIMessageMoney(
+  chatState,
+  { contactName = '', messageId = '', action = '', fallbackUserName = '我' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanContact = clampString(contactName, 48, '');
+  const cleanMsgId = clampString(messageId, 80, '');
+  const cleanAction = String(action || '').trim().toLowerCase();
+  const resolvedAction = (cleanAction === 'accept' || cleanAction === 'accepted')
+    ? 'accepted'
+    : ((cleanAction === 'return' || cleanAction === 'returned') ? 'returned' : '');
+
+  if (!cleanContact || !cleanMsgId || !resolvedAction) {
+    return { state: next, updated: false, status: '' };
+  }
+
+  const contact = next.apps.imessage.contacts.find((c) => c.name === cleanContact);
+  if (!contact || !Array.isArray(contact.messages)) {
+    return { state: next, updated: false, status: '' };
+  }
+
+  const targetMsg = contact.messages.find((m) => m.id === cleanMsgId);
+  if (!targetMsg) {
+    return { state: next, updated: false, status: '' };
+  }
+
+  const parsedMoney = parseIMessageMoneyContent(targetMsg.original);
+  if (!parsedMoney.isMoney) {
+    return { state: next, updated: false, status: '' };
+  }
+
+  if (targetMsg.moneyStatus === 'accepted' || targetMsg.moneyStatus === 'returned') {
+    return { state: next, updated: false, status: targetMsg.moneyStatus };
+  }
+
+  targetMsg.moneyStatus = resolvedAction;
+
+  const receiptText = resolvedAction === 'returned'
+    ? `[已退回｜${parsedMoney.displayAmount}]`
+    : (parsedMoney.kind === 'redpacket'
+      ? `[已领红包｜${parsedMoney.displayAmount}]`
+      : `[已收款｜${parsedMoney.displayAmount}]`);
+
+  const receiptMsg = {
+    id: `im_rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    sender: clampString(fallbackUserName, 48, '我') || '我',
+    side: 'me',
+    time: 'Now',
+    original: receiptText,
+    translation: '',
+    imageUrl: '',
+    moneyStatus: '',
+    pending: false,
+  };
+
+  contact.messages.push(receiptMsg);
+  if (contact.messages.length > MAX_IMESSAGE_PER_CONTACT) {
+    contact.messages = contact.messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  }
+  contact.time = 'Now';
+  contact.original = receiptText;
+  contact.translation = '';
+  contact.unread = false;
+  next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
+
+  return { state: next, updated: true, status: resolvedAction };
+}
+
+export function createIMessageContact(chatState, { name } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanName = clampString(name, 48, '');
+  if (!cleanName) return { state: next, contact: null, created: false };
+
+  let existing = next.apps.imessage.contacts.find((c) => c.name === cleanName);
+  const created = !existing;
+  if (!existing) {
+    existing = ensureIMessageContactRecord(next.apps.imessage, cleanName);
+  }
+  existing.unread = false;
+  moveIMessageContactToFront(next.apps.imessage, cleanName);
+  next.apps.imessage.activeContact = cleanName;
+  next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
+  return { state: next, contact: deepClone(existing), created };
+}
+
+export function toggleIMessageTranslation(chatState, { contactName, messageId } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
+  const cleanId = clampString(messageId, 80, '');
+  if (!cleanContact || !cleanId) return next;
+
+  const contact = next.apps.imessage.contacts.find((c) => c.name === cleanContact);
+  if (!contact) return next;
+
+  const idx = contact.translatedMessageIds.indexOf(cleanId);
+  if (idx >= 0) {
+    contact.translatedMessageIds.splice(idx, 1);
+  } else {
+    contact.translatedMessageIds.push(cleanId);
+  }
+  return next;
+}
+
+export function resetAllIMessageTranslations(chatState) {
+  const next = normalizeChatState(chatState);
+  for (const contact of next.apps.imessage.contacts) {
+    contact.translatedMessageIds = [];
+  }
+  return next;
+}
+
+export function appendPendingIMessage(
+  chatState,
+  { contactName, parts = [], isFaceTime = false, fallbackUserName = '我' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
+  if (!cleanContact) return { state: next, messages: [] };
+
+  const normalizedParts = (Array.isArray(parts) ? parts : [])
+    .map((p) => {
+      if (typeof p === 'string') {
+        const text = clampString(p, 1500, '');
+        return text ? { text, imageUrl: '' } : null;
+      }
+      if (isPlainObject(p)) {
+        const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
+        const text = clampString(p.text ?? p.original ?? '', 1500, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
+        return text ? { text, imageUrl } : null;
+      }
+      return null;
+    })
+    .filter(Boolean);
+
+  if (normalizedParts.length === 0 && !isFaceTime) {
+    return { state: next, messages: [] };
+  }
+
+  const contact = ensureIMessageContactRecord(next.apps.imessage, cleanContact);
+  const nowLabel = 'Now';
+  const appended = [];
+
+  for (let i = 0; i < normalizedParts.length; i += 1) {
+    const parsedMoney = parseIMessageMoneyContent(normalizedParts[i].text);
+    const msg = {
+      id: `local_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      sender: fallbackUserName || '我',
+      side: 'me',
+      time: nowLabel,
+      original: normalizedParts[i].text,
+      translation: '',
+      imageUrl: normalizedParts[i].imageUrl,
+      moneyStatus: parsedMoney.isMoney ? (parsedMoney.inlineStatus || 'pending') : '',
+      pending: true,
+    };
+    contact.messages.push(msg);
+    appended.push(msg);
+  }
+
+  if (isFaceTime && normalizedParts.length === 0) {
+    const ftMsg = {
+      id: `local_ft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sender: fallbackUserName || '我',
+      side: 'me',
+      time: nowLabel,
+      original: `发起了对 ${cleanContact} 的 FaceTime`,
+      translation: '',
+      imageUrl: '',
+      pending: true,
+    };
+    contact.messages.push(ftMsg);
+    appended.push(ftMsg);
+  }
+
+  contact.messages = contact.messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  const last = contact.messages[contact.messages.length - 1];
+  if (last) {
+    contact.time = last.time;
+    contact.original = last.original;
+    contact.translation = last.translation;
+  }
+  contact.unread = false;
+  moveIMessageContactToFront(next.apps.imessage, cleanContact);
+  next.apps.imessage.activeContact = cleanContact;
+  next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
+
+  return { state: next, messages: deepClone(appended) };
+}
+
+function adjustVoteString(votesStr, delta) {
+  if (!delta) return String(votesStr ?? '0');
+  const raw = String(votesStr ?? '0').trim();
+  if (/^-?\d+$/.test(raw)) {
+    return String(Number(raw) + delta);
+  }
+  return raw;
+}
+
+export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', options = {}) {
+  const next = normalizeChatState(chatState);
+  if (!isPlainObject(parsedPayload)) {
+    return { state: next, applied: false, addedPosts: 0, updatedDetailPosts: 0 };
+  }
+
+  const homes = Array.isArray(parsedPayload.homes) ? parsedPayload.homes : [];
+  const detailPosts = Array.isArray(parsedPayload.posts) ? parsedPayload.posts : [];
+  if (homes.length === 0 && detailPosts.length === 0) {
+    return { state: next, applied: false, addedPosts: 0, updatedDetailPosts: 0 };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return { state: next, applied: false, addedPosts: 0, updatedDetailPosts: 0 };
+  }
+
+  const forum = next.apps.forum;
+  let addedPosts = 0;
+  let updatedDetailPosts = 0;
+
+  // 1. Merge <reddit_home> feed posts
+  for (const home of homes) {
+    const incomingList = Array.isArray(home?.posts) ? home.posts : [];
+    const freshOnes = [];
+    for (let i = 0; i < incomingList.length; i += 1) {
+      const normalized = normalizeForumPost(incomingList[i], i);
+      if (!normalized) continue;
+      const existing = forum.posts.find((p) => p.id === normalized.id);
+      if (existing) {
+        existing.community = normalized.community || existing.community;
+        existing.author = normalized.author || existing.author;
+        existing.time = normalized.time || existing.time;
+        existing.votes = normalized.votes || existing.votes;
+        existing.commentCount = normalized.commentCount || existing.commentCount;
+        existing.title = normalized.title || existing.title;
+        if (normalized.body) existing.body = normalized.body;
+      } else {
+        freshOnes.push(normalized);
+        addedPosts += 1;
+      }
+    }
+    if (freshOnes.length > 0) {
+      forum.posts = [...freshOnes, ...forum.posts].slice(0, MAX_FORUM_POSTS);
+    }
+  }
+
+  // 2. Merge <reddit_post> detail posts with full comment trees
+  for (let i = 0; i < detailPosts.length; i += 1) {
+    const normalized = normalizeForumPost({ ...detailPosts[i], commentsLoaded: true }, i);
+    if (!normalized) continue;
+    const existingIdx = forum.posts.findIndex((p) => p.id === normalized.id);
+    if (existingIdx >= 0) {
+      const existing = forum.posts[existingIdx];
+      const prevVoteByCommentId = new Map(existing.comments.map((c) => [c.id, c.voteDir]));
+      normalized.voteDir = existing.voteDir;
+      normalized.comments = normalized.comments.map((c) => ({
+        ...c,
+        voteDir: prevVoteByCommentId.get(c.id) ?? c.voteDir,
+      }));
+      forum.posts[existingIdx] = normalized;
+    } else {
+      forum.posts = [normalized, ...forum.posts].slice(0, MAX_FORUM_POSTS);
+      addedPosts += 1;
+    }
+    updatedDetailPosts += 1;
+    if (options.selectDetailPost) {
+      forum.activePostId = normalized.id;
+    }
+  }
+
+  forum.lastError = null;
+  if (!(options.isOpen && options.activeScreen === 'forum')) {
+    const unreadDelta = addedPosts > 0 ? addedPosts : (updatedDetailPosts > 0 ? 1 : 0);
+    forum.unreadCount = Math.min(99, (forum.unreadCount || 0) + unreadDelta);
+  }
+
+  if (cleanFingerprint) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: true,
+    addedPosts,
+    updatedDetailPosts,
+  };
+}
+
+export function selectForumPost(chatState, postId = '') {
+  const next = normalizeChatState(chatState);
+  const cleanId = clampString(postId, 64, '');
+  if (!cleanId) {
+    next.apps.forum.activePostId = '';
+    return next;
+  }
+  const exists = next.apps.forum.posts.some((p) => p.id === cleanId);
+  if (exists) {
+    next.apps.forum.activePostId = cleanId;
+    next.apps.forum.unreadCount = 0;
+  }
+  return next;
+}
+
+export function voteForum(chatState, { postId, commentId = '', dir = 0 } = {}) {
+  const next = normalizeChatState(chatState);
+  const post = next.apps.forum.posts.find((p) => p.id === postId);
+  if (!post) return next;
+  const nextDir = dir === 1 ? 1 : (dir === -1 ? -1 : 0);
+
+  if (commentId) {
+    const comment = post.comments.find((c) => c.id === commentId);
+    if (!comment) return next;
+    const prevDir = comment.voteDir || 0;
+    comment.voteDir = nextDir;
+    comment.votes = adjustVoteString(comment.votes, nextDir - prevDir);
+    return next;
+  }
+
+  const prevDir = post.voteDir || 0;
+  post.voteDir = nextDir;
+  post.votes = adjustVoteString(post.votes, nextDir - prevDir);
+  return next;
+}
+
+export function toggleJoinForumCommunity(chatState, { community = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const raw = clampString(community, 64, '');
+  if (!raw) return { state: next, joined: false, community: '' };
+  const cleanCommunity = /^r\//i.test(raw) ? raw : `r/${raw.replace(/^\/+/, '')}`;
+  const list = next.apps.forum.joinedCommunities;
+  const idx = list.indexOf(cleanCommunity);
+  let joined = false;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    joined = false;
+  } else {
+    list.push(cleanCommunity);
+    joined = true;
+  }
+  return { state: next, joined, community: cleanCommunity };
+}
+
+export function appendPlayerForumPost(
+  chatState,
+  { community = 'r/CpopGossip', title = '', body = '', fallbackUserName = 'player' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanTitle = clampString(title, 400, '');
+  if (!cleanTitle) return { state: next, post: null };
+  const rawComm = clampString(community, 64, 'r/CpopGossip') || 'r/CpopGossip';
+  const cleanCommunity = /^r\//i.test(rawComm) ? rawComm : `r/${rawComm.replace(/^\/+/, '')}`;
+  const authorSlug = String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') || 'player';
+
+  const post = {
+    id: `fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    community: cleanCommunity,
+    author: `u/${authorSlug}`,
+    time: 'just now',
+    votes: '1',
+    voteDir: 1,
+    commentCount: '0',
+    title: cleanTitle,
+    body: clampString(body, 4000, ''),
+    commentsLoaded: true,
+    comments: [],
+  };
+
+  next.apps.forum.posts = [post, ...next.apps.forum.posts].slice(0, MAX_FORUM_POSTS);
+  next.apps.forum.activePostId = post.id;
+  if (!next.apps.forum.joinedCommunities.includes(cleanCommunity)) {
+    next.apps.forum.joinedCommunities.push(cleanCommunity);
+  }
+  return { state: next, post: deepClone(post) };
+}
+
+export function appendPlayerForumReply(
+  chatState,
+  { postId, parentCommentId = null, content = '', fallbackUserName = 'player' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanContent = clampString(content, 2000, '');
+  if (!postId || !cleanContent) {
+    return { state: next, comment: null, targetPost: null, targetAuthor: '' };
+  }
+  const targetPost = next.apps.forum.posts.find((p) => p.id === postId);
+  if (!targetPost) {
+    return { state: next, comment: null, targetPost: null, targetAuthor: '' };
+  }
+
+  const parentId = parentCommentId && String(parentCommentId).trim() !== '-'
+    ? String(parentCommentId).trim()
+    : null;
+  const parentComment = parentId ? targetPost.comments.find((c) => c.id === parentId) : null;
+  const targetAuthor = parentComment ? parentComment.author : targetPost.author;
+  const authorSlug = String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') || 'player';
+
+  const comment = {
+    id: `fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    parent: parentComment ? parentComment.id : null,
+    author: `u/${authorSlug}`,
+    time: 'just now',
+    votes: '1',
+    voteDir: 1,
+    body: cleanContent,
+  };
+
+  targetPost.comments.push(comment);
+  targetPost.comments = targetPost.comments.slice(-MAX_FORUM_COMMENTS_PER_POST);
+  targetPost.commentsLoaded = true;
+  if (/^\d+$/.test(String(targetPost.commentCount || ''))) {
+    targetPost.commentCount = String(Math.max(Number(targetPost.commentCount) + 1, targetPost.comments.length));
+  } else if (!targetPost.commentCount) {
+    targetPost.commentCount = String(targetPost.comments.length);
+  }
+
+  return {
+    state: next,
+    comment: deepClone(comment),
+    targetPost: deepClone(targetPost),
+    targetAuthor,
+  };
+}
+
+export function clearForumUnread(chatState) {
+  const next = normalizeChatState(chatState);
+  next.apps.forum.unreadCount = 0;
+  return next;
+}
+
+export function mergeFacebookUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { viewerName = '玩家', request = null, strict = false } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return {
+      state: next,
+      applied: false,
+      addedPosts: [],
+      addedComments: [],
+      addedNotifications: [],
+      updatedProfiles: [],
+      skippedEvents: 0,
+    };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return {
+      state: next,
+      applied: false,
+      addedPosts: [],
+      addedComments: [],
+      addedNotifications: [],
+      updatedProfiles: [],
+      skippedEvents: 0,
+    };
+  }
+
+  const res = applyFacebookPayload(next.apps.facebook, extracted, {
+    viewerName,
+    request,
+    strict,
+  });
+
+  next.apps.facebook = res.state;
+  next.apps.facebook.lastError = null;
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedPosts: res.addedPosts,
+    addedComments: res.addedComments,
+    addedNotifications: res.addedNotifications,
+    updatedProfiles: res.updatedProfiles,
+    skippedEvents: res.skippedEvents,
+  };
+}
+
+export function publishPlayerFacebook(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  if (payload?.storyMode) {
+    const res = addFacebookPlayerStory(next.apps.facebook, payload);
+    next.apps.facebook = res.state;
+    return { state: next, story: res.story, post: null };
+  }
+  const res = addFacebookPlayerPost(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return { state: next, post: res.post, story: null };
+}
+
+export function commentPlayerFacebook(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = addFacebookPlayerComment(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return { state: next, comment: res.comment, post: res.post };
+}
+
+export function reactFacebookContent(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = toggleFacebookReaction(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return next;
+}
+
+export function updateFacebookRelationState(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = applyFacebookRelationAction(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return { state: next, person: res.person, previousRelation: res.previousRelation };
+}
+
+export function markFacebookNotificationsRead(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = markFacebookRead(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return next;
+}
+
+export function editFacebookCacheState(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = applyFacebookCacheEdit(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return next;
+}
+
+export function mergeLiveUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { charName = '', userName = '我', isOpen = false, activeScreen = '' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return {
+      state: next,
+      applied: false,
+      addedScenes: 0,
+      addedComments: 0,
+      addedGifts: 0,
+    };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return {
+      state: next,
+      applied: false,
+      addedScenes: 0,
+      addedComments: 0,
+      addedGifts: 0,
+    };
+  }
+
+  const res = applyLivePayload(next.apps.live, extracted, { charName, userName });
+  next.apps.live = res.state;
+  next.apps.live.lastError = null;
+
+  if (res.applied && !(isOpen && activeScreen === 'live')) {
+    const delta = res.addedGifts > 0
+      ? res.addedGifts
+      : res.addedScenes > 0
+        ? res.addedScenes
+        : res.addedComments > 0
+          ? 1
+          : 0;
+    next.apps.live.unreadCount = Math.min(99, (next.apps.live.unreadCount || 0) + delta);
+  }
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedScenes: res.addedScenes,
+    addedComments: res.addedComments,
+    addedGifts: res.addedGifts,
+  };
+}
+
+export function sendPlayerLiveInteraction(chatState, { userName = '我', text = '', giftId = '', qty = 1 } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = appendPlayerLiveInteraction(next.apps.live, { userName, text, giftId, qty });
+  next.apps.live = res.state;
+  return { state: next, gift: res.gift, comment: res.comment };
+}
+
+export function togglePlayerLiveFollow(chatState, { userName = '我', followed } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = toggleLiveFollowState(next.apps.live, { userName, followed });
+  next.apps.live = res.state;
+  return next;
+}
+
+export function likePlayerLiveRoom(chatState, countDelta = 1) {
+  const next = normalizeChatState(chatState);
+  const res = incrementLiveLikes(next.apps.live, countDelta);
+  next.apps.live = res.state;
+  return next;
+}
+
+export function sharePlayerLiveRoom(chatState, { userName = '我' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = appendLiveShareNotice(next.apps.live, { userName });
+  next.apps.live = res.state;
+  return next;
+}
+
+export function setPlayerLiveRoomStatus(chatState, { status, ambientOn, streamerName, title } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateLiveRoomMeta(next.apps.live, { status, ambientOn, streamerName, title });
+  next.apps.live = res.state;
+  return next;
+}
+
+export function clearLiveUnread(chatState) {
+  const next = normalizeChatState(chatState);
+  next.apps.live.unreadCount = 0;
+  return next;
+}
+
+export function mergeXUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { userName = '玩家' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return {
+      state: next,
+      applied: false,
+      addedPosts: 0,
+      addedReplies: 0,
+      addedTrends: 0,
+      addedNotifications: 0,
+    };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return {
+      state: next,
+      applied: false,
+      addedPosts: 0,
+      addedReplies: 0,
+      addedTrends: 0,
+      addedNotifications: 0,
+    };
+  }
+
+  const res = applyXPayload(next.apps.x, extracted, { userName });
+  next.apps.x = res.state;
+  next.apps.x.lastError = null;
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedPosts: res.addedPosts,
+    addedReplies: res.addedReplies,
+    addedTrends: res.addedTrends,
+    addedNotifications: res.addedNotifications,
+  };
+}
+
+export function switchXAccount(chatState, accountMode = 'main') {
+  const next = normalizeChatState(chatState);
+  const res = switchXAccountState(next.apps.x, accountMode);
+  next.apps.x = res.state;
+  return next;
+}
+
+export function updateXProfile(chatState, { accountMode = 'main', patch = {} } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateXProfileState(next.apps.x, { accountMode, patch });
+  next.apps.x = res.state;
+  return next;
+}
+
+export function publishPlayerX(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = publishPlayerXPosts(next.apps.x, payload);
+  next.apps.x = res.state;
+  return { state: next, posts: res.posts };
+}
+
+export function replyPlayerX(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = replyPlayerXPost(next.apps.x, payload);
+  next.apps.x = res.state;
+  return { state: next, reply: res.reply, post: res.post };
+}
+
+export function interactPlayerX(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = interactXPostState(next.apps.x, payload);
+  next.apps.x = res.state;
+  return next;
+}
+
+export function updatePlayerXFollow(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateXFollowState(next.apps.x, payload);
+  next.apps.x = res.state;
+  return { state: next, profile: res.profile };
+}
+
+export function markPlayerXNotificationsRead(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = markXReadState(next.apps.x, payload);
+  next.apps.x = res.state;
+  return next;
+}
+
+export function toggleDesktopAppState(chatState, { appId, installed } = {}) {
+  const next = normalizeChatState(chatState);
+  if (!DESKTOP_TOGGLEABLE_APPS.includes(appId)) return next;
+  const set = new Set(next.desktop.installedApps);
+  if (installed) set.add(appId);
+  else set.delete(appId);
+  next.desktop.installedApps = DESKTOP_TOGGLEABLE_APPS.filter((id) => set.has(id));
+  return next;
+}
+
+export function selectDesktopAiBrandState(chatState, { brand, installed = true } = {}) {
+  const next = normalizeChatState(chatState);
+  next.desktop.aiBrand = brand === 'gemini' ? 'gemini' : 'chatgpt';
+  const set = new Set(next.desktop.installedApps);
+  if (installed) set.add('ai');
+  else set.delete('ai');
+  next.desktop.installedApps = DESKTOP_TOGGLEABLE_APPS.filter((id) => set.has(id));
+  return next;
+}
+
+export function isDesktopAppInstalled(chatState, appId) {
+  const next = normalizeChatState(chatState);
+  return next.desktop.installedApps.includes(appId);
+}
+
+export function createPlayerAiThread(chatState, options = {}) {
+  const next = normalizeChatState(chatState);
+  const res = createAiThread(next.apps.ai, options);
+  next.apps.ai = res.state;
+  return { state: next, threadId: res.threadId };
+}
+
+export function selectPlayerAiThread(chatState, target) {
+  const next = normalizeChatState(chatState);
+  const res = selectAiThread(next.apps.ai, target);
+  next.apps.ai = res.state;
+  return { state: next, changed: res.changed };
+}
+
+export function deletePlayerAiThread(chatState, target) {
+  const next = normalizeChatState(chatState);
+  const res = deleteAiThread(next.apps.ai, target);
+  next.apps.ai = res.state;
+  return { state: next, deletedId: res.deletedId };
+}
+
+export function setPlayerAiMode(chatState, mode) {
+  const next = normalizeChatState(chatState);
+  const res = setAiModeState(next.apps.ai, mode);
+  next.apps.ai = res.state;
+  return { state: next, mode: res.mode };
+}
+
+export function appendPlayerAiMessage(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = appendUserAiMessage(next.apps.ai, payload);
+  next.apps.ai = res.state;
+  return { state: next, threadId: res.threadId, message: res.message, applied: res.applied };
+}
+
+export function appendAssistantAiReply(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = appendAssistantAiMessage(next.apps.ai, payload);
+  next.apps.ai = res.state;
+  return { state: next, threadId: res.threadId, message: res.message, applied: res.applied };
+}
+
+export function replaceAssistantAiReply(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = replaceLastAssistantAiMessage(next.apps.ai, payload);
+  next.apps.ai = res.state;
+  return { state: next, threadId: res.threadId, message: res.message, applied: res.applied };
+}
+
+export function setAiChatError(chatState, errorInput) {
+  const next = normalizeChatState(chatState);
+  const res = setAiLastError(next.apps.ai, errorInput);
+  next.apps.ai = res.state;
+  return next;
+}
+
+export function mergeLiveLobbyUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { charName = '', direction = undefined, isOpen = false, activeScreen = '' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return { state: next, applied: false, addedRooms: 0, totalRooms: next.apps.live.rooms.length };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return { state: next, applied: false, addedRooms: 0, totalRooms: next.apps.live.rooms.length };
+  }
+
+  const res = applyLiveLobbyPayload(next.apps.live, extracted, { charName, direction });
+  next.apps.live = res.state;
+  next.apps.live.lastError = null;
+
+  if (res.applied && !(isOpen && activeScreen === 'live')) {
+    next.apps.live.unreadCount = Math.min(99, (next.apps.live.unreadCount || 0) + 1);
+  }
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedRooms: res.addedRooms,
+    totalRooms: res.totalRooms,
+  };
+}
+
+export function selectLiveRoom(chatState, payload = {}, { charName = '', userName = '我' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = selectLiveRoomState(next.apps.live, payload, { charName, userName });
+  next.apps.live = res.state;
+  if (res.room) {
+    next.apps.live.unreadCount = 0;
+  }
+  return { state: next, room: res.room };
+}
+
+export function mergeWeChatUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { charName = '', userName = '我', isOpen = false, activeScreen = '' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return {
+      state: next,
+      applied: false,
+      addedMoments: 0,
+      addedComments: 0,
+      addedLikes: 0,
+    };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return {
+      state: next,
+      applied: false,
+      addedMoments: 0,
+      addedComments: 0,
+      addedLikes: 0,
+    };
+  }
+
+  const res = applyWeChatPayload(next.apps.wechat, extracted, { charName, userName });
+  next.apps.wechat = res.state;
+  next.apps.wechat.lastError = null;
+
+  const viewingWeChat = Boolean(isOpen && activeScreen === 'wechat');
+  if (!viewingWeChat && res.applied) {
+    const delta = res.addedMoments > 0 ? res.addedMoments : (res.addedComments > 0 ? 1 : 0);
+    if (delta > 0) {
+      next.apps.wechat.unreadCount = Math.min(99, (next.apps.wechat.unreadCount || 0) + delta);
+    }
+  }
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedMoments: res.addedMoments,
+    addedComments: res.addedComments,
+    addedLikes: res.addedLikes,
+  };
+}
+
+export function publishPlayerWeChatMoment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = addPlayerWeChatMoment(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, moment: res.moment };
+}
+
+export function togglePlayerWeChatLike(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = toggleWeChatMomentLike(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, liked: res.liked, moment: res.moment };
+}
+
+export function commentPlayerWeChatMoment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = addWeChatMomentComment(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, comment: res.comment, moment: res.moment };
+}
+
+export function deletePlayerWeChatMoment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteWeChatMoment(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, deleted: res.deleted, deletedId: res.deletedId };
+}
+
+export function editPlayerWeChatMoment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateWeChatMomentItem(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, moment: res.moment };
+}
+
+export function clearWeChatUnreadCount(chatState) {
+  const next = normalizeChatState(chatState);
+  const res = clearWeChatUnread(next.apps.wechat);
+  next.apps.wechat = res.state;
+  return next;
+}
+
+export function mergeContactsUpdate(
+  chatState,
+  extracted,
+  fingerprint = '',
+  { userName = '', isOpen = false, activeScreen = '', respectAutoSync = false } = {}
+) {
+  const next = normalizeChatState(chatState);
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return {
+      state: next,
+      applied: false,
+      addedCount: 0,
+      updatedCount: 0,
+      myCardUpdated: false,
+    };
+  }
+
+  const cleanFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (cleanFingerprint && next.processedFingerprints.includes(cleanFingerprint)) {
+    return {
+      state: next,
+      applied: false,
+      addedCount: 0,
+      updatedCount: 0,
+      myCardUpdated: false,
+    };
+  }
+
+  const viewingContacts = Boolean(isOpen && activeScreen === 'contacts');
+  const res = applyContactsPayload(next.apps.contacts, extracted, {
+    userName,
+    isOpen: viewingContacts,
+    respectAutoSync,
+  });
+  next.apps.contacts = res.state;
+  next.apps.contacts.lastError = null;
+
+  if (cleanFingerprint && (res.applied || extracted.empty)) {
+    next.processedFingerprints.push(cleanFingerprint);
+    if (next.processedFingerprints.length > MAX_FINGERPRINTS) {
+      next.processedFingerprints = next.processedFingerprints.slice(-MAX_FINGERPRINTS);
+    }
+  }
+
+  return {
+    state: next,
+    applied: res.applied,
+    addedCount: res.addedCount,
+    updatedCount: res.updatedCount,
+    myCardUpdated: res.myCardUpdated,
+  };
+}
+
+export function saveManualContactEntry(chatState, entry = {}, { userName = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = upsertManualContact(next.apps.contacts, entry, { userName });
+  next.apps.contacts = res.state;
+  return { state: next, item: res.item, created: res.created };
+}
+
+export function removeContactEntry(chatState, target, { userName = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteContactEntry(next.apps.contacts, target, { userName });
+  next.apps.contacts = res.state;
+  return { state: next, removed: res.removed, deletedId: res.deletedId };
+}
+
+export function saveMyContactCard(chatState, patch = {}, { userName = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateMyContactCard(next.apps.contacts, patch, { userName });
+  next.apps.contacts = res.state;
+  return { state: next, myCard: res.myCard };
+}
+
+export function toggleContactsAutoSyncState(chatState, enabled, { userName = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = setContactsAutoSync(next.apps.contacts, enabled, { userName });
+  next.apps.contacts = res.state;
+  return { state: next, autoSyncFromStory: res.autoSyncFromStory };
+}
+
+export function clearContactsUnreadCount(chatState, { userName = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = clearContactsUnread(next.apps.contacts, { userName });
+  next.apps.contacts = res.state;
+  return next;
+}
+
+export function clearXUnread(chatState) {
+  return markPlayerXNotificationsRead(chatState, { all: true });
+}
+
+export function summarizeChatStateCounts(chatState) {
+  const safe = normalizeChatState(chatState);
+  const apps = safe.apps || {};
+
+  const weiboPosts = Array.isArray(apps.weibo?.posts) ? apps.weibo.posts.length : 0;
+  const weiboHotSearches = Array.isArray(apps.weibo?.hotSearches) ? apps.weibo.hotSearches.length : 0;
+  const wechatMoments = Array.isArray(apps.wechat?.moments) ? apps.wechat.moments.length : 0;
+
+  const rawImContacts = Array.isArray(apps.imessage?.contacts) ? apps.imessage.contacts : [];
+  let imessageContacts = 0;
+  let imessageMessages = 0;
+  for (const contact of rawImContacts) {
+    if (!isPlainObject(contact)) continue;
+    const msgCount = Array.isArray(contact.messages) ? contact.messages.length : 0;
+    imessageMessages += msgCount;
+    if (msgCount > 0 || clampString(contact.original, 40, '')) {
+      imessageContacts += 1;
+    }
+  }
+
+  const forumPosts = Array.isArray(apps.forum?.posts) ? apps.forum.posts.length : 0;
+  const facebookPosts = Array.isArray(apps.facebook?.posts) ? apps.facebook.posts.length : 0;
+
+  const liveRooms = Array.isArray(apps.live?.rooms) ? apps.live.rooms.length : 0;
+  const liveScenes = Array.isArray(apps.live?.scenes) ? apps.live.scenes.length : 0;
+  const liveComments = Array.isArray(apps.live?.comments) ? apps.live.comments.length : 0;
+  const liveItems = liveRooms + liveScenes + liveComments;
+
+  const xPosts = Array.isArray(apps.x?.posts) ? apps.x.posts.length : 0;
+  const contactsCount = Array.isArray(apps.contacts?.items) ? apps.contacts.items.length : 0;
+
+  const rawAiThreads = Array.isArray(apps.ai?.threads) ? apps.ai.threads : [];
+  let aiMessages = 0;
+  for (const thread of rawAiThreads) {
+    if (isPlainObject(thread) && Array.isArray(thread.messages)) {
+      aiMessages += thread.messages.length;
+    }
+  }
+
+  const totalItems =
+    weiboPosts
+    + weiboHotSearches
+    + wechatMoments
+    + imessageMessages
+    + (imessageMessages === 0 ? imessageContacts : 0)
+    + forumPosts
+    + facebookPosts
+    + liveItems
+    + xPosts
+    + contactsCount
+    + aiMessages;
+
+  return {
+    weiboPosts,
+    weiboHotSearches,
+    wechatMoments,
+    imessageContacts,
+    imessageMessages,
+    forumPosts,
+    facebookPosts,
+    liveItems,
+    xPosts,
+    contactsCount,
+    aiMessages,
+    totalItems,
+  };
+}
+
+export function buildPhoneDataExportPayload({ chatState, charName = '', userName = '', chatId = '' } = {}) {
+  return {
+    format: PHONE_DATA_EXPORT_FORMAT,
+    schemaVersion: SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    meta: {
+      charName: clampString(charName, 80, ''),
+      userName: clampString(userName, 80, ''),
+      chatId: clampString(chatId, 160, ''),
+    },
+    chatState: normalizeChatState(chatState),
+  };
+}
+
+export function parsePhoneDataImportPayload(jsonText) {
+  const INVALID_ERR = '这不是有效的小手机数据备份 JSON 文件';
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, error: INVALID_ERR };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: INVALID_ERR };
+  }
+
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: INVALID_ERR };
+  }
+
+  let candidate = null;
+  if (parsed.format === PHONE_DATA_EXPORT_FORMAT) {
+    candidate = isPlainObject(parsed.chatState) ? parsed.chatState : null;
+  } else if (isPlainObject(parsed.chatState) && isPlainObject(parsed.chatState.apps)) {
+    candidate = parsed.chatState;
+  } else if (isPlainObject(parsed.apps)) {
+    candidate = parsed;
+  }
+
+  if (!isPlainObject(candidate) || !isPlainObject(candidate.apps)) {
+    return { ok: false, error: INVALID_ERR };
+  }
+
+  const rawMeta = isPlainObject(parsed.meta) ? parsed.meta : {};
+  const meta = {
+    charName: clampString(rawMeta.charName, 80, ''),
+    userName: clampString(rawMeta.userName, 80, ''),
+    chatId: clampString(rawMeta.chatId, 160, ''),
+    exportedAt: clampString(parsed.exportedAt, 64, ''),
+  };
+
+  const state = normalizeChatState(candidate);
+  return {
+    ok: true,
+    state,
+    meta,
+    counts: summarizeChatStateCounts(state),
+  };
+}
+
+export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
+  const fresh = createDefaultChatState();
+  if (keepDesktop !== false && isPlainObject(chatState?.desktop)) {
+    fresh.desktop = normalizeDesktopState(chatState.desktop);
+  }
+  fresh.processedFingerprints = [];
+
+  // Explicitly ensure all sub-app content collections & digest sources are empty
+  fresh.apps.weibo.hotSearches = [];
+  fresh.apps.weibo.posts = [];
+  fresh.apps.weibo.contacts = { main: [], alt: [] };
+  fresh.apps.weibo.recentRelationLog = '';
+  fresh.apps.weibo.lastSummary = '';
+  fresh.apps.weibo.unreadCount = 0;
+
+  fresh.apps.imessage.contacts = [];
+  fresh.apps.imessage.activeContact = '';
+  fresh.apps.imessage.unreadCount = 0;
+
+  fresh.apps.forum.posts = [];
+  fresh.apps.forum.activePostId = '';
+  fresh.apps.forum.unreadCount = 0;
+
+  fresh.apps.facebook.posts = [];
+  fresh.apps.facebook.feedIds = [];
+  fresh.apps.facebook.stories = [];
+  fresh.apps.facebook.people = [];
+  fresh.apps.facebook.notifications = [];
+  fresh.apps.facebook.processed = [];
+  fresh.apps.facebook.events = [];
+  fresh.apps.facebook.unreadCount = 0;
+
+  fresh.apps.live.rooms = [];
+  fresh.apps.live.scenes = [];
+  fresh.apps.live.comments = [];
+  fresh.apps.live.contributions = [];
+  fresh.apps.live.activeRoomId = '';
+  fresh.apps.live.viewMode = 'lobby';
+  fresh.apps.live.unreadCount = 0;
+
+  fresh.apps.x.posts = [];
+  fresh.apps.x.trends = [];
+  fresh.apps.x.profiles = [];
+  fresh.apps.x.notifications = [];
+  fresh.apps.x.activePostId = '';
+  fresh.apps.x.activeProfileHandle = '';
+  fresh.apps.x.unreadCount = 0;
+
+  fresh.apps.wechat.moments = [];
+  fresh.apps.wechat.unreadCount = 0;
+
+  fresh.apps.contacts.items = [];
+  fresh.apps.contacts.unreadCount = 0;
+
+  fresh.apps.ai.threads = [];
+  fresh.apps.ai.activeThreadId = '';
+
+  return normalizeChatState(fresh);
+}

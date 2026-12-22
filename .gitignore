@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+README.md
+AGENTS.md
+NEXT.md
+总设计案.md
+项目实现步骤蓝图.md
+capability-contract.json
+.tavernweave/
+preview/
+scripts/
+tests/

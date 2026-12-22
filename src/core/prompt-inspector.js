@@ -1,0 +1,448 @@
+import { buildStandaloneSquarePrompt } from './protocol.js';
+import { buildStandaloneIMessagePrompt } from './imessage-protocol.js';
+import { buildStandaloneRedditPrompt } from './reddit-protocol.js';
+import { buildStandaloneFacebookPrompt } from './facebook-protocol.js';
+import { buildStandaloneLivePrompt, buildStandaloneLiveLobbyPrompt } from './live-protocol.js';
+import { buildStandaloneXPrompt } from './x-protocol.js';
+import { buildStandaloneWeChatPrompt } from './wechat-protocol.js';
+import { buildStandaloneContactsPrompt } from './contacts-protocol.js';
+import { buildStandaloneAiPrompt } from './ai-protocol.js';
+import { evaluateAppWorldbooks } from './worldbook.js';
+import { applyOnlinePresetToOrderedPrompts } from './preset.js';
+import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
+import {
+  describeApiConfig,
+  describeAiApiConfig,
+  redactSensitiveText,
+} from './api-engine.js';
+
+export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
+  {
+    appId: 'weibo',
+    appLabel: '微博',
+    actions: [
+      { id: 'refresh_square', label: '刷新广场 / 热搜', desc: '点微博顶栏 ↻ 时发给后台模型的完整提示词' },
+      { id: 'topic_deep_dive', label: '深挖当前热搜', desc: '点击某条 #热搜话题# 深挖广场帖子时发出的提示词' },
+      { id: 'publish_post', label: '发博后网友反馈', desc: '玩家发布新微博后触发网友评论与转发时发出的提示词' },
+      { id: 'comment_post', label: '评论区互动', desc: '玩家在帖子下评论后触发楼中楼回复时发出的提示词' },
+      { id: 'sync_contacts', label: '同步人脉', desc: '在互关页点「同步人脉」生成圈内联系人时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'wechat',
+    appLabel: '微信朋友圈',
+    actions: [
+      { id: 'refresh_moments', label: '刷新朋友圈', desc: '点朋友圈顶栏 ↻ 时发出的提示词（含通讯录熟人池）' },
+      { id: 'publish_moment', label: '发朋友圈后反馈', desc: '发布朋友圈后触发熟人点赞与评论时发出的提示词' },
+      { id: 'comment_moment', label: '回复好友评论', desc: '评论某条朋友圈后触发好友续聊时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'imessage',
+    appLabel: 'iMessage 信息',
+    actions: [
+      { id: 'send_message', label: '发消息等回复', desc: '给联系人发文字消息后等待对方回复的提示词（含通讯录熟人池）' },
+      { id: 'send_photo', label: '发照片等点评', desc: '点 + 发照片卡片后触发对方点评照片的提示词（仅传画面描述，绝不拼 base64）' },
+      { id: 'facetime', label: '发起 FaceTime', desc: '点击 FaceTime 按钮时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'forum',
+    appLabel: 'Reddit',
+    actions: [
+      { id: 'refresh_home', label: '刷新首页热帖', desc: '点 Reddit 顶栏 ↻ 刷新首页列表时发出的提示词' },
+      { id: 'open_post', label: '展开帖子楼中楼', desc: '点开帖子或点详情页 ↻ 拉取多层评论时发出的提示词' },
+      { id: 'create_post', label: '发新帖等讨论', desc: '发布新 Reddit 帖子后触发社区楼中楼时发出的提示词' },
+      { id: 'reply_post', label: '回复楼层', desc: '在帖子内回复某层评论后触发后续跟帖时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'facebook',
+    appLabel: 'Facebook',
+    actions: [
+      { id: 'refresh_feed', label: '刷新动态与通知', desc: '点 Facebook 顶栏 ↻ 时发出的提示词' },
+      { id: 'publish_post', label: '发帖 / Story 反馈', desc: '发布动态或 Story 后触发好友互动时发出的提示词' },
+      { id: 'comment_post', label: '评论帖子', desc: '在帖子下评论后触发嵌套回复时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'live',
+    appLabel: 'TikTok 直播',
+    actions: [
+      { id: 'refresh_lobby', label: '刷新直播大厅', desc: '在直播发现大厅按方向刷新多房间卡片时发出的提示词' },
+      { id: 'continue_room', label: '续写直播间画面', desc: '在直播间点 ↻ 续写文学画面与实时弹幕时发出的提示词' },
+      { id: 'send_gift', label: '送礼 / 弹幕互动', desc: '发弹幕或送出礼物后触发主播与弹幕反应时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'x',
+    appLabel: 'X',
+    actions: [
+      { id: 'refresh_timeline', label: '刷新时间线 / 世趋', desc: '点 X 顶栏 ↻ 刷新推文与世趋榜时发出的提示词' },
+      { id: 'publish_tweet', label: '发推 / 串推反馈', desc: '发推或串联多推后触发回复与社区注记时发出的提示词' },
+      { id: 'reply_tweet', label: '回复推文', desc: '回复某条推文后触发后续互动时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'contacts',
+    appLabel: '通讯录',
+    actions: [
+      { id: 'sync_story', label: '根据剧情生成联系人', desc: '点通讯录顶栏 ↻ 提取剧情人物名片时发出的提示词' },
+    ],
+  },
+  {
+    appId: 'ai',
+    appLabel: 'AI 助手',
+    actions: [
+      { id: 'chat_user', label: 'A · 作为 User 聊', desc: '以玩家手机随身 AI 助手视角聊天时发出的提示词（走 AI 专属卡）' },
+      { id: 'chat_meta', label: 'B · Meta / 人设创作', desc: '戏外创作者/人设打磨视角对话时发出的提示词（走 AI 专属卡）' },
+    ],
+  },
+]);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function summarizeRecentText(recentMessages) {
+  if (!Array.isArray(recentMessages)) return '';
+  return recentMessages
+    .slice(-8)
+    .map((m) => String(m?.mes ?? m?.content ?? m?.text ?? '').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function injectContactsPool(orderedPrompts, contactsState) {
+  const summary = buildContactsPoolSummary(contactsState);
+  if (!summary || !Array.isArray(orderedPrompts)) return orderedPrompts;
+  const list = orderedPrompts.slice();
+  const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
+  list.splice(firstNonSystem < 0 ? list.length : firstNonSystem, 0, { role: 'system', content: summary });
+  return list;
+}
+
+function formatWorldbookSummary(wbEval) {
+  if (!wbEval || !wbEval.hasEnabledBooks) return '未挂载或未启用世界书';
+  if (wbEval.activeEntriesCount > 0) {
+    return `已启用 · 附加补充 · 命中 ${wbEval.activeEntriesCount} 条`;
+  }
+  return '已启用 · 附加补充 · 当前上下文未触发条目';
+}
+
+function formatPresetSummary(presetApplied) {
+  if (!presetApplied || presetApplied.effectiveSource === 'none') {
+    return '未挂载线上预设';
+  }
+  const srcLabel = presetApplied.effectiveSource === 'global' ? '沿用全局预设' : '独立专属预设';
+  const samplingLabel = presetApplied.sampling ? ' · 应用采样参数' : '';
+  return `${srcLabel}「${presetApplied.presetName || '未命名'}」${samplingLabel}`;
+}
+
+/**
+ * Dry-runs the exact prompt assembly pipeline for any of the 9 generative apps + actions
+ * without firing any network request. All returned text is redacted via `redactSensitiveText`.
+ */
+export function inspectActionPrompt({
+  appId = 'weibo',
+  actionId = '',
+  chatState = null,
+  worldbooks = null,
+  presets = null,
+  prefs = null,
+  charName = '角色',
+  userName = '玩家',
+  userPersona = '',
+  recentMessages = [],
+} = {}) {
+  const appDef = PROMPT_INSPECTOR_CATALOG.find((item) => item.appId === appId)
+    || PROMPT_INSPECTOR_CATALOG[0];
+  const resolvedAppId = appDef.appId;
+  const actionDef = appDef.actions.find((a) => a.id === actionId) || appDef.actions[0];
+  const resolvedActionId = actionDef.id;
+
+  const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
+  const recentText = summarizeRecentText(recentMessages);
+  const wbEval = evaluateAppWorldbooks(worldbooks?.[resolvedAppId], {
+    recentText,
+    charName,
+    userName,
+  });
+
+  let baseOrderedPrompts = [];
+
+  if (resolvedAppId === 'weibo') {
+    const wbState = apps.weibo || {};
+    const firstTopic = wbState.hotSearches?.[0]?.tag || `#${charName}最新动态#`;
+    const firstPost = wbState.posts?.[0] || null;
+    let topicTag = '';
+    let playerAction = null;
+    if (resolvedActionId === 'topic_deep_dive') {
+      topicTag = firstTopic;
+    } else if (resolvedActionId === 'publish_post') {
+      playerAction = {
+        type: 'post',
+        accountMode: wbState.activeAccount || 'main',
+        content: '（示例预览：玩家刚发布的新微博内容）',
+      };
+    } else if (resolvedActionId === 'comment_post') {
+      playerAction = {
+        type: 'comment',
+        accountMode: wbState.activeAccount || 'main',
+        postId: firstPost?.id || 'latest',
+        content: '（示例预览：玩家在评论区的回复）',
+      };
+    } else if (resolvedActionId === 'sync_contacts') {
+      playerAction = {
+        type: 'sync_contacts',
+        accountMode: wbState.activeAccount || 'main',
+      };
+    }
+    baseOrderedPrompts = buildStandaloneSquarePrompt({
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      weiboState: wbState,
+      topicTag,
+      playerAction,
+      worldbookText: wbEval.text,
+      includeBuiltinFormat: true,
+    });
+  } else if (resolvedAppId === 'wechat') {
+    const wxState = apps.wechat || {};
+    const firstMoment = wxState.moments?.[0] || null;
+    let action = { kind: 'refresh' };
+    if (resolvedActionId === 'publish_moment') {
+      action = {
+        kind: 'publish',
+        momentId: firstMoment?.id || 'latest',
+        text: '（示例预览：玩家刚发布的朋友圈文案）',
+      };
+    } else if (resolvedActionId === 'comment_moment') {
+      action = {
+        kind: 'comment',
+        momentId: firstMoment?.id || 'latest',
+        target: firstMoment?.authorName || charName,
+        content: '（示例预览：玩家的朋友圈评论）',
+      };
+    }
+    baseOrderedPrompts = injectContactsPool(
+      buildStandaloneWeChatPrompt({
+        charName,
+        userName,
+        userPersona,
+        recentMessages,
+        wechatState: wxState,
+        action,
+        worldbookText: wbEval.text,
+        includeBuiltinFormat: true,
+      }),
+      apps.contacts
+    );
+  } else if (resolvedAppId === 'imessage') {
+    const imState = apps.imessage || {};
+    const targetContact = imState.activeContact || imState.contacts?.[0]?.name || charName;
+    let playerParts = ['（示例预览：玩家刚发出的 iMessage 文字）'];
+    let isFaceTime = false;
+    if (resolvedActionId === 'send_photo') {
+      playerParts = ['[图片：深夜片场保姆车里的半杯芋泥奶茶]'];
+    } else if (resolvedActionId === 'facetime') {
+      playerParts = [];
+      isFaceTime = true;
+    }
+    baseOrderedPrompts = injectContactsPool(
+      buildStandaloneIMessagePrompt({
+        charName,
+        userName,
+        userPersona,
+        recentMessages,
+        imessageState: imState,
+        contactName: targetContact,
+        playerParts,
+        isFaceTime,
+        worldbookText: wbEval.text,
+        includeBuiltinFormat: true,
+      }),
+      apps.contacts
+    );
+  } else if (resolvedAppId === 'forum') {
+    const forumState = apps.forum || {};
+    const firstPost = forumState.posts?.[0] || null;
+    let action = { type: 'refresh_home' };
+    if (resolvedActionId === 'open_post') {
+      action = { type: 'open_post', post: firstPost, postId: firstPost?.id || '' };
+    } else if (resolvedActionId === 'create_post') {
+      action = {
+        type: 'create_post',
+        community: firstPost?.community || 'r/CpopGossip',
+        title: '（示例预览：玩家新发帖子标题）',
+        body: '（示例预览：帖子正文）',
+      };
+    } else if (resolvedActionId === 'reply_post') {
+      action = {
+        type: 'reply_post',
+        post: firstPost,
+        postId: firstPost?.id || '',
+        body: '（示例预览：玩家回复楼层的内容）',
+      };
+    }
+    baseOrderedPrompts = buildStandaloneRedditPrompt({
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      forumState,
+      action,
+      worldbookText: wbEval.text,
+      includeBuiltinFormat: true,
+    });
+  } else if (resolvedAppId === 'facebook') {
+    const fbState = apps.facebook || {};
+    const firstPost = fbState.posts?.[0] || null;
+    let request = { kind: 'refresh' };
+    if (resolvedActionId === 'publish_post') {
+      request = { kind: 'publish', text: '（示例预览：玩家新发 Facebook 动态）' };
+    } else if (resolvedActionId === 'comment_post') {
+      request = {
+        kind: 'comment',
+        postId: firstPost?.id || '',
+        text: '（示例预览：玩家在 Facebook 的评论）',
+      };
+    }
+    baseOrderedPrompts = buildStandaloneFacebookPrompt({
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      fbState,
+      request,
+      worldbookText: wbEval.text,
+      includeBuiltinFormat: true,
+    });
+  } else if (resolvedAppId === 'live') {
+    const liveState = apps.live || {};
+    if (resolvedActionId === 'refresh_lobby') {
+      baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
+        charName,
+        userName,
+        userPersona,
+        recentMessages,
+        liveState,
+        direction: liveState.directionDraft || '',
+        worldbookText: wbEval.text,
+        includeBuiltinFormat: true,
+      });
+    } else if (resolvedActionId === 'send_gift') {
+      baseOrderedPrompts = buildStandaloneLivePrompt({
+        charName,
+        userName,
+        userPersona,
+        recentMessages,
+        liveState,
+        action: 'interact',
+        playerInteraction: { type: 'gift', giftName: '心动玫瑰', qty: 10, text: '主播今晚状态绝了！' },
+        worldbookText: wbEval.text,
+        includeBuiltinFormat: true,
+      });
+    } else {
+      baseOrderedPrompts = buildStandaloneLivePrompt({
+        charName,
+        userName,
+        userPersona,
+        recentMessages,
+        liveState,
+        action: 'continue',
+        worldbookText: wbEval.text,
+        includeBuiltinFormat: true,
+      });
+    }
+  } else if (resolvedAppId === 'x') {
+    const xState = apps.x || {};
+    const firstPost = xState.posts?.[0] || null;
+    let action = { kind: 'timeline' };
+    if (resolvedActionId === 'publish_tweet') {
+      action = {
+        kind: 'publish',
+        accountMode: xState.activeAccount || 'main',
+        texts: ['（示例预览：玩家新发推文内容）'],
+      };
+    } else if (resolvedActionId === 'reply_tweet') {
+      action = {
+        kind: 'reply',
+        postId: firstPost?.id || '',
+        accountMode: xState.activeAccount || 'main',
+        text: '（示例预览：玩家回复推文的内容）',
+      };
+    }
+    baseOrderedPrompts = buildStandaloneXPrompt({
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      xState,
+      action,
+      worldbookText: wbEval.text,
+      includeBuiltinFormat: true,
+    });
+  } else if (resolvedAppId === 'contacts') {
+    baseOrderedPrompts = buildStandaloneContactsPrompt({
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      contactsState: apps.contacts || {},
+      reason: 'preview_inspect',
+      worldbookText: wbEval.text,
+      includeBuiltinFormat: true,
+    });
+  } else if (resolvedAppId === 'ai') {
+    const aiState = apps.ai || {};
+    const mode = resolvedActionId === 'chat_meta' ? 'meta' : 'user';
+    const matchingThread = (Array.isArray(aiState.threads) ? aiState.threads : []).find(
+      (t) => t && t.mode === mode
+    ) || aiState.threads?.[0] || null;
+    const threadMessages = Array.isArray(matchingThread?.messages) && matchingThread.messages.length > 0
+      ? matchingThread.messages
+      : [{ role: 'user', content: mode === 'meta' ? '帮我看看现在的互动张力或打磨一下 User 人设。' : '今晚热搜吵成这样，我该怎么回他比较好？' }];
+    baseOrderedPrompts = buildStandaloneAiPrompt({
+      mode,
+      brand: chatState?.desktop?.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
+      charName,
+      userName,
+      userPersona,
+      recentMessages,
+      phoneSummary: buildAiPhoneSummary(chatState, { userName }),
+      threadMessages,
+      includeContext: true,
+      worldbookText: wbEval.text,
+    });
+  }
+
+  const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, resolvedAppId, {
+    charName,
+    userName,
+  });
+
+  const orderedPrompts = (Array.isArray(presetApplied.orderedPrompts) ? presetApplied.orderedPrompts : []).map((m) => ({
+    role: String(m?.role || 'user'),
+    content: redactSensitiveText(String(m?.content || '')),
+  }));
+
+  const totalChars = orderedPrompts.reduce((sum, item) => sum + item.content.length, 0);
+  const routeSummary = resolvedAppId === 'ai'
+    ? describeAiApiConfig(prefs?.aiApiConfig, prefs?.apiConfig)
+    : describeApiConfig(prefs?.apiConfig);
+
+  return {
+    ok: true,
+    appId: resolvedAppId,
+    actionId: resolvedActionId,
+    actionLabel: `${appDef.appLabel} · ${actionDef.label}`,
+    routeSummary,
+    worldbookSummary: formatWorldbookSummary(wbEval),
+    presetSummary: formatPresetSummary(presetApplied),
+    totalChars,
+    orderedPrompts,
+  };
+}

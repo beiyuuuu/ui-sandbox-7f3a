@@ -1,0 +1,2429 @@
+export const X_TAG_OPEN = '<x-app>';
+export const X_TAG_CLOSE = '</x-app>';
+
+export const MAX_X_TRENDS = 15;
+export const MAX_X_POSTS = 80;
+export const MAX_X_NOTIFICATIONS = 30;
+export const MAX_X_THREAD_LEN = 4;
+
+const X_BLOCK_REGEX =
+  /<(x-app|x_app|twitter)\b[^>]*>([\s\S]*?)<\/\1[ \t]*>/gi;
+
+const X_OPEN_TAG_REGEX = /<(x-app|x_app|twitter)\b[^>]*>/i;
+
+const INLINE_REASONING_REGEX =
+  /(<(x-app|x_app|twitter)\b[^>]*>[\s\S]*?<\/\2[ \t]*>)|<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\3[ \t]*>|$)/gi;
+
+const DISPLAY_STRIP_REGEX =
+  /(<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\2[ \t]*>|$))|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<(x-app|x_app|twitter)\b[^>]*>[\s\S]*?<\/\3[ \t]*>(?:[ \t]*\r?\n[ \t]*```)?|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<(x-app|x_app|twitter)\b[^>]*>[\s\S]*$/gi;
+
+const EXCLUDED_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/g;
+
+const VALID_VERIFIED = new Set(['blue', 'gold', 'none']);
+const VALID_NOTIF_KINDS = new Set([
+  'mention',
+  'quote',
+  'repost',
+  'like',
+  'lock_request',
+  'deleted_catch',
+]);
+
+const KIND_ALIASES = Object.freeze({
+  trend: 'trend',
+  trends: 'trend',
+  世趋: 'trend',
+  趋势: 'trend',
+  热搜: 'trend',
+  profile: 'profile',
+  account: 'profile',
+  user: 'profile',
+  账号: 'profile',
+  主页: 'profile',
+  用户: 'profile',
+  post: 'post',
+  tweet: 'post',
+  推文: 'post',
+  动态: 'post',
+  reply: 'reply',
+  comment: 'reply',
+  回复: 'reply',
+  评论: 'reply',
+  notif: 'notif',
+  notification: 'notif',
+  通知: 'notif',
+  提醒: 'notif',
+});
+
+const FIELD_ALIASES = Object.freeze({
+  trend: {
+    rank: 'rank',
+    排名: 'rank',
+    category: 'category',
+    分类: 'category',
+    分区: 'category',
+    topic: 'topic',
+    title: 'topic',
+    话题: 'topic',
+    词条: 'topic',
+    posts: 'posts',
+    postscount: 'posts',
+    posts_count: 'posts',
+    count: 'posts',
+    推文数: 'posts',
+    讨论: 'posts',
+    热度: 'posts',
+    summary: 'summary',
+    desc: 'summary',
+    text: 'summary',
+    摘要: 'summary',
+    简介: 'summary',
+  },
+  profile: {
+    id: 'id',
+    handle: 'handle',
+    账号: 'handle',
+    name: 'name',
+    昵称: 'name',
+    名字: 'name',
+    bio: 'bio',
+    简介: 'bio',
+    签名: 'bio',
+    location: 'location',
+    位置: 'location',
+    地区: 'location',
+    joined: 'joined',
+    verified: 'verified',
+    认证: 'verified',
+    protected: 'protected',
+    lock: 'protected',
+    locked: 'protected',
+    锁推: 'protected',
+    私密: 'protected',
+    following: 'following',
+    已关注: 'following',
+    关注: 'following',
+    follows_viewer: 'follows_viewer',
+    followsviewer: 'follows_viewer',
+    回关: 'follows_viewer',
+    关注我: 'follows_viewer',
+    request: 'request',
+    pending_follow_request: 'request',
+    pendingfollowrequest: 'request',
+    关注请求: 'request',
+    请求: 'request',
+    viewer_main: 'viewer_main',
+    viewermain: 'viewer_main',
+    主号: 'viewer_main',
+    玩家大号: 'viewer_main',
+    followers: 'followers',
+    粉丝: 'followers',
+  },
+  post: {
+    id: 'id',
+    name: 'name',
+    author: 'name',
+    author_name: 'name',
+    authorname: 'name',
+    作者: 'name',
+    昵称: 'name',
+    handle: 'handle',
+    author_handle: 'handle',
+    authorhandle: 'handle',
+    账号: 'handle',
+    verified: 'verified',
+    认证: 'verified',
+    protected: 'protected',
+    lock: 'protected',
+    locked: 'protected',
+    锁推: 'protected',
+    私密: 'protected',
+    deleted: 'deleted',
+    is_deleted_snap: 'deleted',
+    isdeletedsnap: 'deleted',
+    秒删: 'deleted',
+    秒删截屏: 'deleted',
+    time: 'time',
+    时间: 'time',
+    thread: 'thread',
+    thread_group_id: 'thread',
+    threadgroupid: 'thread',
+    串推: 'thread',
+    thread_index: 'thread_index',
+    threadindex: 'thread_index',
+    序号: 'thread_index',
+    quote_id: 'quote_id',
+    quoteid: 'quote_id',
+    引用id: 'quote_id',
+    quote_name: 'quote_name',
+    quotename: 'quote_name',
+    引用作者: 'quote_name',
+    quote_handle: 'quote_handle',
+    quotehandle: 'quote_handle',
+    引用账号: 'quote_handle',
+    quote_verified: 'quote_verified',
+    quoteverified: 'quote_verified',
+    quote_protected: 'quote_protected',
+    quoteprotected: 'quote_protected',
+    quote_time: 'quote_time',
+    quotetime: 'quote_time',
+    quote_alt: 'quote_alt',
+    quotealt: 'quote_alt',
+    quote_text: 'quote_text',
+    quotetext: 'quote_text',
+    引用正文: 'quote_text',
+    引用: 'quote_text',
+    image: 'image',
+    photo: 'image',
+    图片: 'image',
+    配图: 'image',
+    video: 'video',
+    视频: 'video',
+    alt: 'alt',
+    media_alt: 'alt',
+    画面: 'alt',
+    图注: 'alt',
+    note: 'note',
+    community_note: 'note',
+    communitynote: 'note',
+    社区注释: 'note',
+    背景信息: 'note',
+    replies: 'replies',
+    replies_count: 'replies',
+    repliescount: 'replies',
+    回复数: 'replies',
+    评论数: 'replies',
+    reposts: 'reposts',
+    reposts_count: 'reposts',
+    repostscount: 'reposts',
+    转推: 'reposts',
+    转发: 'reposts',
+    likes: 'likes',
+    likes_count: 'likes',
+    likescount: 'likes',
+    点赞: 'likes',
+    赞: 'likes',
+    views: 'views',
+    views_count: 'views',
+    viewscount: 'views',
+    浏览: 'views',
+    阅读: 'views',
+    account_mode: 'account_mode',
+    accountmode: 'account_mode',
+    text: 'text',
+    内容: 'text',
+    正文: 'text',
+  },
+  reply: {
+    id: 'id',
+    post: 'post',
+    post_id: 'post',
+    postid: 'post',
+    target: 'post',
+    推文: 'post',
+    parent: 'parent',
+    parent_id: 'parent',
+    parentid: 'parent',
+    父楼: 'parent',
+    name: 'name',
+    author: 'name',
+    author_name: 'name',
+    昵称: 'name',
+    作者: 'name',
+    handle: 'handle',
+    author_handle: 'handle',
+    账号: 'handle',
+    verified: 'verified',
+    认证: 'verified',
+    protected: 'protected',
+    lock: 'protected',
+    锁推: 'protected',
+    time: 'time',
+    时间: 'time',
+    likes: 'likes',
+    likes_count: 'likes',
+    点赞: 'likes',
+    赞: 'likes',
+    text: 'text',
+    内容: 'text',
+    正文: 'text',
+  },
+  notif: {
+    id: 'id',
+    kind: 'kind',
+    type: 'kind',
+    类型: 'kind',
+    name: 'name',
+    actor: 'name',
+    actor_name: 'name',
+    actorname: 'name',
+    昵称: 'name',
+    用户: 'name',
+    handle: 'handle',
+    actor_handle: 'handle',
+    actorhandle: 'handle',
+    账号: 'handle',
+    verified: 'verified',
+    认证: 'verified',
+    protected: 'protected',
+    lock: 'protected',
+    锁推: 'protected',
+    post: 'post',
+    post_id: 'post',
+    postid: 'post',
+    推文: 'post',
+    time: 'time',
+    时间: 'time',
+    read: 'read',
+    text: 'text',
+    内容: 'text',
+    正文: 'text',
+  },
+});
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cleanText(value, maxLen = 400, fallback = '') {
+  if (typeof value !== 'string') {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value).slice(0, maxLen);
+    }
+    return fallback;
+  }
+  const cleaned = value.replace(EXCLUDED_CHARS, '').trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
+}
+
+function cleanMultiline(value, maxLen = 4000, fallback = '') {
+  if (typeof value !== 'string') {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value).slice(0, maxLen);
+    }
+    return fallback;
+  }
+  const cleaned = value
+    .replace(EXCLUDED_CHARS, '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
+}
+
+function decodePipeValue(value) {
+  return String(value ?? '').replace(/\\(\\|n)/g, (_, ch) => (ch === 'n' ? '\n' : '\\'));
+}
+
+function stableHash(input) {
+  let hash = 2166136261;
+  const text = String(input || '');
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+let runtimeSeq = 0;
+function makeRuntimeId(prefix, seed = '') {
+  runtimeSeq += 1;
+  return `${prefix}_${stableHash(`${seed}|${Date.now()}|${runtimeSeq}`)}`;
+}
+
+function parseBooleanFlag(value, fallback = false) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value !== 'string') return fallback;
+  const v = value.trim().toLowerCase();
+  if (/^(true|1|yes|y|on|是|开启|锁推|私密)$/.test(v)) return true;
+  if (/^(false|0|no|n|off|否|公开)$/.test(v)) return false;
+  return fallback;
+}
+
+function parseOptionalBoolean(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const v = value.trim().toLowerCase();
+  if (/^(true|1|yes|y|on|是|开启|锁推|私密)$/.test(v)) return true;
+  if (/^(false|0|no|n|off|否|公开)$/.test(v)) return false;
+  return undefined;
+}
+
+function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(max, Math.max(min, Math.round(value)));
+  }
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.replace(/,/g, '').trim();
+  if (!trimmed) return fallback;
+
+  const mMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:m|M|百万)$/);
+  if (mMatch) {
+    const parsed = Math.round(Number(mMatch[1]) * 1000000);
+    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+  }
+
+  const wanMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:万|w|W)$/);
+  if (wanMatch) {
+    const parsed = Math.round(Number(wanMatch[1]) * 10000);
+    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+  }
+
+  const kMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:千|k|K)$/);
+  if (kMatch) {
+    const parsed = Math.round(Number(kMatch[1]) * 1000);
+    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+  }
+
+  const direct = Number(trimmed);
+  if (Number.isFinite(direct)) {
+    return Math.min(max, Math.max(min, Math.round(direct)));
+  }
+
+  const embedded = trimmed.match(/-?\d+(?:\.\d+)?/);
+  if (embedded) {
+    const num = Number(embedded[0]);
+    if (Number.isFinite(num)) return Math.min(max, Math.max(min, Math.round(num)));
+  }
+  return fallback;
+}
+
+function normalizeVerified(value, fallback = 'none') {
+  if (typeof value !== 'string') return fallback;
+  const v = value.trim().toLowerCase();
+  if (v === 'blue' || v === '蓝标' || v === '蓝v' || v === 'true') return 'blue';
+  if (v === 'gold' || v === '金标' || v === '金v' || v === '黄标') return 'gold';
+  if (v === 'none' || v === 'false' || v === '无') return 'none';
+  return VALID_VERIFIED.has(v) ? v : fallback;
+}
+
+function normalizeNotifKind(value, fallback = 'mention') {
+  if (typeof value !== 'string') return fallback;
+  const v = value.trim().toLowerCase();
+  if (VALID_NOTIF_KINDS.has(v)) return v;
+  if (v === 'request' || v === 'follow_request' || v === '关注请求' || v === '锁推请求') {
+    return 'lock_request';
+  }
+  if (v === 'deleted' || v === 'snap' || v === '秒删' || v === '秒删截屏') {
+    return 'deleted_catch';
+  }
+  if (v === 'retweet' || v === 'rt' || v === '转推' || v === '转发') return 'repost';
+  if (v === '引用') return 'quote';
+  if (v === '点赞' || v === '赞') return 'like';
+  if (v === '提及' || v === '艾特') return 'mention';
+  return fallback;
+}
+
+/**
+ * Normalizes an X `@handle`, deriving a deterministic clean handle from `fallbackName` when omitted.
+ */
+export function normalizeXHandle(rawHandle, fallbackName = '') {
+  const raw = cleanText(rawHandle, 64, '');
+  if (raw) {
+    const stripped = raw
+      .replace(/^@+/, '')
+      .replace(/\s+/g, '_')
+      .replace(/[^a-zA-Z0-9_\u4e00-\u9fff.-]/g, '');
+    if (stripped) return `@${stripped.slice(0, 32)}`;
+  }
+
+  const cleanName = cleanText(fallbackName, 48, '');
+  if (!cleanName) return '';
+  if (cleanName === '夏知微') return '@xiazhiwei';
+  if (cleanName === '黎曜') return '@liyao_official';
+  if (cleanName === '玩家' || cleanName === '我') return '@player_main';
+
+  const ascii = cleanName
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (ascii.length >= 2) {
+    return `@${ascii.slice(0, 24)}`;
+  }
+  return `@x_${stableHash(cleanName).slice(0, 6)}`;
+}
+
+function handleKey(handle) {
+  return normalizeXHandle(handle).toLowerCase();
+}
+
+/**
+ * Validates an HTTPS-only URL without embedded credentials and <= 2048 chars.
+ */
+export function safeXUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password
+      ? parsed.href
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Splits bilingual `Original⟡中文译文⟡` text cleanly.
+ */
+export function splitXTranslation(text) {
+  const value = String(text ?? '');
+  const start = value.indexOf('⟡');
+  if (start < 0) {
+    return { original: value, translation: '', hasTranslation: false };
+  }
+  const end = value.indexOf('⟡', start + 1);
+  if (end < 0) {
+    return { original: value, translation: '', hasTranslation: false };
+  }
+  const translation = value.slice(start + 1, end);
+  if (!translation.trim()) {
+    return {
+      original: value.slice(0, start) + value.slice(end + 1),
+      translation: '',
+      hasTranslation: false,
+    };
+  }
+  return {
+    original: value.slice(0, start),
+    translation,
+    hasTranslation: true,
+  };
+}
+
+function normalizeMainAccount(raw, userName = '玩家') {
+  const src = isPlainObject(raw) ? raw : {};
+  const fallbackUser = cleanText(userName, 60, '');
+  const name = cleanText(src.name, 60, '') || fallbackUser;
+  const rawHandle = cleanText(src.handle, 64, '');
+  const handle = rawHandle
+    ? normalizeXHandle(rawHandle, name)
+    : name
+      ? normalizeXHandle('', name)
+      : '';
+
+  return {
+    name,
+    handle,
+    bio: typeof src.bio === 'string' ? cleanMultiline(src.bio, 400, '') : '',
+    location:
+      typeof src.location === 'string'
+        ? cleanText(src.location, 80, '')
+        : 'Shanghai',
+    joined: cleanText(src.joined, 60, 'Joined March 2022') || 'Joined March 2022',
+    verified: normalizeVerified(src.verified, 'blue'),
+    protected: typeof src.protected === 'boolean' ? src.protected : false,
+    followers: parseNumericCount(src.followers, 482000, 0, 999999999),
+    following: parseNumericCount(src.following, 86, 0, 999999999),
+    initializedFromPersona: src.initializedFromPersona === true,
+  };
+}
+
+function normalizePrivAccount(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const name = cleanText(src.name, 60, '凌晨三点半不睡') || '凌晨三点半不睡';
+  const handle = normalizeXHandle(src.handle || '@330am_taro', name) || '@330am_taro';
+
+  return {
+    name,
+    handle,
+    bio:
+      typeof src.bio === 'string'
+        ? cleanMultiline(src.bio, 400, '')
+        : '🔒 仅互关可见 · 废话回收站 / 截图拉黑',
+    location:
+      typeof src.location === 'string'
+        ? cleanText(src.location, 80, '')
+        : 'Nowhere',
+    joined: cleanText(src.joined, 60, 'Joined October 2024') || 'Joined October 2024',
+    verified: normalizeVerified(src.verified, 'none'),
+    protected: typeof src.protected === 'boolean' ? src.protected : true,
+    followers: parseNumericCount(src.followers, 9, 0, 999999999),
+    following: parseNumericCount(src.following, 14, 0, 999999999),
+  };
+}
+
+function normalizeProfileRow(raw, idx) {
+  if (!isPlainObject(raw)) return null;
+  const name = cleanText(raw.name, 60, '') || cleanText(raw.handle, 60, '').replace(/^@+/, '');
+  const handle = normalizeXHandle(raw.handle, name);
+  if (!name && !handle) return null;
+  const displayName = name || handle.replace(/^@/, '');
+  const id = cleanText(raw.id, 80, '') || `xp_${idx}_${stableHash(handle || displayName)}`;
+
+  return {
+    id,
+    handle: handle || normalizeXHandle('', displayName),
+    name: displayName,
+    bio: cleanMultiline(raw.bio, 400, ''),
+    location: cleanText(raw.location, 80, ''),
+    verified: normalizeVerified(raw.verified, 'none'),
+    protected: parseBooleanFlag(raw.protected, false),
+    following: parseBooleanFlag(raw.following, false),
+    followsViewer: parseBooleanFlag(raw.followsViewer ?? raw.follows_viewer, false),
+    pendingFollowRequest: parseBooleanFlag(
+      raw.pendingFollowRequest ?? raw.pending_follow_request ?? raw.request,
+      false
+    ),
+  };
+}
+
+function normalizeTrendRow(raw, idx) {
+  if (!isPlainObject(raw)) return null;
+  const topic = cleanText(raw.topic, 120, '');
+  if (!topic) return null;
+  return {
+    rank: parseNumericCount(raw.rank, idx + 1, 1, 99),
+    category: cleanText(raw.category, 80, 'Trending') || 'Trending',
+    topic,
+    postsCount: cleanText(raw.postsCount ?? raw.posts, 40, '12.4K posts') || '12.4K posts',
+    summary: cleanText(raw.summary, 320, ''),
+  };
+}
+
+function normalizeMediaItem(raw) {
+  if (!isPlainObject(raw)) return null;
+  const type = raw.type === 'video' ? 'video' : 'photo';
+  const rawUrl = cleanText(raw.url, 2048, '');
+  const url = safeXUrl(rawUrl);
+  const alt = cleanText(raw.alt, 400, '') || (!url && rawUrl ? cleanText(rawUrl, 400, '') : '');
+  if (!url && !alt) return null;
+  return {
+    type,
+    url,
+    alt: alt || (type === 'video' ? 'Post video' : 'Post photo'),
+  };
+}
+
+function normalizeQuoteOf(raw) {
+  if (!isPlainObject(raw)) return null;
+  const authorName = cleanText(raw.authorName ?? raw.name, 60, '');
+  const authorHandle = normalizeXHandle(raw.authorHandle ?? raw.handle, authorName);
+  const text = cleanMultiline(raw.text, 2000, '');
+  const mediaAlt = cleanText(raw.mediaAlt ?? raw.alt, 320, '');
+  if (!authorName && !authorHandle && !text && !mediaAlt) return null;
+
+  return {
+    id: cleanText(raw.id, 80, ''),
+    authorName: authorName || authorHandle.replace(/^@/, '') || 'X User',
+    authorHandle: authorHandle || '@x_user',
+    verified: normalizeVerified(raw.verified, 'none'),
+    protected: parseBooleanFlag(raw.protected, false),
+    time: cleanText(raw.time, 40, '1h') || '1h',
+    text,
+    mediaAlt,
+  };
+}
+
+function normalizeReplyRow(raw, idx) {
+  if (!isPlainObject(raw)) return null;
+  const text = cleanMultiline(raw.text, 2000, '');
+  if (!text) return null;
+  const authorName = cleanText(raw.authorName ?? raw.name, 60, 'X User') || 'X User';
+  const authorHandle = normalizeXHandle(raw.authorHandle ?? raw.handle, authorName) || '@x_user';
+  const parentRaw = cleanText(raw.parent, 80, '');
+  const parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
+  const id = cleanText(raw.id, 80, '') || `xr_${idx}_${stableHash(`${authorHandle}|${text}`)}`;
+
+  return {
+    id,
+    parent,
+    authorName,
+    authorHandle,
+    verified: normalizeVerified(raw.verified, 'none'),
+    protected: parseBooleanFlag(raw.protected, false),
+    time: cleanText(raw.time, 40, 'now') || 'now',
+    text,
+    likesCount: parseNumericCount(raw.likesCount ?? raw.likes, 0, 0, 999999999),
+    likedByMe: raw.likedByMe === true,
+  };
+}
+
+function normalizePostRow(raw, idx) {
+  if (!isPlainObject(raw)) return null;
+  const authorName = cleanText(raw.authorName ?? raw.name, 60, '') || 'X User';
+  const authorHandle = normalizeXHandle(raw.authorHandle ?? raw.handle, authorName) || '@x_user';
+  const text = cleanMultiline(raw.text, 4000, '');
+  const media = (Array.isArray(raw.media) ? raw.media : [])
+    .map((m) => normalizeMediaItem(m))
+    .filter(Boolean)
+    .slice(0, 4);
+  const quoteOf = normalizeQuoteOf(raw.quoteOf);
+
+  if (!text && media.length === 0 && !quoteOf) return null;
+
+  const accountMode =
+    raw.accountMode === 'main' || raw.accountMode === 'priv' || raw.accountMode === 'npc'
+      ? raw.accountMode
+      : raw.isPlayerPost
+        ? 'main'
+        : 'npc';
+  const replies = (Array.isArray(raw.replies) ? raw.replies : [])
+    .map((r, ri) => normalizeReplyRow(r, ri))
+    .filter(Boolean)
+    .slice(0, 60);
+  const repliesCount = Math.max(
+    parseNumericCount(raw.repliesCount ?? raw.replies_count, replies.length, 0, 999999999),
+    replies.length
+  );
+  const id = cleanText(raw.id, 80, '') || `xpst_${idx}_${stableHash(`${authorHandle}|${text}|${idx}`)}`;
+
+  return {
+    id,
+    authorName,
+    authorHandle,
+    verified: normalizeVerified(raw.verified, 'none'),
+    protected: parseBooleanFlag(raw.protected, accountMode === 'priv'),
+    accountMode,
+    isPlayerPost: raw.isPlayerPost === true || accountMode === 'main' || accountMode === 'priv',
+    isDeletedSnap: parseBooleanFlag(raw.isDeletedSnap, false),
+    time: cleanText(raw.time, 40, 'now') || 'now',
+    text,
+    media,
+    quoteOf,
+    threadGroupId: cleanText(raw.threadGroupId, 80, ''),
+    threadIndex: parseNumericCount(raw.threadIndex, 0, 0, 99),
+    communityNote: cleanMultiline(raw.communityNote, 1600, ''),
+    repliesCount,
+    repostsCount: parseNumericCount(raw.repostsCount, 0, 0, 999999999),
+    likesCount: parseNumericCount(raw.likesCount, 0, 0, 999999999),
+    viewsCount: cleanText(raw.viewsCount, 32, '1.2K') || '1.2K',
+    likedByMe: raw.likedByMe === true,
+    repostedByMe: raw.repostedByMe === true,
+    bookmarkedByMe: raw.bookmarkedByMe === true,
+    replies,
+  };
+}
+
+function normalizeNotificationRow(raw, idx) {
+  if (!isPlainObject(raw)) return null;
+  const kind = normalizeNotifKind(raw.kind, 'mention');
+  const actorName = cleanText(raw.actorName ?? raw.name, 60, 'X User') || 'X User';
+  const actorHandle = normalizeXHandle(raw.actorHandle ?? raw.handle, actorName) || '@x_user';
+  const text = cleanText(raw.text, 400, '') || getDefaultNotifText(kind);
+  const id = cleanText(raw.id, 80, '') || `xn_${idx}_${stableHash(`${kind}|${actorHandle}|${text}`)}`;
+
+  return {
+    id,
+    kind,
+    actorName,
+    actorHandle,
+    verified: normalizeVerified(raw.verified, 'none'),
+    protected: parseBooleanFlag(raw.protected, false),
+    text,
+    postId: cleanText(raw.postId ?? raw.post, 80, ''),
+    time: cleanText(raw.time, 40, 'now') || 'now',
+    read: raw.read === true,
+  };
+}
+
+function getDefaultNotifText(kind) {
+  if (kind === 'lock_request') return '请求关注你的锁推私密小号';
+  if (kind === 'deleted_catch') return '刚刚秒删了一条推文（已保留截屏快照）';
+  if (kind === 'quote') return '引用了你的推文';
+  if (kind === 'repost') return '转推了你的推文';
+  if (kind === 'like') return '喜欢了你的推文';
+  return '在推文中提及了你';
+}
+
+/**
+ * Creates a fresh `chatState.apps.x` state conforming to the frozen schema.
+ */
+export function createFreshXState(userName = '玩家') {
+  return {
+    activeAccount: 'main',
+    accounts: {
+      main: normalizeMainAccount({}, userName),
+      priv: normalizePrivAccount({}),
+    },
+    profiles: [],
+    trends: [],
+    posts: [],
+    notifications: [],
+    activePostId: '',
+    activeProfileHandle: '',
+    unreadCount: 0,
+    lastError: null,
+  };
+}
+
+/**
+ * Deep-normalizes raw stored or partial X state without mutating input.
+ */
+export function normalizeXState(raw, userName = '玩家') {
+  if (!isPlainObject(raw)) {
+    return createFreshXState(userName);
+  }
+
+  const activeAccount = raw.activeAccount === 'priv' ? 'priv' : 'main';
+  const rawAccounts = isPlainObject(raw.accounts) ? raw.accounts : {};
+  const main = normalizeMainAccount(rawAccounts.main, userName);
+  const priv = normalizePrivAccount(rawAccounts.priv);
+
+  const profileMap = new Map();
+  if (Array.isArray(raw.profiles)) {
+    raw.profiles.forEach((item, idx) => {
+      const normalized = normalizeProfileRow(item, idx);
+      if (!normalized) return;
+      const key = handleKey(normalized.handle);
+      if (!profileMap.has(key)) {
+        profileMap.set(key, normalized);
+      }
+    });
+  }
+
+  const trends = [];
+  const trendSeen = new Set();
+  if (Array.isArray(raw.trends)) {
+    raw.trends.forEach((item, idx) => {
+      const normalized = normalizeTrendRow(item, idx);
+      if (!normalized) return;
+      const key = normalized.topic.toLowerCase();
+      if (trendSeen.has(key)) return;
+      trendSeen.add(key);
+      trends.push(normalized);
+    });
+  }
+
+  const posts = [];
+  const postIds = new Set();
+  if (Array.isArray(raw.posts)) {
+    raw.posts.forEach((item, idx) => {
+      const normalized = normalizePostRow(item, idx);
+      if (!normalized || postIds.has(normalized.id)) return;
+      postIds.add(normalized.id);
+      posts.push(normalized);
+    });
+  }
+
+  const notifications = [];
+  const notifIds = new Set();
+  if (Array.isArray(raw.notifications)) {
+    raw.notifications.forEach((item, idx) => {
+      const normalized = normalizeNotificationRow(item, idx);
+      if (!normalized || notifIds.has(normalized.id)) return;
+      notifIds.add(normalized.id);
+      notifications.push(normalized);
+    });
+  }
+
+  const cappedNotifications = notifications.slice(0, MAX_X_NOTIFICATIONS);
+  const unreadCount = cappedNotifications.filter((n) => !n.read).length;
+
+  let lastError = null;
+  if (typeof raw.lastError === 'string' && raw.lastError.trim()) {
+    lastError = cleanText(raw.lastError, 240, null);
+  } else if (isPlainObject(raw.lastError)) {
+    lastError = cleanText(raw.lastError.message ?? raw.lastError.text, 240, null);
+  }
+
+  return {
+    activeAccount,
+    accounts: {
+      main,
+      priv,
+    },
+    profiles: Array.from(profileMap.values()),
+    trends: trends.slice(0, MAX_X_TRENDS).map((t, idx) => ({
+      ...t,
+      rank: t.rank || idx + 1,
+    })),
+    posts: posts.slice(0, MAX_X_POSTS),
+    notifications: cappedNotifications,
+    activePostId: cleanText(raw.activePostId, 80, ''),
+    activeProfileHandle: raw.activeProfileHandle
+      ? normalizeXHandle(raw.activeProfileHandle)
+      : '',
+    unreadCount,
+    lastError,
+  };
+}
+
+function stripReasoningOutsideX(text) {
+  if (typeof text !== 'string' || !text) return '';
+  INLINE_REASONING_REGEX.lastIndex = 0;
+  return text.replace(INLINE_REASONING_REGEX, (match, xBlock) => {
+    if (xBlock) return xBlock;
+    return '';
+  });
+}
+
+/**
+ * Checks whether raw text contains `<x-app>`, `<x_app>`, or `<twitter>` outside `<think>` blocks.
+ */
+export function hasXBlockMarkup(text) {
+  if (typeof text !== 'string' || !text) return false;
+  const cleaned = stripReasoningOutsideX(text);
+  return X_OPEN_TAG_REGEX.test(cleaned);
+}
+
+/**
+ * Pure visual DOM cleanup helper for SillyTavern story text.
+ * Preserves `<think|thinking|reasoning|analysis>` blocks and strips complete, fenced,
+ * AND half-streamed unclosed `<x-app>` / `<x_app>` / `<twitter>` blocks cleanly.
+ */
+export function stripXBlockForDisplay(text) {
+  if (typeof text !== 'string') return '';
+  DISPLAY_STRIP_REGEX.lastIndex = 0;
+  const stripped = text.replace(DISPLAY_STRIP_REGEX, (match, reasoningBlock) => {
+    if (reasoningBlock) return reasoningBlock;
+    return '';
+  });
+  return stripped.replace(/\n{3,}$/g, '\n\n').trimEnd();
+}
+
+function resolveKindAlias(rawKind) {
+  const key = String(rawKind ?? '').trim().toLowerCase();
+  return Object.hasOwn(KIND_ALIASES, key) ? KIND_ALIASES[key] : '';
+}
+
+function resolveFieldAlias(kind, rawKey) {
+  const table = FIELD_ALIASES[kind];
+  if (!table) return '';
+  const key = String(rawKey ?? '').trim().toLowerCase();
+  return Object.hasOwn(table, key) ? table[key] : '';
+}
+
+function startsWithKnownPipeField(kind, fragment) {
+  const match = /^[ \t]*([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[=:：]/.exec(fragment);
+  if (!match) return false;
+  return Boolean(resolveFieldAlias(kind, match[1]));
+}
+
+function parsePipeRow(rawLine) {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+
+  const unwrapped =
+    trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+
+  const headMatch = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜][ \t]*/.exec(unwrapped);
+  if (!headMatch) return null;
+
+  const kind = resolveKindAlias(headMatch[1]);
+  if (!kind) return null;
+
+  const fields = Object.create(null);
+  let remaining = unwrapped.slice(headMatch[0].length);
+  if (!remaining.trim()) return null;
+
+  while (remaining.length > 0) {
+    const kvMatch = /^[ \t]*([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[=:：][ \t]*/.exec(remaining);
+    const canonicalKey = kvMatch ? resolveFieldAlias(kind, kvMatch[1]) : '';
+
+    if (!kvMatch || !canonicalKey) {
+      // Treat free trailing text without key= prefix as `text` / `summary`
+      const fallbackKey = kind === 'trend' ? 'summary' : 'text';
+      if (!fields[fallbackKey]) {
+        fields[fallbackKey] = decodePipeValue(remaining).trim();
+      } else {
+        fields[fallbackKey] = `${fields[fallbackKey]} | ${decodePipeValue(remaining).trim()}`;
+      }
+      break;
+    }
+
+    remaining = remaining.slice(kvMatch[0].length);
+
+    if (canonicalKey === 'text' || (kind === 'trend' && canonicalKey === 'summary')) {
+      // Preserve literal `|` inside `text` unless followed by another known field `key=` of this kind
+      let cursor = 0;
+      let endIdx = -1;
+      while (cursor < remaining.length) {
+        const pipeIdx = remaining.indexOf('|', cursor);
+        if (pipeIdx === -1) break;
+        const afterPipe = remaining.slice(pipeIdx + 1);
+        if (startsWithKnownPipeField(kind, afterPipe)) {
+          endIdx = pipeIdx;
+          break;
+        }
+        cursor = pipeIdx + 1;
+      }
+      if (endIdx === -1) {
+        fields[canonicalKey] = decodePipeValue(remaining).trim();
+        remaining = '';
+      } else {
+        fields[canonicalKey] = decodePipeValue(remaining.slice(0, endIdx)).trim();
+        remaining = remaining.slice(endIdx + 1);
+      }
+      continue;
+    }
+
+    const nextPipe = remaining.indexOf('|');
+    if (nextPipe === -1) {
+      fields[canonicalKey] = decodePipeValue(remaining).trim();
+      remaining = '';
+    } else {
+      fields[canonicalKey] = decodePipeValue(remaining.slice(0, nextPipe)).trim();
+      remaining = remaining.slice(nextPipe + 1);
+    }
+  }
+
+  if (Object.keys(fields).length === 0) return null;
+  return { kind, fields };
+}
+
+function parseXBlockBody(rawBody) {
+  let body = String(rawBody ?? '').replace(/\r\n?/g, '\n').trim();
+  const innerFence = /^```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```$/.exec(body);
+  if (innerFence) {
+    body = innerFence[1].trim();
+  }
+  if (!body) {
+    return { empty: true, items: [] };
+  }
+
+  const lines = body.split('\n');
+  const items = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i++];
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^```/.test(trimmed)) continue;
+
+    // 1. Multi-line bracket block: `[post]` ... `[/post]` or `[推文]` ... `[/推文]`
+    const openMatch = /^\[([a-zA-Z_\u4e00-\u9fff]+)\]$/.exec(trimmed);
+    const blockKind = openMatch ? resolveKindAlias(openMatch[1]) : '';
+    if (openMatch && blockKind) {
+      const rawTag = openMatch[1].toLowerCase();
+      const canonicalClose = `[/${blockKind}]`;
+      const rawClose = `[/${rawTag}]`;
+      const fields = Object.create(null);
+
+      const isCloseLine = (candidate) => {
+        const lower = candidate.trim().toLowerCase();
+        return lower === canonicalClose || lower === rawClose;
+      };
+
+      while (i < lines.length) {
+        const nextRaw = lines[i++];
+        const nextTrimmed = nextRaw.trim();
+        if (isCloseLine(nextTrimmed)) {
+          break;
+        }
+        if (!nextTrimmed) continue;
+
+        const fieldMatch = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[:=：][ \t]*(.*)$/.exec(nextTrimmed);
+        const canonicalKey = fieldMatch ? resolveFieldAlias(blockKind, fieldMatch[1]) : '';
+        if (!fieldMatch || !canonicalKey) continue;
+
+        if (canonicalKey === 'text' || (blockKind === 'trend' && canonicalKey === 'summary')) {
+          const textLines = fieldMatch[2] ? [decodePipeValue(fieldMatch[2])] : [];
+          while (i < lines.length && !isCloseLine(lines[i])) {
+            const contentLine = lines[i];
+            const contentTrim = contentLine.trim();
+            // Stop if next line is an unclosed start of another valid block
+            const nextOpen = /^\[([a-zA-Z_\u4e00-\u9fff]+)\]$/.exec(contentTrim);
+            if (nextOpen && resolveKindAlias(nextOpen[1])) {
+              break;
+            }
+            i += 1;
+            if (/^\\\[\/?[a-zA-Z_\u4e00-\u9fff]+\]$/.test(contentTrim)) {
+              textLines.push(contentTrim.slice(1));
+            } else {
+              textLines.push(decodePipeValue(contentLine));
+            }
+          }
+          fields[canonicalKey] = textLines.join('\n').trim();
+        } else {
+          fields[canonicalKey] = decodePipeValue(fieldMatch[2]).trim();
+        }
+      }
+
+      if (Object.keys(fields).length > 0) {
+        items.push({ kind: blockKind, fields });
+      }
+      continue;
+    }
+
+    // 2. Single-line pipe row (bracketed `[post | ...]` or bare `post | ...`)
+    const pipeItem = parsePipeRow(trimmed);
+    if (pipeItem) {
+      items.push(pipeItem);
+    }
+  }
+
+  return { empty: false, items };
+}
+
+/**
+ * Extracts `<x-app>`, `<x_app>`, or `<twitter>` blocks from raw LLM text.
+ * Supports optional surrounding/inner code fences and ignores `<think>` blocks.
+ */
+export function extractXPayload(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { found: false, ok: false, empty: false, items: [], error: null };
+  }
+
+  const cleaned = stripReasoningOutsideX(rawText);
+  const blocks = [];
+  X_BLOCK_REGEX.lastIndex = 0;
+  let match;
+  while ((match = X_BLOCK_REGEX.exec(cleaned)) !== null) {
+    blocks.push(match[2]);
+  }
+
+  if (blocks.length === 0) {
+    if (X_OPEN_TAG_REGEX.test(cleaned)) {
+      return {
+        found: true,
+        ok: false,
+        empty: false,
+        items: [],
+        error: 'X 协议块尚未闭合（incomplete <x-app> block）。',
+      };
+    }
+    return { found: false, ok: false, empty: false, items: [], error: null };
+  }
+
+  const items = [];
+  let allEmpty = true;
+
+  for (const rawBody of blocks) {
+    const parsed = parseXBlockBody(rawBody);
+    if (!parsed.empty) allEmpty = false;
+    if (parsed.items.length > 0) {
+      items.push(...parsed.items);
+    }
+  }
+
+  if (allEmpty) {
+    return { found: true, ok: true, empty: true, items: [], error: null };
+  }
+
+  if (items.length === 0) {
+    return {
+      found: true,
+      ok: false,
+      empty: false,
+      items: [],
+      error: 'X 协议块未解析到有效记录。',
+    };
+  }
+
+  return {
+    found: true,
+    ok: true,
+    empty: false,
+    items,
+    error: null,
+  };
+}
+
+function findProfileByHandleOrName(profiles, handle, name = '') {
+  const hKey = handle ? handleKey(handle) : '';
+  if (hKey) {
+    const byHandle = profiles.find((p) => handleKey(p.handle) === hKey);
+    if (byHandle) return byHandle;
+  }
+  const cleanName = cleanText(name, 60, '').toLowerCase();
+  if (cleanName) {
+    return profiles.find((p) => p.name.toLowerCase() === cleanName) || null;
+  }
+  return null;
+}
+
+function isViewerAccountMatch(accounts, handle, name) {
+  const hKey = handle ? handleKey(handle) : '';
+  if (hKey) {
+    if (hKey === handleKey(accounts.main.handle)) return 'main';
+    if (hKey === handleKey(accounts.priv.handle)) return 'priv';
+  }
+  const cleanName = cleanText(name, 60, '').toLowerCase();
+  if (cleanName) {
+    if (accounts.main.name && cleanName === accounts.main.name.toLowerCase()) return 'main';
+    if (accounts.priv.name && cleanName === accounts.priv.name.toLowerCase()) return 'priv';
+  }
+  return '';
+}
+
+function buildPostMediaFromFields(fields) {
+  const media = [];
+  const rawImage = cleanText(fields.image, 2048, '');
+  const rawVideo = cleanText(fields.video, 2048, '');
+  const rawAlt = cleanText(fields.alt, 400, '');
+
+  if (rawVideo) {
+    const safeVid = safeXUrl(rawVideo);
+    media.push({
+      type: 'video',
+      url: safeVid,
+      alt: rawAlt || (!safeVid ? cleanText(rawVideo, 400, 'Post video') : 'Post video'),
+    });
+  }
+  if (rawImage) {
+    const safeImg = safeXUrl(rawImage);
+    media.push({
+      type: 'photo',
+      url: safeImg,
+      alt: rawAlt || (!safeImg ? cleanText(rawImage, 400, 'Post photo') : 'Post photo'),
+    });
+  } else if (!rawVideo && rawAlt) {
+    media.push({
+      type: 'photo',
+      url: '',
+      alt: rawAlt,
+    });
+  }
+  return media;
+}
+
+function buildQuoteFromTargetOrFields(fields, lookupPost) {
+  const quoteId = cleanText(fields.quote_id, 80, '');
+  const target = quoteId ? lookupPost(quoteId) : null;
+  const quoteName = cleanText(fields.quote_name, 60, '') || (target ? target.authorName : '');
+  const quoteHandle =
+    fields.quote_handle || (target ? target.authorHandle : quoteName ? normalizeXHandle('', quoteName) : '');
+  const quoteText = cleanMultiline(fields.quote_text, 2000, '') || (target ? target.text : '');
+  const quoteAlt =
+    cleanText(fields.quote_alt, 320, '') || (target && target.media?.[0]?.alt ? target.media[0].alt : '');
+
+  if (!target && !quoteText && !quoteName && !quoteHandle) {
+    return null;
+  }
+
+  return normalizeQuoteOf({
+    id: target ? target.id : quoteId,
+    authorName: quoteName || 'X User',
+    authorHandle: quoteHandle,
+    verified: fields.quote_verified
+      ? normalizeVerified(fields.quote_verified, 'none')
+      : target
+        ? target.verified
+        : 'none',
+    protected:
+      parseOptionalBoolean(fields.quote_protected) ?? (target ? Boolean(target.protected) : false),
+    time: cleanText(fields.quote_time, 40, '') || (target ? target.time : '1h'),
+    text: quoteText,
+    mediaAlt: quoteAlt,
+  });
+}
+
+function postMentionsViewer(state, text) {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  const candidates = [
+    state.accounts.main.handle,
+    state.accounts.priv.handle,
+    state.accounts.main.name ? `@${state.accounts.main.name}` : '',
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  return candidates.some((token) => lower.includes(token));
+}
+
+function orderBatchPostsPreservingThreads(batchPosts) {
+  if (batchPosts.length <= 1) return batchPosts;
+  const byGroup = new Map();
+  for (const post of batchPosts) {
+    if (!post.threadGroupId) continue;
+    if (!byGroup.has(post.threadGroupId)) byGroup.set(post.threadGroupId, []);
+    byGroup.get(post.threadGroupId).push(post);
+  }
+  for (const groupList of byGroup.values()) {
+    groupList.sort((a, b) => (a.threadIndex || 0) - (b.threadIndex || 0));
+  }
+
+  const emittedGroups = new Set();
+  const ordered = [];
+  for (const post of batchPosts) {
+    if (!post.threadGroupId) {
+      ordered.push(post);
+      continue;
+    }
+    if (emittedGroups.has(post.threadGroupId)) continue;
+    emittedGroups.add(post.threadGroupId);
+    ordered.push(...byGroup.get(post.threadGroupId));
+  }
+  return ordered;
+}
+
+/**
+ * Pure cloned reducer applying an extracted `<x-app>` payload onto `xState`.
+ */
+export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
+  const next = normalizeXState(xState, userName);
+  if (
+    !extracted ||
+    !extracted.ok ||
+    extracted.empty ||
+    !Array.isArray(extracted.items) ||
+    extracted.items.length === 0
+  ) {
+    return {
+      state: next,
+      applied: false,
+      addedPosts: 0,
+      addedReplies: 0,
+      addedTrends: 0,
+      addedNotifications: 0,
+    };
+  }
+
+  let applied = false;
+  let addedPosts = 0;
+  let addedReplies = 0;
+  let addedTrends = 0;
+  let addedNotifications = 0;
+
+  const incomingTrends = [];
+  const incomingBatchPosts = [];
+  const deferredQuoteRefs = [];
+  const pendingReplies = [];
+  const incomingNotifs = [];
+  let latestPostId = next.posts[0]?.id || '';
+
+  const existingById = new Map(next.posts.map((p) => [p.id, p]));
+  const batchById = new Map();
+  const lookupPost = (id) => batchById.get(id) || existingById.get(id) || null;
+
+  const explicitNotifKeys = new Set(
+    extracted.items
+      .filter((it) => it && it.kind === 'notif')
+      .map((it) => {
+        const k = normalizeNotifKind(it.fields?.kind, 'mention');
+        const h = handleKey(it.fields?.handle || it.fields?.name || '');
+        const p = cleanText(it.fields?.post, 80, '');
+        return `${k}|${h}|${p}`;
+      })
+  );
+
+  for (const item of extracted.items) {
+    if (!isPlainObject(item) || !isPlainObject(item.fields)) continue;
+    const { kind, fields } = item;
+
+    if (kind === 'trend') {
+      const topic = cleanText(fields.topic, 120, '');
+      if (!topic) continue;
+      incomingTrends.push({
+        rank: parseNumericCount(fields.rank, incomingTrends.length + 1, 1, 99),
+        category: cleanText(fields.category, 80, 'Trending') || 'Trending',
+        topic,
+        postsCount: cleanText(fields.posts, 40, '18.2K posts') || '18.2K posts',
+        summary: cleanText(fields.summary, 320, ''),
+      });
+      addedTrends += 1;
+      applied = true;
+      continue;
+    }
+
+    if (kind === 'profile') {
+      const isViewerMain = parseBooleanFlag(fields.viewer_main, false);
+      if (isViewerMain) {
+        if (fields.name) next.accounts.main.name = cleanText(fields.name, 60, next.accounts.main.name);
+        if (fields.handle) {
+          next.accounts.main.handle = normalizeXHandle(fields.handle, next.accounts.main.name);
+        } else if (!next.accounts.main.handle && next.accounts.main.name) {
+          next.accounts.main.handle = normalizeXHandle('', next.accounts.main.name);
+        }
+        if (Object.hasOwn(fields, 'bio')) {
+          next.accounts.main.bio = cleanMultiline(fields.bio, 400, '');
+        }
+        if (Object.hasOwn(fields, 'location')) {
+          next.accounts.main.location = cleanText(fields.location, 80, '');
+        }
+        if (fields.verified) {
+          next.accounts.main.verified = normalizeVerified(fields.verified, next.accounts.main.verified);
+        }
+        const protOpt = parseOptionalBoolean(fields.protected);
+        if (protOpt !== undefined) next.accounts.main.protected = protOpt;
+        if (fields.followers) {
+          next.accounts.main.followers = parseNumericCount(
+            fields.followers,
+            next.accounts.main.followers
+          );
+        }
+        if (fields.following && /^\d/.test(fields.following)) {
+          next.accounts.main.following = parseNumericCount(
+            fields.following,
+            next.accounts.main.following
+          );
+        }
+        next.accounts.main.initializedFromPersona = true;
+        applied = true;
+        continue;
+      }
+
+      const name = cleanText(fields.name, 60, '') || cleanText(fields.handle, 60, '').replace(/^@+/, '');
+      const handle = normalizeXHandle(fields.handle, name);
+      if (!name && !handle) continue;
+
+      let existing = findProfileByHandleOrName(next.profiles, handle, name);
+      const wasPending = existing ? existing.pendingFollowRequest : false;
+      if (!existing) {
+        existing = {
+          id: cleanText(fields.id, 80, '') || makeRuntimeId('xp', handle || name),
+          handle: handle || normalizeXHandle('', name),
+          name: name || handle.replace(/^@/, ''),
+          bio: '',
+          location: '',
+          verified: 'none',
+          protected: false,
+          following: false,
+          followsViewer: false,
+          pendingFollowRequest: false,
+        };
+        next.profiles.push(existing);
+      } else {
+        if (name) existing.name = name;
+        if (handle) existing.handle = handle;
+      }
+
+      if (Object.hasOwn(fields, 'bio')) existing.bio = cleanMultiline(fields.bio, 400, '');
+      if (Object.hasOwn(fields, 'location')) existing.location = cleanText(fields.location, 80, '');
+      if (fields.verified) existing.verified = normalizeVerified(fields.verified, existing.verified);
+      const prot = parseOptionalBoolean(fields.protected);
+      if (prot !== undefined) existing.protected = prot;
+      const fol = parseOptionalBoolean(fields.following);
+      if (fol !== undefined) existing.following = fol;
+      const folViewer = parseOptionalBoolean(fields.follows_viewer);
+      if (folViewer !== undefined) existing.followsViewer = folViewer;
+      const req = parseOptionalBoolean(fields.request);
+      if (req !== undefined) existing.pendingFollowRequest = req;
+
+      if (
+        !wasPending &&
+        existing.pendingFollowRequest &&
+        !explicitNotifKeys.has(`lock_request|${handleKey(existing.handle)}|`)
+      ) {
+        incomingNotifs.push({
+          id: makeRuntimeId('xn', `lock_request|${existing.handle}`),
+          kind: 'lock_request',
+          actorName: existing.name,
+          actorHandle: existing.handle,
+          verified: existing.verified,
+          protected: existing.protected || true,
+          text: `请求关注你的锁推私密小号 ${next.accounts.priv.handle}`,
+          postId: '',
+          time: 'now',
+          read: false,
+        });
+        addedNotifications += 1;
+      }
+
+      applied = true;
+      continue;
+    }
+
+    if (kind === 'post') {
+      const viewerMode = isViewerAccountMatch(next.accounts, fields.handle, fields.name);
+      const linkedProfile = !viewerMode
+        ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name)
+        : null;
+
+      const authorName =
+        cleanText(fields.name, 60, '') ||
+        (viewerMode ? next.accounts[viewerMode].name : linkedProfile?.name) ||
+        cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
+        'X User';
+      const authorHandle =
+        (fields.handle ? normalizeXHandle(fields.handle, authorName) : '') ||
+        (viewerMode ? next.accounts[viewerMode].handle : linkedProfile?.handle) ||
+        normalizeXHandle('', authorName);
+      const verified = fields.verified
+        ? normalizeVerified(fields.verified, 'none')
+        : viewerMode
+          ? next.accounts[viewerMode].verified
+          : linkedProfile?.verified || 'none';
+      const isProtected =
+        parseOptionalBoolean(fields.protected) ??
+        (viewerMode ? next.accounts[viewerMode].protected : linkedProfile?.protected || false);
+
+      const media = buildPostMediaFromFields(fields);
+      const quoteOf = buildQuoteFromTargetOrFields(fields, lookupPost);
+      const text = cleanMultiline(fields.text, 4000, '');
+      if (!text && media.length === 0 && !quoteOf && !fields.quote_id) continue;
+
+      const explicitId = cleanText(fields.id, 80, '');
+      const postId = explicitId || makeRuntimeId('xpst', `${authorHandle}|${text}`);
+      const existingPost = existingById.get(postId);
+
+      const postObj = {
+        id: postId,
+        authorName,
+        authorHandle,
+        verified,
+        protected: isProtected,
+        accountMode:
+          fields.account_mode === 'main' || fields.account_mode === 'priv'
+            ? fields.account_mode
+            : viewerMode || 'npc',
+        isPlayerPost: Boolean(viewerMode),
+        isDeletedSnap: parseBooleanFlag(fields.deleted, existingPost?.isDeletedSnap || false),
+        time: cleanText(fields.time, 40, existingPost?.time || 'now') || 'now',
+        text: text || existingPost?.text || '',
+        media: media.length > 0 ? media : existingPost?.media || [],
+        quoteOf: quoteOf || existingPost?.quoteOf || null,
+        threadGroupId: cleanText(fields.thread, 80, existingPost?.threadGroupId || ''),
+        threadIndex: parseNumericCount(
+          fields.thread_index,
+          existingPost?.threadIndex || 0,
+          0,
+          99
+        ),
+        communityNote: Object.hasOwn(fields, 'note')
+          ? cleanMultiline(fields.note, 1600, '')
+          : existingPost?.communityNote || '',
+        repliesCount: parseNumericCount(
+          fields.replies,
+          existingPost?.repliesCount || 0,
+          0,
+          999999999
+        ),
+        repostsCount: parseNumericCount(
+          fields.reposts,
+          existingPost?.repostsCount || 0,
+          0,
+          999999999
+        ),
+        likesCount: parseNumericCount(
+          fields.likes,
+          existingPost?.likesCount || 0,
+          0,
+          999999999
+        ),
+        viewsCount: cleanText(fields.views, 32, existingPost?.viewsCount || '1.2K') || '1.2K',
+        likedByMe: existingPost?.likedByMe || false,
+        repostedByMe: existingPost?.repostedByMe || false,
+        bookmarkedByMe: existingPost?.bookmarkedByMe || false,
+        replies: existingPost ? [...existingPost.replies] : [],
+      };
+
+      if (fields.quote_id) {
+        deferredQuoteRefs.push({ post: postObj, fields });
+      }
+
+      if (!viewerMode && !linkedProfile) {
+        next.profiles.push({
+          id: makeRuntimeId('xp', authorHandle),
+          handle: authorHandle,
+          name: authorName,
+          bio: '',
+          location: '',
+          verified,
+          protected: isProtected,
+          following: isProtected,
+          followsViewer: false,
+          pendingFollowRequest: false,
+        });
+      }
+
+      batchById.set(postId, postObj);
+      incomingBatchPosts.push(postObj);
+      latestPostId = postId;
+      if (!existingPost) {
+        addedPosts += 1;
+      }
+      applied = true;
+      continue;
+    }
+
+    if (kind === 'reply') {
+      pendingReplies.push({ fields, fallbackPostId: latestPostId });
+      continue;
+    }
+
+    if (kind === 'notif') {
+      const notifKind = normalizeNotifKind(fields.kind, 'mention');
+      const linked = findProfileByHandleOrName(next.profiles, fields.handle, fields.name);
+      const actorName =
+        cleanText(fields.name, 60, '') ||
+        linked?.name ||
+        cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
+        'X User';
+      const actorHandle =
+        (fields.handle ? normalizeXHandle(fields.handle, actorName) : '') ||
+        linked?.handle ||
+        normalizeXHandle('', actorName);
+      const verified = fields.verified
+        ? normalizeVerified(fields.verified, 'none')
+        : linked?.verified || 'none';
+      const isProtected =
+        parseOptionalBoolean(fields.protected) ??
+        (linked ? linked.protected : notifKind === 'lock_request');
+      const targetPostRaw = cleanText(fields.post, 80, '');
+      const postId = targetPostRaw.toLowerCase() === 'latest' ? latestPostId : targetPostRaw;
+      const text = cleanText(fields.text, 400, '') || getDefaultNotifText(notifKind);
+
+      if (notifKind === 'lock_request') {
+        let actorProfile = findProfileByHandleOrName(next.profiles, actorHandle, actorName);
+        if (!actorProfile) {
+          actorProfile = {
+            id: makeRuntimeId('xp', actorHandle),
+            handle: actorHandle,
+            name: actorName,
+            bio: '',
+            location: '',
+            verified,
+            protected: isProtected,
+            following: false,
+            followsViewer: false,
+            pendingFollowRequest: true,
+          };
+          next.profiles.push(actorProfile);
+        } else {
+          actorProfile.pendingFollowRequest = true;
+          if (isProtected) actorProfile.protected = true;
+        }
+      }
+
+      incomingNotifs.push({
+        id: cleanText(fields.id, 80, '') || makeRuntimeId('xn', `${notifKind}|${actorHandle}|${postId}|${text}`),
+        kind: notifKind,
+        actorName,
+        actorHandle,
+        verified,
+        protected: isProtected,
+        text,
+        postId,
+        time: cleanText(fields.time, 40, 'now') || 'now',
+        read: parseBooleanFlag(fields.read, false),
+      });
+      addedNotifications += 1;
+      applied = true;
+    }
+  }
+
+  // Second pass: resolve forward-referenced `quote_id` across the full incoming batch + existing store
+  for (const { post, fields } of deferredQuoteRefs) {
+    const resolved = buildQuoteFromTargetOrFields(fields, lookupPost);
+    if (resolved) {
+      post.quoteOf = resolved;
+    }
+  }
+
+  // Merge posts preserving thread ordering within the batch and prepending ahead of older posts
+  if (incomingBatchPosts.length > 0) {
+    const orderedBatch = orderBatchPostsPreservingThreads(incomingBatchPosts);
+    const batchIds = new Set(orderedBatch.map((p) => p.id));
+    const remainingOld = next.posts.filter((p) => !batchIds.has(p.id));
+    next.posts = [...orderedBatch, ...remainingOld].slice(0, MAX_X_POSTS);
+
+    // Auto-emit mention/quote notifications for new NPC posts when not explicitly emitted
+    for (const post of orderedBatch) {
+      if (post.isPlayerPost || existingById.has(post.id)) continue;
+      const hKey = handleKey(post.authorHandle);
+      if (
+        post.quoteOf?.id &&
+        lookupPost(post.quoteOf.id)?.isPlayerPost &&
+        !explicitNotifKeys.has(`quote|${hKey}|${post.id}`)
+      ) {
+        incomingNotifs.push({
+          id: makeRuntimeId('xn', `quote|${post.id}`),
+          kind: 'quote',
+          actorName: post.authorName,
+          actorHandle: post.authorHandle,
+          verified: post.verified,
+          protected: post.protected,
+          text: `引用了你的推文：「${cleanText(splitXTranslation(post.text).original, 60, '')}」`,
+          postId: post.id,
+          time: post.time,
+          read: false,
+        });
+        addedNotifications += 1;
+      } else if (
+        postMentionsViewer(next, post.text) &&
+        !explicitNotifKeys.has(`mention|${hKey}|${post.id}`)
+      ) {
+        incomingNotifs.push({
+          id: makeRuntimeId('xn', `mention|${post.id}`),
+          kind: 'mention',
+          actorName: post.authorName,
+          actorHandle: post.authorHandle,
+          verified: post.verified,
+          protected: post.protected,
+          text: `在推文中提及了你：「${cleanText(splitXTranslation(post.text).original, 60, '')}」`,
+          postId: post.id,
+          time: post.time,
+          read: false,
+        });
+        addedNotifications += 1;
+      }
+    }
+  }
+
+  // Apply replies against merged `next.posts`
+  const mergedPostMap = new Map(next.posts.map((p) => [p.id, p]));
+  for (const { fields, fallbackPostId } of pendingReplies) {
+    const text = cleanMultiline(fields.text, 2000, '');
+    if (!text) continue;
+    const rawTarget = cleanText(fields.post, 80, '');
+    const targetId =
+      !rawTarget || rawTarget.toLowerCase() === 'latest'
+        ? fallbackPostId || next.activePostId || next.posts[0]?.id || ''
+        : rawTarget;
+    const targetPost = mergedPostMap.get(targetId);
+    if (!targetPost) continue;
+
+    const viewerMode = isViewerAccountMatch(next.accounts, fields.handle, fields.name);
+    const linked = !viewerMode
+      ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name)
+      : null;
+    const authorName =
+      cleanText(fields.name, 60, '') ||
+      (viewerMode ? next.accounts[viewerMode].name : linked?.name) ||
+      cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
+      'X User';
+    const authorHandle =
+      (fields.handle ? normalizeXHandle(fields.handle, authorName) : '') ||
+      (viewerMode ? next.accounts[viewerMode].handle : linked?.handle) ||
+      normalizeXHandle('', authorName);
+    const verified = fields.verified
+      ? normalizeVerified(fields.verified, 'none')
+      : viewerMode
+        ? next.accounts[viewerMode].verified
+        : linked?.verified || 'none';
+    const isProtected =
+      parseOptionalBoolean(fields.protected) ??
+      (viewerMode ? next.accounts[viewerMode].protected : linked?.protected || false);
+    const parentRaw = cleanText(fields.parent, 80, '');
+    const parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
+    const replyId =
+      cleanText(fields.id, 80, '') || makeRuntimeId('xr', `${targetPost.id}|${authorHandle}|${text}`);
+
+    if (targetPost.replies.some((r) => r.id === replyId)) continue;
+
+    targetPost.replies.push({
+      id: replyId,
+      parent,
+      authorName,
+      authorHandle,
+      verified,
+      protected: isProtected,
+      time: cleanText(fields.time, 40, 'now') || 'now',
+      text,
+      likesCount: parseNumericCount(fields.likes, 0, 0, 999999999),
+      likedByMe: false,
+    });
+    targetPost.repliesCount = Math.max(targetPost.repliesCount + 1, targetPost.replies.length);
+    addedReplies += 1;
+    applied = true;
+
+    if (
+      !viewerMode &&
+      targetPost.isPlayerPost &&
+      !explicitNotifKeys.has(`mention|${handleKey(authorHandle)}|${targetPost.id}`)
+    ) {
+      incomingNotifs.push({
+        id: makeRuntimeId('xn', `reply|${replyId}`),
+        kind: 'mention',
+        actorName: authorName,
+        actorHandle: authorHandle,
+        verified,
+        protected: isProtected,
+        text: `回复了你的推文：「${cleanText(splitXTranslation(text).original, 60, '')}」`,
+        postId: targetPost.id,
+        time: cleanText(fields.time, 40, 'now') || 'now',
+        read: false,
+      });
+      addedNotifications += 1;
+    }
+  }
+
+  // Merge trends (incoming first, ordered by explicit rank within incoming batch, deduped by topic)
+  if (incomingTrends.length > 0) {
+    incomingTrends.sort((a, b) => a.rank - b.rank);
+    const seenTopics = new Set();
+    const mergedTrends = [];
+    for (const t of [...incomingTrends, ...next.trends]) {
+      const key = t.topic.toLowerCase();
+      if (seenTopics.has(key)) continue;
+      seenTopics.add(key);
+      mergedTrends.push(t);
+    }
+    next.trends = mergedTrends.slice(0, MAX_X_TRENDS).map((t, idx) => ({
+      ...t,
+      rank: idx + 1,
+    }));
+  }
+
+  // Merge notifications
+  if (incomingNotifs.length > 0) {
+    const seenIds = new Set();
+    const mergedNotifs = [];
+    for (const n of [...incomingNotifs, ...next.notifications]) {
+      if (seenIds.has(n.id)) continue;
+      seenIds.add(n.id);
+      mergedNotifs.push(n);
+    }
+    next.notifications = mergedNotifs.slice(0, MAX_X_NOTIFICATIONS);
+  }
+
+  next.unreadCount = next.notifications.filter((n) => !n.read).length;
+  if (applied) {
+    next.lastError = null;
+  }
+
+  return {
+    state: next,
+    applied,
+    addedPosts,
+    addedReplies,
+    addedTrends,
+    addedNotifications,
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Local Pure Mutators
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Switches between `'main'` (public verified account) and `'priv'` (`🔒` locked alt account).
+ */
+export function switchXAccountState(xState, accountMode = 'main') {
+  const next = normalizeXState(xState);
+  next.activeAccount = accountMode === 'priv' ? 'priv' : 'main';
+  return { state: next, activeAccount: next.activeAccount };
+}
+
+/**
+ * Updates profile fields on `'main'` or `'priv'` account and syncs player's existing posts/replies.
+ */
+export function updateXProfileState(xState, { accountMode = 'main', patch = {} } = {}) {
+  const next = normalizeXState(xState);
+  const mode = accountMode === 'priv' ? 'priv' : 'main';
+  const target = next.accounts[mode];
+  const src = isPlainObject(patch) ? patch : {};
+
+  if (typeof src.name === 'string' && src.name.trim()) {
+    target.name = cleanText(src.name, 60, target.name);
+  }
+  if (typeof src.handle === 'string' && src.handle.trim()) {
+    target.handle = normalizeXHandle(src.handle, target.name);
+  }
+  if (typeof src.bio === 'string') {
+    target.bio = cleanMultiline(src.bio, 400, '');
+  }
+  if (typeof src.location === 'string') {
+    target.location = cleanText(src.location, 80, '');
+  }
+  if (typeof src.joined === 'string' && src.joined.trim()) {
+    target.joined = cleanText(src.joined, 60, target.joined);
+  }
+  if (typeof src.verified === 'string') {
+    target.verified = normalizeVerified(src.verified, target.verified);
+  }
+  if (typeof src.protected === 'boolean') {
+    target.protected = src.protected;
+  }
+  if (mode === 'main') {
+    target.initializedFromPersona = true;
+  }
+
+  for (const post of next.posts) {
+    if (post.isPlayerPost && post.accountMode === mode) {
+      post.authorName = target.name;
+      post.authorHandle = target.handle;
+      post.verified = target.verified;
+      post.protected = target.protected;
+    }
+  }
+
+  return { state: next, account: target };
+}
+
+/**
+ * Publishes 1..4 tweets (single tweet or multi-tweet Thread) from `'main'` or `'priv'` account.
+ */
+export function publishPlayerXPosts(
+  xState,
+  {
+    accountMode = '',
+    texts = [],
+    quotePostId = '',
+    mediaUrl = '',
+    mediaAlt = '',
+    userName = '玩家',
+  } = {}
+) {
+  const next = normalizeXState(xState, userName);
+  const mode =
+    accountMode === 'priv'
+      ? 'priv'
+      : accountMode === 'main'
+        ? 'main'
+        : next.activeAccount;
+  const acct = next.accounts[mode];
+  const authorName = acct.name || cleanText(userName, 60, '玩家') || '玩家';
+  const authorHandle = acct.handle || normalizeXHandle('', authorName);
+
+  const rawList = Array.isArray(texts) ? texts : typeof texts === 'string' ? [texts] : [];
+  const cleanTexts = rawList
+    .map((t) => cleanMultiline(t, 2000, ''))
+    .filter(Boolean)
+    .slice(0, MAX_X_THREAD_LEN);
+
+  const quotedTarget = quotePostId
+    ? next.posts.find((p) => p.id === quotePostId) || null
+    : null;
+  const quoteOf = quotedTarget
+    ? {
+        id: quotedTarget.id,
+        authorName: quotedTarget.authorName,
+        authorHandle: quotedTarget.authorHandle,
+        verified: quotedTarget.verified,
+        protected: quotedTarget.protected,
+        time: quotedTarget.time,
+        text: quotedTarget.text,
+        mediaAlt: quotedTarget.media?.[0]?.alt || '',
+      }
+    : null;
+
+  const rawUrl = cleanText(mediaUrl, 2048, '');
+  const safeUrl = safeXUrl(rawUrl);
+  const cleanAlt =
+    cleanText(mediaAlt, 400, '') || (!safeUrl && rawUrl ? cleanText(rawUrl, 400, '') : '');
+  const firstMedia =
+    safeUrl || cleanAlt
+      ? [{ type: 'photo', url: safeUrl, alt: cleanAlt || 'Post photo' }]
+      : [];
+
+  if (cleanTexts.length === 0 && (quoteOf || firstMedia.length > 0)) {
+    cleanTexts.push('');
+  }
+  if (cleanTexts.length === 0) {
+    return { state: next, posts: [] };
+  }
+
+  const isThread = cleanTexts.length > 1;
+  const threadGroupId = isThread ? makeRuntimeId('xth', `${authorHandle}|${cleanTexts[0]}`) : '';
+
+  const createdPosts = cleanTexts.map((body, idx) => ({
+    id: makeRuntimeId('xpst', `${authorHandle}|${idx}|${body}`),
+    authorName,
+    authorHandle,
+    verified: acct.verified,
+    protected: acct.protected,
+    accountMode: mode,
+    isPlayerPost: true,
+    isDeletedSnap: false,
+    time: 'now',
+    text: body,
+    media: idx === 0 ? firstMedia : [],
+    quoteOf: idx === 0 ? quoteOf : null,
+    threadGroupId,
+    threadIndex: isThread ? idx + 1 : 0,
+    communityNote: '',
+    repliesCount: 0,
+    repostsCount: 0,
+    likesCount: 0,
+    viewsCount: mode === 'priv' ? '12' : '1',
+    likedByMe: false,
+    repostedByMe: false,
+    bookmarkedByMe: false,
+    replies: [],
+  }));
+
+  if (quotedTarget) {
+    quotedTarget.repostsCount += 1;
+  }
+
+  next.posts = [...createdPosts, ...next.posts].slice(0, MAX_X_POSTS);
+  return { state: next, posts: createdPosts };
+}
+
+/**
+ * Appends a player reply to `postId` (top-level or nested under `parentReplyId`).
+ */
+export function replyPlayerXPost(
+  xState,
+  {
+    postId = '',
+    parentReplyId = null,
+    accountMode = '',
+    text = '',
+    userName = '玩家',
+  } = {}
+) {
+  const next = normalizeXState(xState, userName);
+  const cleanBody = cleanMultiline(text, 2000, '');
+  const targetPost = next.posts.find((p) => p.id === postId) || null;
+  if (!targetPost || !cleanBody) {
+    return { state: next, reply: null, post: null };
+  }
+
+  const mode =
+    accountMode === 'priv'
+      ? 'priv'
+      : accountMode === 'main'
+        ? 'main'
+        : next.activeAccount;
+  const acct = next.accounts[mode];
+  const authorName = acct.name || cleanText(userName, 60, '玩家') || '玩家';
+  const authorHandle = acct.handle || normalizeXHandle('', authorName);
+  const cleanParent =
+    parentReplyId && String(parentReplyId).trim() && String(parentReplyId).trim() !== '-'
+      ? String(parentReplyId).trim()
+      : null;
+
+  const reply = {
+    id: makeRuntimeId('xr', `${targetPost.id}|${authorHandle}|${cleanBody}`),
+    parent: cleanParent,
+    authorName,
+    authorHandle,
+    verified: acct.verified,
+    protected: acct.protected,
+    time: 'now',
+    text: cleanBody,
+    likesCount: 0,
+    likedByMe: false,
+  };
+
+  targetPost.replies.push(reply);
+  targetPost.repliesCount = Math.max(targetPost.repliesCount + 1, targetPost.replies.length);
+
+  return { state: next, reply, post: targetPost };
+}
+
+/**
+ * Toggles `'like' | 'repost' | 'bookmark'` on a post or `'like'` on a reply.
+ */
+export function interactXPostState(
+  xState,
+  { postId = '', replyId = null, action = 'like' } = {}
+) {
+  const next = normalizeXState(xState);
+  const post = next.posts.find((p) => p.id === postId);
+  if (!post) return { state: next };
+
+  if (replyId) {
+    const reply = post.replies.find((r) => r.id === replyId);
+    if (reply && action === 'like') {
+      reply.likedByMe = !reply.likedByMe;
+      reply.likesCount = Math.max(0, reply.likesCount + (reply.likedByMe ? 1 : -1));
+    }
+    return { state: next };
+  }
+
+  if (action === 'like') {
+    post.likedByMe = !post.likedByMe;
+    post.likesCount = Math.max(0, post.likesCount + (post.likedByMe ? 1 : -1));
+  } else if (action === 'repost') {
+    post.repostedByMe = !post.repostedByMe;
+    post.repostsCount = Math.max(0, post.repostsCount + (post.repostedByMe ? 1 : -1));
+  } else if (action === 'bookmark') {
+    post.bookmarkedByMe = !post.bookmarkedByMe;
+  }
+
+  return { state: next };
+}
+
+/**
+ * Handles `'follow' | 'unfollow' | 'approve_request' | 'reject_request'` for public & `🔒` locked accounts.
+ */
+export function updateXFollowState(
+  xState,
+  { handle = '', action = 'follow' } = {}
+) {
+  const next = normalizeXState(xState);
+  const normalizedHandle = normalizeXHandle(handle);
+  if (!normalizedHandle) {
+    return { state: next, profile: null };
+  }
+
+  let profile = findProfileByHandleOrName(next.profiles, normalizedHandle, handle);
+  if (!profile) {
+    const fromPost = next.posts.find((p) => handleKey(p.authorHandle) === handleKey(normalizedHandle));
+    const fromNotif = next.notifications.find(
+      (n) => handleKey(n.actorHandle) === handleKey(normalizedHandle)
+    );
+    profile = {
+      id: makeRuntimeId('xp', normalizedHandle),
+      handle: normalizedHandle,
+      name: fromPost?.authorName || fromNotif?.actorName || normalizedHandle.replace(/^@/, ''),
+      bio: '',
+      location: '',
+      verified: fromPost?.verified || fromNotif?.verified || 'none',
+      protected: fromPost?.protected ?? fromNotif?.protected ?? false,
+      following: false,
+      followsViewer: false,
+      pendingFollowRequest: false,
+    };
+    next.profiles.push(profile);
+  }
+
+  const activeAcct = next.accounts[next.activeAccount];
+
+  if (action === 'follow') {
+    if (!profile.following) {
+      profile.following = true;
+      activeAcct.following += 1;
+    }
+  } else if (action === 'unfollow') {
+    if (profile.following) {
+      profile.following = false;
+      activeAcct.following = Math.max(0, activeAcct.following - 1);
+    }
+  } else if (action === 'approve_request') {
+    const wasFollowingViewer = profile.followsViewer;
+    profile.pendingFollowRequest = false;
+    profile.followsViewer = true;
+    if (!wasFollowingViewer) {
+      next.accounts.priv.followers += 1;
+    }
+    for (const n of next.notifications) {
+      if (n.kind === 'lock_request' && handleKey(n.actorHandle) === handleKey(profile.handle)) {
+        n.read = true;
+      }
+    }
+  } else if (action === 'reject_request') {
+    profile.pendingFollowRequest = false;
+    for (const n of next.notifications) {
+      if (n.kind === 'lock_request' && handleKey(n.actorHandle) === handleKey(profile.handle)) {
+        n.read = true;
+      }
+    }
+  }
+
+  next.unreadCount = next.notifications.filter((n) => !n.read).length;
+  return { state: next, profile };
+}
+
+/**
+ * Marks one or all X notifications as read and updates `unreadCount`.
+ */
+export function markXReadState(xState, { notificationId = '', all = false } = {}) {
+  const next = normalizeXState(xState);
+  for (const notif of next.notifications) {
+    if (all || (notificationId && notif.id === notificationId)) {
+      notif.read = true;
+    }
+  }
+  next.unreadCount = next.notifications.filter((n) => !n.read).length;
+  return { state: next };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Prompt Builders
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Summarizes current X state into compact memory lines for prompt injection.
+ */
+export function buildXMemorySummary(xState) {
+  const state = normalizeXState(xState);
+  const main = state.accounts.main;
+  const priv = state.accounts.priv;
+  const activeModeLabel =
+    state.activeAccount === 'priv'
+      ? `🔒 锁推私密小号 ${priv.name}(${priv.handle})`
+      : `公开蓝标大号 ${main.name || '玩家'}(${main.handle || '@player'})`;
+
+  const lines = [
+    `- 玩家当前切换身份：${activeModeLabel}｜大号：${main.name || '未命名'}(${main.handle || '@main'})｜锁推小号：${priv.name}(${priv.handle} 🔒)`,
+  ];
+
+  if (state.trends.length > 0) {
+    const topTrends = state.trends
+      .slice(0, 4)
+      .map((t) => `#${t.rank} ${t.topic}(${t.postsCount})`)
+      .join('、');
+    lines.push(`- 当前 X 世趋榜（Trending）：${topTrends}`);
+  }
+
+  const pendingReqs = state.profiles.filter((p) => p.pendingFollowRequest);
+  if (pendingReqs.length > 0) {
+    lines.push(
+      `- 待处理锁推关注请求：${pendingReqs.map((p) => `${p.name}(${p.handle})`).join('、')}`
+    );
+  }
+
+  if (state.posts.length === 0) {
+    lines.push('- 时间线动态：暂无已缓存推文。');
+  } else {
+    for (const post of state.posts.slice(0, 5)) {
+      const flags = [
+        post.protected ? '🔒锁推' : '',
+        post.isDeletedSnap ? '⚡秒删截屏' : '',
+        post.threadGroupId ? `串推#${post.threadIndex || 1}` : '',
+        post.quoteOf ? `引用${post.quoteOf.authorHandle}` : '',
+        post.communityNote ? '含社区背景信息' : '',
+      ]
+        .filter(Boolean)
+        .join('/');
+      const flagPrefix = flags ? `[${flags}] ` : '';
+      const snippet = cleanText(splitXTranslation(post.text).original, 76, '（纯图片推文）');
+      lines.push(
+        `- [${post.id}] ${flagPrefix}${post.authorName}(${post.authorHandle}) · ${post.time}：「${snippet}」（💬${post.repliesCount} 🔁${post.repostsCount} ❤️${post.likesCount}）`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Builds the turn-level prompt injection for SillyTavern main chat turns.
+ */
+export function buildXTurnPrompt({
+  charName = '角色',
+  userName = '玩家',
+  userPersona = '',
+  xState = null,
+  includeBuiltinFormat = true,
+} = {}) {
+  const state = normalizeXState(xState, userName);
+  const host = cleanText(charName, 48, '角色') || '角色';
+  const player = cleanText(userName, 48, '玩家') || '玩家';
+  const personaSnippet = cleanText(userPersona, 260, '');
+  const summaryLines = buildXMemorySummary(state);
+
+  if (!includeBuiltinFormat) {
+    return [
+      '[赛博小手机 · X (Twitter) 记忆同步（当前由挂载世界书接管格式规则）]',
+      `以下为「${player}」与「${host}」在赛博小手机 X (Twitter) 中的实时大小号动态与世趋摘要，供剧情自然衔接：`,
+      personaSnippet ? `- 玩家人设：${personaSnippet}` : '',
+      summaryLines,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  return [
+    '[赛博小手机 · X (Twitter) 协议（对用户正文不可见）]',
+    '1. 静默原则：当剧情未涉及刷 X/Twitter、海外世趋、发推/串推、锁推小号或转推互动时，不要输出 <x-app> 块。',
+    '2. 触发原则：当剧情触发刷推、海外舆论发酵、角色切锁推小号破防/秒删、玩家发推或回复时，请在正文最末尾附带一个合法的 <x-app>...</x-app> 块（正文不要出现标签字样）：',
+    '   - 世趋词条：[trend | rank=1 | category=Entertainment · Trending | topic=#TopicName | posts=84.2K posts | summary=一句话舆情摘要]',
+    '   - 账号档案：[profile | handle=@liyao_official | name=黎曜 | verified=blue | protected=false | bio=简介 | location=Milan]',
+    '     （首次初始化玩家大号可加 viewer_main=true；角色锁推私密小号设 protected=true，请求关注玩家小号设 request=true）',
+    '   - 推文（外语后紧跟 ⟡自然中文译文⟡；支持 thread/thread_index 串推、quote_id 引用、deleted=true 秒删截屏、note=社区背景信息打脸公关通稿）：',
+    '     [post | id=x201 | name=黎曜 | handle=@liyao_official | verified=blue | time=5m | alt=画面描述 | replies=120 | reposts=840 | likes=9200 | views=180K | text=English or multilingual tweet⟡自然中文译文⟡]',
+    '     [post | id=x202 | name=3:15 AM | handle=@afterhours_ly | protected=true | deleted=true | thread=th_1 | thread_index=1 | time=2m | text=Locked alt confession...⟡锁推小号真心话……⟡]',
+    '     [post | id=x203 | name=工作室 | handle=@studio | verified=gold | quote_id=x201 | note=Readers added context: ...⟡读者添加了背景信息：……⟡ | text=PR statement⟡公关声明⟡]',
+    '   - 推文回复：[reply | post=x201 | parent=- | name=网友 | handle=@fan_01 | time=1m | likes=42 | text=Reply text⟡中文译文⟡]',
+    '   - 互动通知：[notif | kind=lock_request | name=3:15 AM | handle=@afterhours_ly | protected=true | time=now | text=请求关注你的锁推私密小号]',
+    '   - 若本轮确无新变化，可输出空块 <x-app></x-app>。',
+    personaSnippet ? `3. 玩家身份：${personaSnippet}` : '',
+    `${personaSnippet ? '4' : '3'}. 当前 X (Twitter) 实时摘要（核心角色：${host}，玩家：${player}）：`,
+    summaryLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function collectPendingXActivities(state) {
+  const playerHandles = new Set(
+    [state?.accounts?.main?.handle, state?.accounts?.priv?.handle]
+      .map((h) => handleKey(h))
+      .filter(Boolean)
+  );
+  const isPlayerHandle = (h) => Boolean(h && playerHandles.has(handleKey(h)));
+  const items = [];
+
+  for (const post of Array.isArray(state?.posts) ? state.posts : []) {
+    if (!post || !post.id) continue;
+    const replies = Array.isArray(post.replies) ? post.replies : [];
+    const hasNpcReply = replies.some((r) => r && !isPlayerHandle(r.authorHandle));
+
+    if ((post.isPlayerPost || isPlayerHandle(post.authorHandle)) && !hasNpcReply) {
+      const modeTag = post.protected || post.accountMode === 'priv' ? '🔒锁推小号' : '公开大号';
+      items.push(
+        `- [待回应新推文 | postId=${post.id} | ${modeTag}] 玩家发推：「${cleanText(splitXTranslation(post.text).original, 84, '[图片推文]')}」`
+      );
+    }
+
+    const trailingPlayerReplies = [];
+    for (let i = replies.length - 1; i >= 0; i -= 1) {
+      const r = replies[i];
+      if (!r) continue;
+      if (isPlayerHandle(r.authorHandle)) {
+        trailingPlayerReplies.unshift(r);
+      } else {
+        break;
+      }
+    }
+    for (const r of trailingPlayerReplies) {
+      items.push(
+        `- [待回应新回复 | postId=${post.id} | 原推=${post.authorHandle}] 玩家回复：「${cleanText(splitXTranslation(r.text).original, 72, '')}」`
+      );
+    }
+
+    if (items.length >= 6) break;
+  }
+  return items.slice(0, 6);
+}
+
+/**
+ * Builds standalone background-generation messages (`[{ role: 'system' }, { role: 'user' }]`).
+ */
+export function buildStandaloneXPrompt({
+  charName = '角色',
+  userName = '玩家',
+  userPersona = '',
+  recentMessages = [],
+  xState = null,
+  action = { kind: 'timeline' },
+  worldbookText = '',
+  includeBuiltinFormat = true,
+} = {}) {
+  const state = normalizeXState(xState, userName);
+  const host = cleanText(charName, 48, '角色') || '角色';
+  const player = cleanText(userName, 48, '玩家') || '玩家';
+  const personaSnippet = cleanText(userPersona, 320, '');
+  const summaryLines = buildXMemorySummary(state);
+
+  const act = isPlainObject(action)
+    ? action
+    : { kind: typeof action === 'string' && action.trim() ? action.trim() : 'timeline' };
+  const kind = cleanText(act.kind || act.type, 32, 'timeline').toLowerCase();
+  const pendingItems = kind !== 'publish' && kind !== 'reply'
+    ? collectPendingXActivities(state)
+    : [];
+
+  const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
+    .slice(-6)
+    .map((msg) => {
+      const speaker = cleanText(msg?.name || (msg?.is_user ? player : host), 24, '对话');
+      const body = stripXBlockForDisplay(String(msg?.mes || '')).slice(0, 220);
+      return body ? `${speaker}：${body}` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const systemLines = [
+    '你是「赛博小手机 · X (Twitter)」后台双语社交舆论与大小号暗流生成引擎。',
+    '只输出一个合法的 <x-app>...</x-app> 数据块，不要输出额外解释、开场白或 Markdown 代码块围栏。',
+    '充分运用 X 平台特色：公开蓝标/金标账号 vs 🔒 锁推私密小号反差、多条串联的 Thread 串推、Quote Post 引用转发、⚡ 秒删截屏快照，以及专门拆穿嘴硬/公关通稿的 Community Notes（读者添加了背景信息）。',
+    '外语或海外推文请在原文末尾紧跟 ⟡自然地道的中文译文⟡（社区注释 note 同样支持 Original⟡中文译文⟡）。',
+  ];
+
+  if (includeBuiltinFormat) {
+    systemLines.push(
+      '严格遵守 <x-app> 行协议格式（text 字段请放在每行末尾，内部换行写为 \\n）：',
+      '<x-app>',
+      !state.accounts.main.initializedFromPersona && personaSnippet
+        ? `[profile | viewer_main=true | name=${player} | handle=${state.accounts.main.handle || '@player'} | verified=blue | bio=贴合玩家人设的 X 简介 | location=Shanghai]`
+        : '',
+      '[trend | rank=1 | category=Entertainment · Trending | topic=#话题 | posts=95.4K posts | summary=简短热议背景]',
+      '[profile | handle=@user_id | name=显示名 | verified=blue | protected=false | bio=简介 | location=位置]',
+      '[post | id=x_new_1 | name=显示名 | handle=@user_id | verified=blue | protected=false | deleted=false | time=3m | thread= | thread_index=0 | quote_id= | alt=配图画面描述 | note= | replies=48 | reposts=210 | likes=3400 | views=82K | text=Tweet body⟡中文译文⟡]',
+      '[reply | id=xr_new_1 | post=x_new_1 | parent=- | name=评论者 | handle=@fan_1 | verified=none | time=1m | likes=29 | text=Reply body⟡中文译文⟡]',
+      '[notif | kind=mention | name=显示名 | handle=@user_id | verified=blue | post=x_new_1 | time=now | text=互动通知文案]',
+      '</x-app>'
+    );
+  }
+
+  if (worldbookText && String(worldbookText).trim()) {
+    systemLines.push('\n【挂载的 X (Twitter) 世界书规则】\n' + String(worldbookText).trim());
+  }
+
+  const taskLines = [];
+  if (kind === 'trend') {
+    const topic = cleanText(act.topic, 120, '');
+    taskLines.push(
+      topic
+        ? `【本次触发：玩家点开并刷新了 X 世趋话题「${topic}」】`
+        : '【本次触发：玩家刷新了 X Explore 全球与娱乐趋势榜】',
+      topic
+        ? `请围绕话题「${topic}」与角色「${host}」输出 3–5 条讨论度极高的 [post|...]（含海外路人、站姐生图、营销号搬运或 Community Notes 辟谣/打脸），并附带几条高赞 [reply|...] 与更新后的 [trend|...]。`
+        : '请结合最新剧情输出 5–8 条鲜活的 [trend|...] 世趋词条，以及 2–3 条领跑话题的焦点的 [post|...]。'
+    );
+  } else if (kind === 'profile') {
+    const targetHandle = cleanText(act.handle, 64, '') || host;
+    taskLines.push(
+      `【本次触发：玩家正在查看账号「${targetHandle}」的 X 主页并下拉刷新】`,
+      `请补全该账号的 [profile|...] 档案信息，并生成该账号最新发布的 2–4 条 [post|...]（若为 🔒 锁推小号可写深夜碎碎念、串推或秒删截屏）。`
+    );
+  } else if (kind === 'post') {
+    const targetPost = state.posts.find((p) => p.id === act.postId) || null;
+    taskLines.push(
+      `【本次触发：玩家点开了推文 ${targetPost ? `[${targetPost.id}] (${targetPost.authorHandle})` : cleanText(act.postId, 60, '')} 查看评论区】`,
+      targetPost ? `原推内容：${targetPost.text}` : '',
+      '请为该推文生成 5–8 条立场各异、有真实 X 评论区活人感的 [reply|...]（可含热评玩梗、粉丝控评、路人吃瓜及正主/小号亲自下场回复，楼中楼用 parent=上级回复id）。'
+    );
+  } else if (kind === 'publish') {
+    const modeLabel = act.accountMode === 'priv' ? `🔒 锁推小号 (${state.accounts.priv.handle})` : `公开大号 (${state.accounts.main.handle})`;
+    const joinedTexts = (Array.isArray(act.texts) ? act.texts : [act.text]).filter(Boolean).join('\n---\n');
+    taskLines.push(
+      `【本次触发：玩家使用 ${modeLabel} 发布了新${Array.isArray(act.texts) && act.texts.length > 1 ? '串推 (Thread)' : '推文'}】`,
+      joinedTexts ? `玩家推文内容：\n${joinedTexts}` : '',
+      act.quotePostId ? `玩家引用了推文 ID：${act.quotePostId}` : '',
+      `请针对玩家刚刚发布的推文（最新 post id: ${state.posts[0]?.id || 'latest'}），生成 4–6 条第一时间涌入的 [reply|...]（含「${host}」大号或锁推小号的敏锐反应）、1–2 条相关跟进 [post|...]（如引用转发或暗戳戳隔空回应）以及对应的 [notif|...] 通知！`
+    );
+  } else if (kind === 'reply') {
+    const targetPost = state.posts.find((p) => p.id === act.postId) || null;
+    taskLines.push(
+      `【本次触发：玩家在推文 ${act.postId || 'latest'} 下发表了回复】`,
+      targetPost ? `原推（${targetPost.authorHandle}）：${cleanText(targetPost.text, 240, '')}` : '',
+      `玩家回复内容：${cleanText(act.text, 400, '')}`,
+      `请围绕玩家的这条回复，在 post=${act.postId || 'latest'} 下生成 3–5 条后续互动 [reply|...]（让原推作者或「${host}」作出贴合人设的回复）以及 1 条 [notif|...] 通知。`
+    );
+  } else {
+    taskLines.push(
+      '【本次触发：玩家下拉刷新了 X 首页时间线（For you / 🔒 锁推圈）】',
+      `请结合近期剧情与人物关系，生成 3–5 条新推文 [post|...]（至少包含：「${host}」的公开动态或 🔒 锁推小号 2 条连发串推/秒删截屏、1 条带 quote_id 引用或幽默 Community Notes 背景信息的吃瓜/公关推文）、3–5 条更新的 [trend|...] 世趋，以及 1–2 条 [notif|...]（可含锁推小号关注请求或提及）。`
+    );
+  }
+
+  if (pendingItems.length > 0) {
+    taskLines.push(
+      '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
+      ...pendingItems,
+      '请务必针对上述对应 postId 输出自然的 [reply | post=...] 与 [notif | ...] 互动回应，同时正常刷出新推文 [post | ...] 与世趋 [trend | ...]！'
+    );
+  }
+
+  const userContent = [
+    `核心角色：${host}；玩家：${player}`,
+    personaSnippet ? `玩家人设：${personaSnippet}` : '',
+    `当前 X (Twitter) 状态摘要：\n${summaryLines}`,
+    recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
+    taskLines.filter(Boolean).join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    { role: 'system', content: systemLines.filter(Boolean).join('\n') },
+    { role: 'user', content: userContent },
+  ];
+}
+
+/**
+ * Builds natural story-turn action prose when `deliveryMode === 'story_turn'`.
+ */
+export function buildXStoryActionText({
+  accountLabel = '',
+  texts = [],
+  quotePost = null,
+  replyTarget = null,
+  action = 'timeline',
+} = {}) {
+  const cleanLabel = cleanText(accountLabel, 80, 'X 账号') || 'X 账号';
+  const list = (Array.isArray(texts) ? texts : typeof texts === 'string' ? [texts] : [])
+    .map((t) => cleanText(t, 360, ''))
+    .filter(Boolean);
+
+  if (isPlainObject(replyTarget) && list.length > 0) {
+    const targetAuthor = cleanText(
+      replyTarget.authorHandle || replyTarget.authorName,
+      48,
+      '对方'
+    );
+    return `我切到${cleanLabel}，在 X 上回复了 ${targetAuthor} 的推文：「${list[0]}」`;
+  }
+
+  if (list.length > 1) {
+    const joined = list.map((t, idx) => `(${idx + 1}/${list.length}) ${t}`).join(' ');
+    if (isPlainObject(quotePost) && (quotePost.authorHandle || quotePost.authorName)) {
+      return `我用${cleanLabel}在 X 上引用了 ${quotePost.authorHandle || quotePost.authorName} 的推文，并连发了一组 ${list.length} 条串推：「${joined}」`;
+    }
+    return `我用${cleanLabel}在 X 上连发了一组 ${list.length} 条串推 (Thread)：「${joined}」`;
+  }
+
+  if (list.length === 1) {
+    if (isPlainObject(quotePost) && (quotePost.authorHandle || quotePost.authorName)) {
+      return `我用${cleanLabel}在 X 上引用转发了 ${quotePost.authorHandle || quotePost.authorName} 的推文并写道：「${list[0]}」`;
+    }
+    return `我用${cleanLabel}在 X 上发了一条推文：「${list[0]}」`;
+  }
+
+  if (action === 'trend') {
+    return '我点开 X 的全球趋势榜（Trending），刷看最新发酵的词条与海外热议。';
+  }
+  return '我打开手机里的 X，下拉刷新查看大号时间线与锁推圈的最新动静。';
+}

@@ -1,0 +1,14 @@
+{
+  "display_name": "赛博小手机 (Cyber Phone)",
+  "js": "index.js",
+  "css": "style.css",
+  "author": "beiyuuuu",
+  "version": "0.1.0",
+  "loading_order": 100,
+  "auto_update": false,
+  "hooks": {
+    "activate": "onActivate",
+    "disable": "onDisable",
+    "clean": "onClean"
+  }
+}

@@ -1,0 +1,1410 @@
+/* ==========================================================================
+   赛博小手机 (Cyber Phone) · AI 助手 (ChatGPT / Gemini) 现代移动客户端样式
+   全量作用域严格限定在 #st-cyber-phone-root .st-cp-ai*，363px 屏宽 100% 流式零溢出。
+   支持日间纯白 (#ffffff) 与夜间深灰 (#212121) 双主题及 ChatGPT / Gemini 双品牌视觉。
+   ========================================================================== */
+
+/* ---------- 日间主题（Pure White 2026 iOS Mobile AI） ---------- */
+#st-cyber-phone-root .st-cp-ai,
+#st-cyber-phone-root[data-cp-theme="day"] .st-cp-ai {
+  --ai-bg: #ffffff;
+  --ai-surface: #f7f7f8;
+  --ai-elevated: #ffffff;
+  --ai-popover-bg: rgba(255, 255, 255, 0.97);
+  --ai-user-bubble: #f4f4f4;
+  --ai-prompt-bg: #f8f8f9;
+  --ai-prompt-hover: #f1f1f3;
+  --ai-composer-bg: #f4f4f5;
+  --ai-composer-border: rgba(0, 0, 0, 0.07);
+  --ai-composer-focus: rgba(0, 0, 0, 0.2);
+  --ai-composer-shadow: 0 2px 10px rgba(0, 0, 0, 0.035);
+  --ai-text: #0d0d0d;
+  --ai-strong-text: #000000;
+  --ai-secondary: #5d5d64;
+  --ai-muted: #8e8e98;
+  --ai-border: rgba(0, 0, 0, 0.075);
+  --ai-hover: rgba(0, 0, 0, 0.048);
+  --ai-active-row: rgba(0, 0, 0, 0.065);
+  --ai-chip-off-bg: rgba(255, 255, 255, 0.78);
+  --ai-send-bg: #0d0d0d;
+  --ai-send-fg: #ffffff;
+  --ai-send-disabled-bg: rgba(0, 0, 0, 0.13);
+  --ai-send-disabled-fg: #ffffff;
+  --ai-code-bg: #f5f6f8;
+  --ai-accent: #0e9272;
+  --ai-accent-soft: rgba(16, 163, 127, 0.1);
+  --ai-accent-border: rgba(16, 163, 127, 0.24);
+  --ai-route-link: #52525b;
+  --ai-meta-accent: #5b5bd6;
+  --ai-meta-soft: rgba(91, 91, 214, 0.11);
+  --ai-topbar-glass: rgba(255, 255, 255, 0.88);
+  --ai-popover-mask: rgba(0, 0, 0, 0.12);
+  --ai-backdrop: rgba(0, 0, 0, 0.36);
+  --ai-emblem-shadow: 0 6px 20px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --ai-error-bg: #fef2f2;
+  --ai-error-border: #fecaca;
+  --ai-error-ink: #b91c1c;
+  --ai-scroll-thumb: rgba(0, 0, 0, 0.16);
+  color-scheme: light;
+}
+
+/* ---------- 夜间主题（ChatGPT / Gemini Deep Charcoal #212121） ---------- */
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-ai {
+  --ai-bg: #212121;
+  --ai-surface: #171717;
+  --ai-elevated: #2a2a2a;
+  --ai-popover-bg: rgba(42, 42, 44, 0.97);
+  --ai-user-bubble: #2f2f2f;
+  --ai-prompt-bg: rgba(255, 255, 255, 0.038);
+  --ai-prompt-hover: rgba(255, 255, 255, 0.075);
+  --ai-composer-bg: #2f2f2f;
+  --ai-composer-border: rgba(255, 255, 255, 0.09);
+  --ai-composer-focus: rgba(255, 255, 255, 0.22);
+  --ai-composer-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  --ai-text: #ececec;
+  --ai-strong-text: #ffffff;
+  --ai-secondary: #b4b4bc;
+  --ai-muted: #8e8e98;
+  --ai-border: rgba(255, 255, 255, 0.09);
+  --ai-hover: rgba(255, 255, 255, 0.065);
+  --ai-active-row: rgba(255, 255, 255, 0.1);
+  --ai-chip-off-bg: rgba(255, 255, 255, 0.05);
+  --ai-send-bg: #ffffff;
+  --ai-send-fg: #0d0d0d;
+  --ai-send-disabled-bg: rgba(255, 255, 255, 0.13);
+  --ai-send-disabled-fg: rgba(255, 255, 255, 0.46);
+  --ai-code-bg: #171717;
+  --ai-accent: #34d399;
+  --ai-accent-soft: rgba(52, 211, 153, 0.13);
+  --ai-accent-border: rgba(52, 211, 153, 0.28);
+  --ai-route-link: #a1a1aa;
+  --ai-meta-accent: #a5b4fc;
+  --ai-meta-soft: rgba(129, 140, 248, 0.16);
+  --ai-topbar-glass: rgba(33, 33, 33, 0.88);
+  --ai-popover-mask: rgba(0, 0, 0, 0.28);
+  --ai-backdrop: rgba(0, 0, 0, 0.56);
+  --ai-emblem-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --ai-error-bg: #32181a;
+  --ai-error-border: #6e292f;
+  --ai-error-ink: #fca5a5;
+  --ai-scroll-thumb: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+}
+
+/* ---------- Gemini 品牌专属色板微调（Google Gemini Blue-Indigo Aura） ---------- */
+#st-cyber-phone-root .st-cp-ai[data-ai-brand="gemini"],
+#st-cyber-phone-root[data-cp-theme="day"] .st-cp-ai[data-ai-brand="gemini"] {
+  --ai-user-bubble: #eef3fc;
+  --ai-composer-bg: #f0f4f9;
+  --ai-accent: #2563eb;
+  --ai-accent-soft: rgba(37, 99, 235, 0.1);
+  --ai-accent-border: rgba(37, 99, 235, 0.24);
+  --ai-send-bg: #1d4ed8;
+  --ai-send-fg: #ffffff;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-ai[data-ai-brand="gemini"] {
+  --ai-user-bubble: #282b34;
+  --ai-composer-bg: #272930;
+  --ai-accent: #7cacf8;
+  --ai-accent-soft: rgba(124, 172, 248, 0.14);
+  --ai-accent-border: rgba(124, 172, 248, 0.28);
+  --ai-send-bg: #8ab4f8;
+  --ai-send-fg: #0b1220;
+}
+
+/* ---------- 根容器与零特异性基础重置 ---------- */
+#st-cyber-phone-root .st-cp-ai {
+  --cp-inp-fg: var(--ai-text);
+  --cp-inp-ph: var(--ai-muted);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ai-bg);
+  color: var(--ai-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.56;
+  -webkit-font-smoothing: antialiased;
+}
+
+#st-cyber-phone-root .st-cp-ai *,
+#st-cyber-phone-root .st-cp-ai *::before,
+#st-cyber-phone-root .st-cp-ai *::after {
+  box-sizing: border-box;
+}
+
+#st-cyber-phone-root .st-cp-ai svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-ai :where(button) {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-ai :where(button:disabled) {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-ai button:focus-visible,
+#st-cyber-phone-root .st-cp-ai textarea:focus-visible {
+  outline: 2px solid var(--ai-accent);
+  outline-offset: -2px;
+}
+
+#st-cyber-phone-root .st-cp-ai [hidden] {
+  display: none !important;
+}
+
+@keyframes st-cp-ai-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes st-cp-ai-pulse {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes st-cp-ai-fade-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* ---------- 顶部 46px 极简现代导航栏（品牌胶囊绝对居中对齐灵动岛） ---------- */
+#st-cyber-phone-root .st-cp-ai-topbar {
+  flex: 0 0 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--ai-topbar-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 0.5px solid var(--ai-border);
+  position: relative;
+  z-index: 16;
+}
+
+#st-cyber-phone-root .st-cp-ai-topbar-left,
+#st-cyber-phone-root .st-cp-ai-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  z-index: 2;
+}
+
+#st-cyber-phone-root .st-cp-ai-back-btn {
+  height: 34px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background 0.18s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-back-btn:hover {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-back-btn:active {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-ai-iconbtn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+  transition: background 0.18s ease, color 0.18s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-iconbtn:hover:not(:disabled) {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-iconbtn:active:not(:disabled) {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-ai-iconbtn.is-spinning svg,
+#st-cyber-phone-root .st-cp-ai-act-btn.is-spinning svg {
+  animation: st-cp-ai-spin 0.9s linear infinite;
+  color: var(--ai-accent);
+}
+
+/* 居中品牌 + 模式切换胶囊（ChatGPT User ▾ / Gemini Meta ▾） */
+#st-cyber-phone-root .st-cp-ai-brand-pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 166px;
+  height: 32px;
+  padding: 0 9px 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  z-index: 1;
+  transition: background 0.18s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-brand-pill:hover,
+#st-cyber-phone-root .st-cp-ai-brand-pill[aria-expanded="true"] {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-brand-pill:active {
+  scale: 0.96;
+}
+
+#st-cyber-phone-root .st-cp-ai-brand-name {
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.25px;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-tag {
+  font-size: 10px;
+  font-weight: 680;
+  letter-spacing: 0.1px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-tag.is-meta {
+  background: var(--ai-meta-soft);
+  color: var(--ai-meta-accent);
+}
+
+#st-cyber-phone-root .st-cp-ai-chevron {
+  color: var(--ai-muted);
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ---------- 顶部模式下拉浮层（A · 作为 User 聊 <-> B · Meta / 人设） ---------- */
+#st-cyber-phone-root .st-cp-ai-mode-popover-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 38;
+  background: var(--ai-popover-mask);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-popover {
+  position: absolute;
+  top: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(318px, calc(100% - 24px));
+  background: var(--ai-popover-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--ai-border);
+  border-radius: 18px;
+  padding: 7px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  animation: st-cp-ai-fade-in 0.14s ease-out;
+}
+
+#st-cyber-phone-root .st-cp-ai-popover-kicker {
+  padding: 4px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.3px;
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-option {
+  width: 100%;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  padding: 9px 10px;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  transition: background 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-option:hover {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-option.is-active {
+  background: var(--ai-active-row);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-icon.is-meta {
+  background: var(--ai-meta-soft);
+  color: var(--ai-meta-accent);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-title {
+  font-size: 13.5px;
+  font-weight: 680;
+  line-height: 1.3;
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-desc {
+  margin-top: 2.5px;
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--ai-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-opt-check {
+  color: var(--ai-accent);
+  margin-top: 5px;
+  flex: none;
+}
+
+/* ---------- 主滚动对话区 ---------- */
+#st-cyber-phone-root .st-cp-ai-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ai-scroll-thumb) transparent;
+  display: flex;
+  flex-direction: column;
+}
+
+#st-cyber-phone-root .st-cp-ai-scroll > * {
+  flex-shrink: 0;
+}
+
+/* ---------- 空对话欢迎屏（2026 iOS ChatGPT / Gemini 居中呼吸感） ---------- */
+#st-cyber-phone-root .st-cp-ai-welcome {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px 14px;
+  text-align: center;
+}
+
+#st-cyber-phone-root .st-cp-ai-hero-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ai-user-bubble);
+  color: var(--ai-text);
+  margin-bottom: 13px;
+  border: 1px solid var(--ai-border);
+  box-shadow: var(--ai-emblem-shadow);
+}
+
+#st-cyber-phone-root .st-cp-ai-hero-emblem.has-native-img {
+  border: 0;
+  background: #ffffff;
+}
+
+#st-cyber-phone-root .st-cp-ai-brand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-ai[data-ai-brand="gemini"] .st-cp-ai-hero-emblem:not(.has-native-img) {
+  color: #4285f4;
+  background: rgba(66, 133, 244, 0.1);
+  border-color: rgba(66, 133, 244, 0.2);
+}
+
+#st-cyber-phone-root .st-cp-ai-welcome-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.35px;
+  line-height: 1.25;
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-welcome-sub {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--ai-secondary);
+  max-width: 272px;
+  line-height: 1.42;
+}
+
+#st-cyber-phone-root .st-cp-ai-mode-switch-inline {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2.5px;
+  border-radius: 999px;
+  background: var(--ai-user-bubble);
+  border: 0.5px solid var(--ai-border);
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-mode-seg-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-mode-seg-btn.is-active {
+  background: var(--ai-elevated);
+  color: var(--ai-text);
+  font-weight: 660;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+#st-cyber-phone-root .st-cp-ai-prompts {
+  width: 100%;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#st-cyber-phone-root .st-cp-ai-prompt-chip {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--ai-border);
+  border-radius: 14px;
+  background: var(--ai-prompt-bg);
+  color: var(--ai-text);
+  font-size: 12.6px;
+  line-height: 1.4;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background 0.16s ease, border-color 0.16s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-prompt-chip:hover {
+  background: var(--ai-prompt-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-prompt-chip:active {
+  scale: 0.985;
+}
+
+#st-cyber-phone-root .st-cp-ai-prompt-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-prompt-arrow {
+  color: var(--ai-muted);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ---------- 消息对话流（用户柔和灰气泡 + AI 无气泡通栏排版） ---------- */
+#st-cyber-phone-root .st-cp-ai-stream {
+  padding: 14px 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+#st-cyber-phone-root .st-cp-ai-msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-msg--user {
+  align-items: flex-end;
+}
+
+#st-cyber-phone-root .st-cp-ai-user-bubble {
+  max-width: 84%;
+  padding: 9.5px 13.5px;
+  border-radius: 20px 20px 5px 20px;
+  background: var(--ai-user-bubble);
+  color: var(--ai-text);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-ai-msg--assistant {
+  align-items: stretch;
+}
+
+#st-cyber-phone-root .st-cp-ai-assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+
+#st-cyber-phone-root .st-cp-ai-mini-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 0.5px solid var(--ai-border);
+  background: #ffffff;
+  color: #0d0d0d;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+#st-cyber-phone-root .st-cp-ai[data-ai-brand="gemini"] .st-cp-ai-mini-badge {
+  color: #4285f4;
+}
+
+#st-cyber-phone-root .st-cp-ai-assistant-name {
+  font-size: 12.8px;
+  font-weight: 680;
+  letter-spacing: -0.1px;
+  color: var(--ai-text);
+}
+
+/* ---------- AI 回复结构化 Markdown 排版（显式恢复加粗与列表标号） ---------- */
+#st-cyber-phone-root .st-cp-ai-prose {
+  min-width: 0;
+  color: var(--ai-text);
+  font-size: 14px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-prose strong {
+  font-weight: 700;
+  color: var(--ai-strong-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-md-p {
+  margin: 0 0 10px;
+  white-space: pre-wrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-p:last-child {
+  margin-bottom: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-h {
+  margin: 11px 0 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.36;
+  color: var(--ai-strong-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-md-h:first-child {
+  margin-top: 0;
+}
+
+#st-cyber-phone-root ul.st-cp-ai-md-list {
+  margin: 0 0 10px;
+  padding-left: 19px;
+  list-style: disc outside;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#st-cyber-phone-root ol.st-cp-ai-md-list {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  list-style: decimal outside;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-list > li {
+  display: list-item;
+  list-style: inherit;
+  padding-left: 2px;
+  line-height: 1.58;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-list > li::marker {
+  color: var(--ai-secondary);
+  font-weight: 650;
+  font-size: 0.92em;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-list:last-child {
+  margin-bottom: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-quote {
+  margin: 0 0 10px;
+  padding: 6px 11px;
+  border-left: 2.5px solid var(--ai-accent);
+  background: var(--ai-user-bubble);
+  border-radius: 0 9px 9px 0;
+  color: var(--ai-secondary);
+  font-size: 13.2px;
+  line-height: 1.54;
+  white-space: pre-wrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-md-code {
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  background: var(--ai-code-bg);
+  border: 0.5px solid var(--ai-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.4px;
+}
+
+#st-cyber-phone-root .st-cp-ai-codeblock-wrap {
+  margin: 7px 0 11px;
+  border: 1px solid var(--ai-border);
+  border-radius: 12px;
+  background: var(--ai-code-bg);
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-ai-codeblock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-bottom: 0.5px solid var(--ai-border);
+  font-size: 11px;
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai-codeblock {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.2px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* AI 消息底部克制操作栏（复制 + 微博单弧线 ↻ 重新生成） */
+#st-cyber-phone-root .st-cp-ai-msg-actions {
+  margin-top: 6px;
+  margin-left: -7px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-act-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: background 0.16s ease, color 0.16s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-act-btn:hover:not(:disabled) {
+  background: var(--ai-hover);
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-act-btn:active:not(:disabled) {
+  scale: 0.93;
+}
+
+/* 思考点动效 */
+#st-cyber-phone-root .st-cp-ai-thinking-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--ai-secondary);
+  font-size: 12.5px;
+}
+
+#st-cyber-phone-root .st-cp-ai-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-ai-thinking-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ai-accent);
+  animation: st-cp-ai-pulse 1.25s infinite ease-in-out;
+}
+
+#st-cyber-phone-root .st-cp-ai-thinking-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+#st-cyber-phone-root .st-cp-ai-thinking-dot:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+/* 错误横幅 */
+#st-cyber-phone-root .st-cp-ai-error-bar {
+  margin: 0 12px 6px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--ai-error-bg);
+  border: 1px solid var(--ai-error-border);
+  color: var(--ai-error-ink);
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ---------- 底部悬浮胶囊输入栏 (border-radius: 24px) + 内置 @Skill 菜单 + 克制钱包路由条 ---------- */
+#st-cyber-phone-root .st-cp-ai-footer {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 4px 12px 8px;
+  background: var(--ai-bg);
+  z-index: 15;
+}
+
+/* 悬浮 @Skill 技能菜单浮层 */
+#st-cyber-phone-root .st-cp-ai-skill-menu-host {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 4px);
+  z-index: 28;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-menu {
+  background: var(--ai-popover-bg);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid var(--ai-border);
+  border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 312px;
+  overflow: hidden;
+  animation: st-cp-ai-skill-rise 0.14s cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+@keyframes st-cp-ai-skill-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-menu-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px 5px;
+  border-bottom: 0.5px solid var(--ai-border);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-menu-title {
+  font-weight: 660;
+  color: var(--ai-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-menu-hint {
+  font-size: 10px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  max-height: 274px;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-item {
+  flex: 0 0 auto;
+  width: 100%;
+  height: auto;
+  min-height: 48px;
+  overflow: visible;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ai-text);
+  padding: 7px 9px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  transition: background 0.13s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-item:hover,
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-item.is-active {
+  background: var(--ai-active-row);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-item-top {
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-trigger {
+  font-size: 12.8px;
+  font-weight: 660;
+  color: var(--ai-strong-text);
+  letter-spacing: -0.1px;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 610;
+  line-height: 1.3;
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  background: var(--ai-accent-soft);
+  border: 0.5px solid var(--ai-accent-border);
+  color: var(--ai-accent);
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-badge.is-meta {
+  background: var(--ai-meta-soft);
+  border-color: rgba(99, 102, 241, 0.28);
+  color: var(--ai-meta-accent);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-desc {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 15.5px;
+  font-size: 11.2px;
+  line-height: 1.38;
+  color: var(--ai-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 输入框顶部已选 @Skill 可移除胶囊 */
+#st-cyber-phone-root .st-cp-ai-active-skill-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-active-skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 4px 0 8.5px;
+  border-radius: 999px;
+  background: var(--ai-accent-soft);
+  border: 1px solid var(--ai-accent-border);
+  color: var(--ai-accent);
+  font-size: 11.6px;
+  font-weight: 640;
+  line-height: 1;
+}
+
+#st-cyber-phone-root .st-cp-ai-active-skill.is-meta {
+  background: var(--ai-meta-soft);
+  border-color: rgba(99, 102, 241, 0.28);
+  color: var(--ai-meta-accent);
+}
+
+#st-cyber-phone-root .st-cp-ai-active-skill-icon {
+  font-size: 10.5px;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
+#st-cyber-phone-root .st-cp-ai-active-skill-name {
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-active-skill-badge {
+  font-size: 10px;
+  font-weight: 560;
+  opacity: 0.84;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-active-skill-clear {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  margin-left: 1px;
+  border-radius: 50%;
+  background: transparent;
+  color: currentColor;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.76;
+  flex: 0 0 auto;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-active-skill-clear:hover {
+  opacity: 1;
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-composer-box {
+  border: 1px solid var(--ai-composer-border);
+  border-radius: 24px;
+  background: var(--ai-composer-bg);
+  box-shadow: var(--ai-composer-shadow);
+  padding: 10px 10px 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-composer-box:focus-within {
+  border-color: var(--ai-composer-focus);
+}
+
+#st-cyber-phone-root .st-cp-ai-input {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: var(--ai-text);
+  --cp-inp-ph: var(--ai-muted);
+  width: 100%;
+  min-height: 22px;
+  max-height: 96px;
+  border: 0;
+  background: transparent;
+  color: var(--ai-text);
+  padding: 0 2px 0 0;
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.46;
+  resize: none;
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-ai-input:focus-visible {
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-ai-input::placeholder {
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai-composer-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ai-composer-tools-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-ctx-chip,
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn {
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid var(--ai-border);
+  border-radius: 999px;
+  background: var(--ai-chip-off-bg);
+  color: var(--ai-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn {
+  padding: 0 9.5px;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-ctx-chip:active,
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn:active {
+  scale: 0.96;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-ctx-chip.is-on,
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn.is-on {
+  border-color: var(--ai-accent-border);
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  font-weight: 620;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-send-btn {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ai-send-bg);
+  color: var(--ai-send-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+  transition: background 0.16s ease, color 0.16s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-send-btn:disabled {
+  opacity: 1;
+  background: var(--ai-send-disabled-bg);
+  color: var(--ai-send-disabled-fg);
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-send-btn:active:not(:disabled) {
+  scale: 0.9;
+}
+
+/* 胶囊下方极克制路由提示 + 去钱包单独设置 › */
+#st-cyber-phone-root .st-cp-ai-route-bar {
+  margin-top: 6px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.6px;
+  line-height: 1.3;
+  color: var(--ai-muted);
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-route-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-wallet-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ai-route-link);
+  font-size: 10.6px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  transition: color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-wallet-link:hover {
+  color: var(--ai-accent);
+  text-decoration: underline;
+}
+
+/* ---------- 左侧历史会话侧边抽屉（Strictly inside .st-cp-ai, z-index: 40） ---------- */
+#st-cyber-phone-root .st-cp-ai-drawer-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--ai-backdrop);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer {
+  width: 266px;
+  max-width: 82%;
+  height: 100%;
+  background: var(--ai-surface);
+  border-right: 1px solid var(--ai-border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 10px 0 32px rgba(0, 0, 0, 0.28);
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer-head {
+  padding: 10px 10px 10px 12px;
+  border-bottom: 0.5px solid var(--ai-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.15px;
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-new-thread-btn {
+  width: 100%;
+  height: 35px;
+  padding: 0 12px;
+  border: 1px solid var(--ai-border);
+  border-radius: 11px;
+  background: var(--ai-elevated);
+  color: var(--ai-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12.8px;
+  font-weight: 640;
+  transition: background 0.16s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-new-thread-btn:hover {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-new-thread-btn:active {
+  scale: 0.97;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-item {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 11px;
+  padding: 2px 4px 2px 2px;
+  transition: background 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-item:hover {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-item.is-active {
+  background: var(--ai-active-row);
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 7px 6px 7px 9px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-name {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ai-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-item.is-active .st-cp-ai-thread-name {
+  font-weight: 660;
+}
+
+#st-cyber-phone-root .st-cp-ai-thread-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-thread-del {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-muted);
+  opacity: 0.58;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-thread-del:hover {
+  opacity: 1;
+  background: var(--ai-hover);
+  color: #ef4444;
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer-empty {
+  padding: 26px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ai-muted);
+}

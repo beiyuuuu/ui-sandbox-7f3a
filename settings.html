@@ -1,0 +1,60 @@
+<div id="st_cyber_phone_settings" class="st-cp-ext-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>赛博小手机 (Cyber Phone)</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="st-cp-ext-row flex-container flexGap5" style="margin-bottom: 8px;">
+        <button id="st_cp_btn_open" type="button" class="menu_button menu_button_icon">
+          <i class="fa-solid fa-mobile-screen-button"></i>
+          <span>打开赛博小手机</span>
+        </button>
+        <button id="st_cp_btn_reset_orb" type="button" class="menu_button menu_button_icon">
+          <i class="fa-solid fa-rotate-left"></i>
+          <span>重置悬浮球位置</span>
+        </button>
+      </div>
+
+      <label class="checkbox_label" for="st_cp_toggle_current_char" style="margin-bottom: 6px;">
+        <input id="st_cp_toggle_current_char" type="checkbox" />
+        <span>对当前角色启用（开启后将向主聊注入微博同步协议与热搜记忆摘要）</span>
+      </label>
+
+      <label class="checkbox_label" for="st_cp_toggle_all_chars" style="margin-bottom: 6px;">
+        <input id="st_cp_toggle_all_chars" type="checkbox" />
+        <span>全部角色默认启用（未单独关闭的角色均自动开启赛博小手机）</span>
+      </label>
+
+      <label class="checkbox_label" for="st_cp_toggle_inject_context" style="margin-bottom: 8px;">
+        <input id="st_cp_toggle_inject_context" type="checkbox" checked />
+        <span>同步线上动态到主聊天（关闭后进入测试隔离，暂停向主聊天注入任何小手机上下文）</span>
+      </label>
+
+      <div class="st-cp-ext-row flex-container flexGap5" style="margin-bottom: 8px;">
+        <button id="st_cp_btn_export_data" type="button" class="menu_button menu_button_icon">
+          <i class="fa-solid fa-file-export"></i>
+          <span>导出当前小手机数据</span>
+        </button>
+        <button id="st_cp_btn_clear_data" type="button" class="menu_button menu_button_icon">
+          <i class="fa-solid fa-trash-can"></i>
+          <span>清空当前小手机数据</span>
+        </button>
+      </div>
+
+      <div class="flex-container alignItemsCenter flexGap5" style="margin-bottom: 8px;">
+        <label for="st_cp_select_shell_mode" style="min-width: 72px;">展开模式</label>
+        <select id="st_cp_select_shell_mode" class="text_pole flex1">
+          <option value="auto">自动（电脑小手机浮窗 / 手机全屏）</option>
+          <option value="floating">强制小手机浮窗</option>
+          <option value="fullscreen">强制全屏显示</option>
+        </select>
+      </div>
+
+      <div class="st-cp-ext-status" style="font-size: 0.85em; opacity: 0.85; line-height: 1.5;">
+        <div><b>刷帖模型状态：</b><span id="st_cp_model_status_text">完全跟随主 API 与主模型</span></div>
+        <div style="margin-top: 2px;">说明：扩展绝不读取或存储任何明文 API Key；如需仅切模型名或指定酒馆代理预设，请打开小手机进入「设置」配置并测试连通性。</div>
+      </div>
+    </div>
+  </div>
+</div>

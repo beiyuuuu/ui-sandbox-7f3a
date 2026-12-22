@@ -1,0 +1,1990 @@
+export const FACEBOOK_COMMANDS = Object.freeze({
+  refresh: '刷新Facebook',
+  feed: '查看Facebook首页',
+  profile: '查看Facebook主页',
+  post: '查看Facebook帖子',
+  publish: 'Facebook发帖',
+  comment: 'Facebook评论',
+  relation: 'Facebook好友操作',
+});
+
+export const FACEBOOK_OUTPUT_INSTRUCTION =
+  'FB_OUTPUT 沿用预设完成思考和正文。可见正文必须附上完整的 <facebook> 数据块，按本轮格式行写变化。确实无变化时交付 <facebook></facebook>。';
+
+const FRIENDS = ['none', 'incoming', 'outgoing', 'friends'];
+const PROFILE_FIELDS = [
+  'name',
+  'bio',
+  'avatar',
+  'cover',
+  'work',
+  'location',
+  'education',
+  'links',
+  'contact',
+  'friends',
+];
+const FIELD_SETS = {
+  post: ['author', 'time', 'audience', 'image', 'alt', 'music', 'people', 'location', 'feeling', 'text'],
+  comment: ['post', 'parent', 'author', 'time', 'image', 'text'],
+  profile: ['person', ...PROFILE_FIELDS],
+  'profile-update': ['person', ...PROFILE_FIELDS],
+  'relation-update': ['person', 'friend', 'following'],
+  event: ['type', 'actor', 'target'],
+};
+const ALLOWED = {
+  refresh: Object.keys(FIELD_SETS).filter((kind) => kind !== 'comment'),
+  feed: ['post', 'profile', 'event'],
+  profile: ['post', 'profile', 'event'],
+  post: ['comment', 'profile', 'event'],
+  publish: ['comment', 'profile', 'event'],
+  comment: ['comment', 'profile', 'event'],
+  relation: ['relation-update', 'profile', 'event'],
+  demo: Object.keys(FIELD_SETS),
+};
+
+const VALID_POST_REACTIONS = new Set(['like', 'love', 'care', 'angry', 'sad', 'wow', 'haha']);
+const VALID_COMMENT_REACTIONS = new Set(['like', 'dislike']);
+const CACHE_FIELDS = {
+  profiles: [
+    ['name', 'Name', 'text', 220],
+    ['bio', 'Bio', 'long', 1200],
+    ['avatar', 'Avatar URL', 'url', 2048],
+    ['cover', 'Cover URL', 'url', 2048],
+    ['location', 'Location', 'text', 220],
+    ['work', 'Work', 'text', 220],
+    ['education', 'Education', 'long', 1200],
+    ['links', 'Links', 'long', 1200],
+    ['contact', 'Contact info', 'long', 1200],
+    ['friends', 'Friends summary', 'text', 220],
+  ],
+  posts: [
+    ['text', 'Post text', 'long', 12000],
+    ['images', 'Image URLs (one per line)', 'urls'],
+    ['audience', 'Audience', ['public', 'friends']],
+    ['time', 'Time', 'text', 80],
+    ['music', 'Music', 'text', 240],
+    ['taggedPeople', 'Tagged people', 'text', 240],
+    ['location', 'Location', 'text', 240],
+    ['feeling', 'Feeling', 'text', 120],
+    ['likes', 'Likes', 'number'],
+    ['shares', 'Shares', 'number'],
+  ],
+  comments: [
+    ['text', 'Comment text', 'long', 6000],
+    ['originalText', 'Original text', 'long', 6000],
+    ['image', 'Image URL', 'url', 2048],
+    ['time', 'Time', 'text', 80],
+    ['badge', 'Badge', 'text', 60],
+    ['likes', 'Likes', 'number'],
+  ],
+  stories: [
+    ['text', 'Story text', 'long', 1000],
+    ['image', 'Image URL', 'url', 2048],
+    ['time', 'Time', 'text', 80],
+    ['viewed', 'Viewed', 'checkbox'],
+  ],
+  notifications: [
+    ['text', 'Notification text', 'long', 1000],
+    ['time', 'Time', 'text', 80],
+    ['read', 'Read', 'checkbox'],
+  ],
+};
+
+const TAG_REGEX = /<facebook>([\s\S]*?)<\/facebook>/gi;
+const INLINE_REASONING_REGEX =
+  /(<facebook>(?:(?!<\/?facebook>)[\s\S])*<\/facebook>)|<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\2[ \t]*>|$)/gi;
+const DISPLAY_STRIP_REGEX =
+  /(<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\2[ \t]*>|$))|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<facebook>(?:(?!<\/?facebook>)[\s\S])*<\/facebook>(?:[ \t]*\r?\n[ \t]*```)?|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<facebook>[\s\S]*$/gi;
+const EXCLUDED_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/g;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function nameKey(name) {
+  return String(name ?? '').normalize('NFKC').trim().toLowerCase();
+}
+
+function clean(value, limit = 160) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  return String(value).replace(EXCLUDED_CHARS, '').trim().slice(0, limit);
+}
+
+function clampCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(999999999, Math.round(n))) : 0;
+}
+
+function safeColor(value) {
+  const v = clean(value, 32);
+  if (!v) return '';
+  return /^#[0-9a-f]{3,8}$/i.test(v) || /^rgba?\([^()]{1,40}\)$/i.test(v) ? v : '';
+}
+
+/**
+ * Validates an HTTPS URL without embedded credentials and <= 2048 chars.
+ */
+export function safeFacebookUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function createPersonRecord(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    bio: '',
+    avatar: '',
+    cover: '',
+    work: '',
+    location: '',
+    education: '',
+    links: '',
+    contact: '',
+    friends: '',
+    friend: 'none',
+    following: false,
+    friendCycle: 0,
+    initialized: false,
+    ...extra,
+  };
+}
+
+function createViewerRecord(viewerName = '玩家') {
+  return {
+    ...createPersonRecord('viewer', clean(viewerName, 160) || '玩家'),
+    coverColor: '',
+  };
+}
+
+/**
+ * Creates a brand-new v2 Facebook state matching the frozen Cyber Phone schema.
+ */
+export function createFreshFacebookState(viewerName = '玩家') {
+  return {
+    version: 2,
+    seq: 0,
+    viewer: createViewerRecord(viewerName),
+    people: [],
+    posts: [],
+    feedIds: [],
+    stories: [],
+    notifications: [],
+    processed: [],
+    events: [],
+    unreadCount: 0,
+    lastError: null,
+  };
+}
+
+function normalizeCommentNode(raw, index, depth = 0) {
+  if (depth > 32) return null;
+  const item = isPlainObject(raw) ? raw : {};
+  const replies = Array.isArray(item.replies)
+    ? item.replies
+        .slice(0, 100)
+        .map((child, ci) => normalizeCommentNode(child, ci, depth + 1))
+        .filter(Boolean)
+    : [];
+  return {
+    id: clean(item.id, 120) || `c_${depth}_${index}`,
+    author: clean(item.author, 120) || 'unknown',
+    text: clean(item.text, 6000),
+    originalText: clean(item.originalText, 6000),
+    time: clean(item.time, 80) || 'Just now',
+    likes: clampCount(item.likes),
+    reaction: typeof item.reaction === 'string' && VALID_COMMENT_REACTIONS.has(item.reaction)
+      ? item.reaction
+      : null,
+    badge: clean(item.badge, 60),
+    image: safeFacebookUrl(item.image),
+    replies,
+  };
+}
+
+function normalizePersonNode(raw, index, isViewer = false, fallbackName = 'Facebook User') {
+  const item = isPlainObject(raw) ? raw : {};
+  const id = isViewer ? (clean(item.id, 120) || 'viewer') : (clean(item.id, 120) || `person_${index}`);
+  const name = clean(item.name, 220) || fallbackName;
+  const friend = FRIENDS.includes(item.friend)
+    ? item.friend
+    : item.relationship === 'friends'
+      ? 'friends'
+      : 'none';
+  const following = typeof item.following === 'boolean'
+    ? item.following
+    : item.relationship === 'following';
+  const record = {
+    id,
+    name,
+    bio: clean(item.bio, 1200),
+    avatar: safeFacebookUrl(item.avatar),
+    cover: safeFacebookUrl(item.cover),
+    work: clean(item.work, 220),
+    location: clean(item.location, 220),
+    education: clean(item.education, 1200),
+    links: clean(item.links, 1200),
+    contact: clean(item.contact, 1200),
+    friends: clean(item.friends, 220),
+    friend: isViewer ? 'none' : friend,
+    following: isViewer ? false : following,
+    friendCycle: clampCount(item.friendCycle),
+    initialized: item.initialized === true,
+  };
+  if (isViewer) {
+    record.coverColor = safeColor(item.coverColor);
+  }
+  return record;
+}
+
+function normalizePostImage(image) {
+  if (typeof image === 'string') {
+    const url = safeFacebookUrl(image);
+    if (url) return { url, alt: 'Post photo' };
+    const alt = clean(image, 300);
+    return alt ? { url: '', alt } : null;
+  }
+  if (!isPlainObject(image)) return null;
+  const url = safeFacebookUrl(image.url);
+  const alt = clean(image.alt, 300);
+  if (!url && !alt) return null;
+  return { url, alt: alt || 'Post photo' };
+}
+
+function normalizePostNode(raw, index) {
+  const item = isPlainObject(raw) ? raw : {};
+  const images = (Array.isArray(item.images) ? item.images : [])
+    .slice(0, 20)
+    .map(normalizePostImage)
+    .filter(Boolean);
+  const post = {
+    id: clean(item.id, 120) || `post_${index}`,
+    author: clean(item.author, 120) || 'unknown',
+    time: clean(item.time, 80) || 'Just now',
+    audience: item.audience === 'friends' ? 'friends' : 'public',
+    text: clean(item.text, 12000),
+    images,
+    music: clean(item.music, 240),
+    taggedPeople: clean(item.taggedPeople ?? item.people, 240),
+    location: clean(item.location, 240),
+    feeling: clean(item.feeling, 120),
+    likes: clampCount(item.likes),
+    shares: clampCount(item.shares),
+    reaction: typeof item.reaction === 'string' && VALID_POST_REACTIONS.has(item.reaction)
+      ? item.reaction
+      : null,
+    comments: (Array.isArray(item.comments) ? item.comments : [])
+      .slice(0, 100)
+      .map((c, ci) => normalizeCommentNode(c, ci, 0))
+      .filter(Boolean),
+  };
+  if (item.legacyVisible === true) {
+    post.legacyVisible = true;
+  }
+  return post;
+}
+
+function normalizeStoryNode(raw, index) {
+  const item = isPlainObject(raw) ? raw : {};
+  const imgObj = isPlainObject(item.image) ? item.image : { url: item.image, alt: item.text };
+  const url = safeFacebookUrl(imgObj?.url);
+  const alt = clean(imgObj?.alt, 300) || clean(item.text, 300) || 'Story photo';
+  if (!url && !alt) return null;
+  return {
+    id: clean(item.id, 120) || `story_${index}`,
+    author: clean(item.author, 120) || 'unknown',
+    image: { url, alt },
+    text: clean(item.text, 1000),
+    time: clean(item.time, 80) || 'Just now',
+    viewed: item.viewed === true,
+  };
+}
+
+function normalizeNotificationNode(raw, index) {
+  const item = isPlainObject(raw) ? raw : {};
+  return {
+    id: clean(item.id, 160) || `notification_${index}`,
+    actor: clean(item.actor, 120) || 'unknown',
+    type: clean(item.type, 30) || 'like',
+    text: clean(item.text, 1000) || 'interacted with your content.',
+    postId: clean(item.postId, 120),
+    time: clean(item.time, 80) || 'Just now',
+    read: item.read === true,
+  };
+}
+
+function syncUnreadCount(state) {
+  state.unreadCount = state.notifications.filter((n) => !n.read).length;
+  return state;
+}
+
+/**
+ * Strictly sanitizes and normalizes any Facebook state into the frozen v2 shape.
+ */
+export function normalizeFacebookState(raw, viewerName = '玩家') {
+  const fallbackViewer = clean(viewerName, 160) || '玩家';
+  if (!isPlainObject(raw)) {
+    return createFreshFacebookState(fallbackViewer);
+  }
+
+  const viewer = normalizePersonNode(raw.viewer, 0, true, fallbackViewer);
+  const peopleSeen = new Set([viewer.id]);
+  const people = [];
+  for (let i = 0; i < (Array.isArray(raw.people) ? Math.min(raw.people.length, 200) : 0); i += 1) {
+    const p = normalizePersonNode(raw.people[i], i, false, 'Facebook User');
+    if (peopleSeen.has(p.id)) continue;
+    peopleSeen.add(p.id);
+    people.push(p);
+  }
+
+  const postsSeen = new Set();
+  const posts = [];
+  for (let i = 0; i < (Array.isArray(raw.posts) ? Math.min(raw.posts.length, 200) : 0); i += 1) {
+    const post = normalizePostNode(raw.posts[i], i);
+    if (postsSeen.has(post.id)) continue;
+    postsSeen.add(post.id);
+    posts.push(post);
+  }
+
+  const stories = (Array.isArray(raw.stories) ? raw.stories : [])
+    .slice(0, 30)
+    .map((s, i) => normalizeStoryNode(s, i))
+    .filter(Boolean);
+
+  const notifications = (Array.isArray(raw.notifications) ? raw.notifications : [])
+    .slice(0, 40)
+    .map((n, i) => normalizeNotificationNode(n, i));
+
+  const processed = Array.isArray(raw.processed)
+    ? raw.processed.map((k) => clean(k, 200)).filter(Boolean).slice(-200)
+    : [];
+
+  const events = Array.isArray(raw.events)
+    ? raw.events
+        .filter((e) => isPlainObject(e) && typeof e.key === 'string' && e.key.trim())
+        .map((e) => ({ key: clean(e.key, 240), postId: clean(e.postId, 120) }))
+        .slice(-500)
+    : [];
+
+  let lastError = null;
+  if (typeof raw.lastError === 'string' && raw.lastError.trim()) {
+    lastError = clean(raw.lastError, 500);
+  } else if (isPlainObject(raw.lastError)) {
+    const msg = clean(raw.lastError.message || raw.lastError.text, 500);
+    lastError = msg || null;
+  }
+
+  const state = {
+    version: 2,
+    seq: clampCount(raw.seq),
+    viewer,
+    people,
+    posts,
+    feedIds: [],
+    stories,
+    notifications,
+    processed,
+    events,
+    unreadCount: 0,
+    lastError,
+  };
+
+  if (Array.isArray(raw.feedIds)) {
+    const validIds = [];
+    const seenFeed = new Set();
+    for (const id of raw.feedIds) {
+      const safeId = clean(id, 120);
+      if (safeId && postsSeen.has(safeId) && !seenFeed.has(safeId)) {
+        seenFeed.add(safeId);
+        validIds.push(safeId);
+      }
+    }
+    state.feedIds = validIds;
+  } else {
+    state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 10).map((p) => p.id);
+  }
+
+  return syncUnreadCount(state);
+}
+
+/**
+ * Upgrades a legacy v1 `<facebook>{...}</facebook>` JSON snapshot into v2 state.
+ */
+export function upgradeLegacyFacebookSnapshot(snapshot) {
+  if (!isPlainObject(snapshot)) {
+    fail('The Facebook payload must be a JSON object.');
+  }
+  const viewerRaw = isPlainObject(snapshot.viewer) ? snapshot.viewer : { id: 'viewer', name: '玩家' };
+  const viewer = {
+    ...normalizePersonNode(viewerRaw, 0, true, '玩家'),
+    initialized: true,
+    friend: 'none',
+    following: false,
+  };
+  const state = createFreshFacebookState(viewer.name);
+  state.viewer = viewer;
+
+  const peopleList = Array.isArray(snapshot.people) ? snapshot.people.slice(0, 100) : [];
+  const seenPeople = new Set([viewer.id]);
+  for (let i = 0; i < peopleList.length; i += 1) {
+    const rawOwner = peopleList[i];
+    if (!isPlainObject(rawOwner)) continue;
+    const owner = normalizePersonNode(rawOwner, i, false, 'Facebook User');
+    if (seenPeople.has(owner.id)) continue;
+    seenPeople.add(owner.id);
+    owner.initialized = true;
+    owner.friend = rawOwner.relationship === 'friends' ? 'friends' : (FRIENDS.includes(rawOwner.friend) ? rawOwner.friend : 'none');
+    owner.following = rawOwner.relationship === 'following' || rawOwner.following === true;
+    state.people.push(owner);
+  }
+
+  const postsList = Array.isArray(snapshot.posts) ? snapshot.posts.slice(0, 100) : [];
+  state.posts = postsList.map((item, i) => {
+    const normalized = normalizePostNode(item, i);
+    if (normalized.audience === 'friends') {
+      normalized.legacyVisible = true;
+    }
+    return normalized;
+  });
+  state.feedIds = state.posts.map((post) => post.id);
+
+  state.stories = (Array.isArray(snapshot.stories) ? snapshot.stories : [])
+    .slice(0, 20)
+    .map((item, i) => normalizeStoryNode(item, i))
+    .filter((story) => Boolean(story && story.image.url));
+
+  state.notifications = (Array.isArray(snapshot.notifications) ? snapshot.notifications : [])
+    .slice(0, 100)
+    .map((item, i) => normalizeNotificationNode(item, i));
+
+  pruneFacebookState(state);
+  return syncUnreadCount(state);
+}
+
+/* -------------------------------------------------------------------------- *
+ * Entity Lookups & Visibility
+ * -------------------------------------------------------------------------- */
+
+function allPeople(state) {
+  return [state.viewer, ...(Array.isArray(state.people) ? state.people : [])];
+}
+
+export function findFacebookPerson(state, ref) {
+  if (!state || !state.viewer) return null;
+  const key = nameKey(ref);
+  if (!key) return null;
+  if (key === 'viewer') return state.viewer;
+  const list = allPeople(state);
+  return list.find((owner) => owner.id === ref) || list.find((owner) => nameKey(owner.name) === key) || null;
+}
+
+export function findFacebookPost(state, postId) {
+  if (!state || !Array.isArray(state.posts) || !postId) return null;
+  return state.posts.find((post) => post.id === postId) || null;
+}
+
+export function findFacebookComment(post, commentId) {
+  if (!post || !commentId || !Array.isArray(post.comments)) return null;
+  const visit = (rows, chain) => {
+    for (const row of rows) {
+      const path = [...chain, row];
+      if (row.id === commentId) return { row, chain: path };
+      if (Array.isArray(row.replies) && row.replies.length > 0) {
+        const found = visit(row.replies, path);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return visit(post.comments, []);
+}
+
+export function isFacebookPostVisible(state, post) {
+  if (!state || !post) return false;
+  const author = findFacebookPerson(state, post.author);
+  return (
+    post.audience === 'public' ||
+    author === state.viewer ||
+    author?.friend === 'friends' ||
+    Boolean(post.legacyVisible)
+  );
+}
+
+export function getFacebookProfilePosts(state, personId) {
+  if (!state || !Array.isArray(state.posts)) return [];
+  return state.posts.filter((post) => post.author === personId).slice(0, 10);
+}
+
+function refreshFeed(state) {
+  state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 10).map((post) => post.id);
+}
+
+export function pruneFacebookState(state) {
+  refreshFeed(state);
+  const keep = new Set(state.feedIds);
+  const authors = new Map();
+  for (const post of state.posts) {
+    const count = authors.get(post.author) || 0;
+    if (count < 10) keep.add(post.id);
+    authors.set(post.author, count + 1);
+  }
+  state.posts = state.posts.filter((post) => keep.has(post.id));
+  state.events = state.events.filter((event) => !event.postId || keep.has(event.postId));
+  state.notifications = state.notifications.slice(0, 20);
+  state.stories = state.stories.slice(0, 20);
+  return syncUnreadCount(state);
+}
+
+/* -------------------------------------------------------------------------- *
+ * Block Detection, Display Stripping & Protocol Extraction
+ * -------------------------------------------------------------------------- */
+
+function stripReasoningOutsideFacebook(text) {
+  return String(text ?? '').replace(INLINE_REASONING_REGEX, (_, data) => data || '');
+}
+
+export function splitFacebookLeadingReasoning(message) {
+  const match = /^\s*<(think|thinking|reasoning|analysis)\b[^>]*>([\s\S]*?)<\/\1[ \t]*>/i.exec(String(message ?? ''));
+  return match
+    ? { reasoning: match[2].trim(), content: String(message ?? '').slice(match[0].length).trimStart() }
+    : null;
+}
+
+export function hasFacebookBlockMarkup(text) {
+  if (typeof text !== 'string' || !text) return false;
+  const cleaned = stripReasoningOutsideFacebook(text);
+  return /<facebook>/i.test(cleaned);
+}
+
+/**
+ * Pure visual cleanup helper for SillyTavern DOM rendering ONLY.
+ * Ignores `<think|thinking|reasoning|analysis>` blocks and strips complete (fenced or bare)
+ * as well as half-streamed unclosed `<facebook>` blocks without harming surrounding prose.
+ */
+export function stripFacebookBlockForDisplay(text) {
+  if (typeof text !== 'string') return '';
+  const stripped = text.replace(DISPLAY_STRIP_REGEX, (match, reasoningBlock) => {
+    if (reasoningBlock) return reasoningBlock;
+    return '';
+  });
+  return stripped.replace(/\n{3,}$/g, '\n\n').trimEnd();
+}
+
+function parsePipeRow(line, lineNumber) {
+  const row = line.startsWith('[') && line.endsWith(']') ? line.slice(1, -1).trim() : line;
+  const header = /^([a-z-]+)[ \t]*\|[ \t]*/i.exec(row);
+  if (!header) return null;
+  const kind = header[1].toLowerCase();
+  if (!Object.hasOwn(FIELD_SETS, kind)) {
+    fail(`Unrecognized Facebook row at line ${lineNumber}.`);
+  }
+  const fields = Object.create(null);
+  let remaining = row.slice(header[0].length);
+  if (!remaining) {
+    fail(`Missing Facebook fields at line ${lineNumber}.`);
+  }
+  while (remaining) {
+    const field = /^[ \t]*([a-z_]+)[ \t]*[=:：][ \t]*/i.exec(remaining);
+    const key = field?.[1].toLowerCase();
+    if (!field || !FIELD_SETS[kind].includes(key) || Object.hasOwn(fields, key)) {
+      fail(`Invalid or repeated field in ${kind} at line ${lineNumber}.`);
+    }
+    remaining = remaining.slice(field[0].length);
+    if (key === 'text') {
+      fields.text = remaining.replace(/\\(\\|n)/g, (_, escaped) => (escaped === 'n' ? '\n' : '\\')).trim();
+      break;
+    }
+    const next = remaining.indexOf('|');
+    fields[key] = (next === -1 ? remaining : remaining.slice(0, next)).trim();
+    if (next === remaining.length - 1 && next !== -1) {
+      fail(`Missing Facebook field after | at line ${lineNumber}.`);
+    }
+    remaining = next === -1 ? '' : remaining.slice(next + 1);
+  }
+  return { kind, fields };
+}
+
+function parseFacebookBlocks(body) {
+  const lines = body.split('\n');
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i++].trim();
+    if (!line) continue;
+    if (blocks.length >= 80) {
+      fail('Facebook response contains too many rows.');
+    }
+    const pipe = parsePipeRow(line, i);
+    if (pipe) {
+      blocks.push(pipe);
+      continue;
+    }
+    const opening = /^\[([a-z-]+)\]$/i.exec(line);
+    const kind = opening ? opening[1].toLowerCase() : '';
+    if (!opening || !Object.hasOwn(FIELD_SETS, kind)) {
+      fail(`Unrecognized Facebook block at line ${i}.`);
+    }
+    const close = `[/${kind}]`;
+    const fields = Object.create(null);
+    let closed = false;
+    while (i < lines.length) {
+      const next = lines[i++].trim();
+      if (next.toLowerCase() === close) {
+        closed = true;
+        break;
+      }
+      if (!next) continue;
+      const field = /^([a-z_]+)[ \t]*[:：][ \t]*(.*)$/i.exec(next);
+      const key = field ? field[1].toLowerCase() : '';
+      if (!field || !FIELD_SETS[kind].includes(key) || Object.hasOwn(fields, key)) {
+        fail(`Invalid or repeated field in [${kind}] at line ${i}.`);
+      }
+      if (key === 'text') {
+        const bodyLines = field[2] ? [field[2]] : [];
+        while (i < lines.length && lines[i].trim().toLowerCase() !== close) {
+          const content = lines[i++];
+          const marker = content.trim();
+          if (/^\[\/?(?:post|comment|profile|profile-update|relation-update|event)\]$/i.test(marker)) {
+            fail(`Close the text field with ${close} before the next block.`);
+          }
+          bodyLines.push(
+            /^\\\[\/?(?:post|comment|profile|profile-update|relation-update|event)\]$/i.test(marker)
+              ? marker.slice(1)
+              : content
+          );
+        }
+        fields.text = bodyLines.join('\n').trim();
+      } else {
+        fields[key] = field[2].trim();
+      }
+    }
+    if (!closed) {
+      fail(`Missing ${close}.`);
+    }
+    blocks.push({ kind, fields });
+  }
+  return blocks;
+}
+
+/**
+ * Extracts and parses a `<facebook>...</facebook>` payload from raw LLM text.
+ * Never throws uncaught; returns structured status object.
+ */
+export function extractFacebookPayload(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { found: false, ok: false, empty: false, blocks: [], legacy: null, error: null };
+  }
+
+  const raw = stripReasoningOutsideFacebook(rawText);
+  const matches = [...raw.matchAll(TAG_REGEX)];
+  if (!matches.length) {
+    if (/<facebook>/i.test(raw)) {
+      return {
+        found: true,
+        ok: false,
+        empty: false,
+        blocks: [],
+        legacy: null,
+        error: 'Facebook response is incomplete.',
+      };
+    }
+    return { found: false, ok: false, empty: false, blocks: [], legacy: null, error: null };
+  }
+
+  const outside = raw.slice(0, matches[0].index) + raw.slice(matches[0].index + matches[0][0].length);
+  if (matches.length !== 1 || /<\/?facebook>/i.test(outside)) {
+    return {
+      found: true,
+      ok: false,
+      empty: false,
+      blocks: [],
+      legacy: null,
+      error: 'Facebook response must contain one complete block.',
+    };
+  }
+
+  const rawBody = matches[0][1].replace(/\r\n?/g, '\n').trim();
+  if (rawBody.length > 180000 || /<\/?facebook>/i.test(rawBody)) {
+    return {
+      found: true,
+      ok: false,
+      empty: false,
+      blocks: [],
+      legacy: null,
+      error: 'Facebook response exceeds the protocol limits.',
+    };
+  }
+
+  const fence = /^```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```$/.exec(rawBody);
+  const body = (fence ? fence[1] : rawBody).trim();
+
+  if (!body) {
+    return { found: true, ok: true, empty: true, blocks: [], legacy: null, error: null };
+  }
+
+  if (body.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(body);
+      if (!isPlainObject(parsed)) {
+        return {
+          found: true,
+          ok: false,
+          empty: false,
+          blocks: [],
+          legacy: null,
+          error: 'The Facebook payload must be a JSON object.',
+        };
+      }
+      return { found: true, ok: true, empty: false, blocks: [], legacy: parsed, error: null };
+    } catch (err) {
+      return {
+        found: true,
+        ok: false,
+        empty: false,
+        blocks: [],
+        legacy: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  try {
+    const blocks = parseFacebookBlocks(body);
+    return {
+      found: true,
+      ok: true,
+      empty: blocks.length === 0,
+      blocks,
+      legacy: null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      found: true,
+      ok: false,
+      empty: false,
+      blocks: [],
+      legacy: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Internal Store Helpers (shared by reducer & local mutators)
+ * -------------------------------------------------------------------------- */
+
+function allocateId(state, prefix) {
+  let id;
+  do {
+    id = `${prefix}_fb_${(++state.seq).toString(36)}`;
+  } while (
+    findFacebookPerson(state, id) ||
+    findFacebookPost(state, id) ||
+    state.posts.some((post) => findFacebookComment(post, id)) ||
+    state.stories.some((story) => story.id === id)
+  );
+  return id;
+}
+
+function resolvePerson(state, reference, create = false) {
+  const owner = findFacebookPerson(state, reference);
+  if (owner) return owner;
+  const name = clean(reference);
+  if (!create || !name || /[\r\n]/.test(name) || /^u_fb_[0-9a-z]+$/i.test(name)) {
+    fail(`Unknown Facebook person: ${name}`);
+  }
+  const created = createPersonRecord(allocateId(state, 'u'), name);
+  state.people.push(created);
+  return created;
+}
+
+function setFriend(owner, status) {
+  if (!FRIENDS.includes(status)) fail('Unknown friendship state.');
+  if (status === 'none' && owner.friend !== 'none') owner.friendCycle += 1;
+  owner.friend = status;
+}
+
+function pushNotification(state, type, actor, key, text, postId = '', collector = null) {
+  const entry = {
+    id: `n:${key}`,
+    actor: actor.id,
+    type,
+    text,
+    postId,
+    time: 'Just now',
+    read: false,
+  };
+  state.notifications.unshift(entry);
+  if (collector) collector.push(entry);
+  return entry;
+}
+
+function mentionsViewer(state, body) {
+  const value = nameKey(body);
+  return [nameKey(state.viewer.name), nameKey(state.viewer.id), 'viewer'].some((name) => {
+    if (!name) return false;
+    const pattern = name.replace(/[.*+?^${}()|[\]\\]/g, (match) => `\\${match}`);
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}_@])@${pattern}(?![\\p{L}\\p{N}_])`, 'u').test(value);
+  });
+}
+
+function applyProfileInternal(state, fields, update, target, initializeFriend = false, strict = false) {
+  if (!fields.person && !fields.name) fail('A profile requires a name or person.');
+  if (update && !fields.person) fail('A profile update requires an existing person.');
+  const owner = resolvePerson(state, fields.person || fields.name, !update && !fields.person);
+  if (strict && target && owner.id !== target.id) {
+    fail('Profile is outside the requested page.');
+  }
+  const friendHint = /^(?:true|false)$/i.test(fields.friends ?? '');
+  for (const key of PROFILE_FIELDS) {
+    if (key === 'friends' && friendHint) continue;
+    if (!Object.hasOwn(fields, key) || (!update && owner.initialized && owner[key])) continue;
+    const limit = ['bio', 'education', 'links', 'contact'].includes(key)
+      ? 1200
+      : ['avatar', 'cover'].includes(key)
+        ? 2048
+        : 220;
+    let value = clean(fields[key], limit);
+    if (['avatar', 'cover'].includes(key) && value) {
+      const checked = safeFacebookUrl(value);
+      if (!checked) {
+        if (strict) fail('Profile images require HTTPS URLs.');
+        value = '';
+      } else {
+        value = checked;
+      }
+    }
+    if (key === 'name') {
+      if (!value || /\n/.test(value)) {
+        if (strict) fail('Profile name must be on one line.');
+        value = value.replace(/[\r\n]+/g, ' ').trim();
+        if (!value) continue;
+      }
+      const conflict = findFacebookPerson(state, value);
+      if (conflict && conflict.id !== owner.id) {
+        if (strict) fail('Profile name matches another person.');
+        continue;
+      }
+    }
+    owner[key] = value;
+  }
+  if (
+    initializeFriend &&
+    /^true$/i.test(fields.friends ?? '') &&
+    owner.id !== state.viewer.id &&
+    owner.friend === 'none' &&
+    owner.friendCycle === 0
+  ) {
+    setFriend(owner, 'friends');
+    if (/^(?:true|false)$/i.test(owner.friends)) owner.friends = '';
+  }
+  owner.initialized = true;
+  return owner;
+}
+
+function addPostInternal(state, actor, data, { automatic = true, strict = false, notifications = null } = {}) {
+  const body = clean(data.text, 12000);
+  const rawImage = clean(data.image, 2048);
+  const safeImage = safeFacebookUrl(rawImage);
+  let images = [];
+
+  if (rawImage) {
+    if (safeImage) {
+      images = [{ url: safeImage, alt: clean(data.alt, 300) || 'Post photo' }];
+    } else if (strict) {
+      fail('Post images require HTTPS URLs.');
+    } else {
+      images = [{ url: '', alt: clean(data.alt || rawImage, 300) || 'Post photo' }];
+    }
+  }
+
+  if (!body && images.length === 0) fail('A post requires text or an image.');
+
+  let audience = 'public';
+  if (data.audience) {
+    if (['public', 'friends'].includes(data.audience)) {
+      audience = data.audience;
+    } else if (strict) {
+      fail('Unknown post audience.');
+    }
+  }
+
+  const post = {
+    id: allocateId(state, 'p'),
+    author: actor.id,
+    time: clean(data.time, 80) || 'Just now',
+    audience,
+    text: body,
+    images,
+    music: clean(data.music, 240),
+    taggedPeople: clean(data.people ?? data.taggedPeople, 240),
+    location: clean(data.location, 240),
+    feeling: clean(data.feeling, 120),
+    likes: 0,
+    shares: 0,
+    reaction: null,
+    comments: [],
+  };
+  state.posts.unshift(post);
+  if (isFacebookPostVisible(state, post)) state.feedIds.unshift(post.id);
+  if (automatic && actor.id !== state.viewer.id && mentionsViewer(state, body)) {
+    pushNotification(state, 'mention', actor, `mention:${post.id}`, 'mentioned you in a post.', post.id, notifications);
+  }
+  return post;
+}
+
+function addCommentInternal(state, post, parentId, actor, data, { automatic = true, strict = false, notifications = null } = {}) {
+  if (!post) fail('Comment references an uncached post.');
+  const parent = parentId ? findFacebookComment(post, parentId) : null;
+  if (parentId && !parent) fail('Parent comment does not belong to the specified post.');
+  if (parent && parent.chain.length >= 32) fail('Reply chain exceeds 32 levels.');
+
+  const body = clean(data.text, 6000);
+  const rawImage = clean(data.image, 2048);
+  let image = safeFacebookUrl(rawImage);
+  if (rawImage && !image) {
+    if (strict) fail('Comment images require HTTPS URLs.');
+    image = '';
+  }
+  if (!body && !image) fail('A comment requires text or an image.');
+
+  const row = {
+    id: allocateId(state, 'c'),
+    author: actor.id,
+    text: body,
+    originalText: '',
+    time: clean(data.time, 80) || 'Just now',
+    likes: 0,
+    reaction: null,
+    badge: '',
+    image,
+    replies: [],
+  };
+  (parent ? parent.row.replies : post.comments).push(row);
+
+  if (!automatic || actor.id === state.viewer.id) return row;
+  if (parent?.row.author === state.viewer.id) {
+    pushNotification(state, 'reply', actor, `reply:${row.id}`, 'replied to your comment.', post.id, notifications);
+  } else if (post.author === state.viewer.id) {
+    pushNotification(state, 'comment', actor, `comment:${row.id}`, 'commented on your post.', post.id, notifications);
+  } else if (mentionsViewer(state, body)) {
+    pushNotification(state, 'mention', actor, `mention:${row.id}`, 'mentioned you in a comment.', post.id, notifications);
+  }
+  return row;
+}
+
+function applyEventInternal(state, fields, request, { strict = false, notifications = null } = {}) {
+  const { type, target } = fields;
+  if (!['like', 'share', 'friend_request', 'friend_accept'].includes(type) || !target) {
+    fail('Invalid Facebook event.');
+  }
+  const friendship = type.startsWith('friend_');
+  let post = null;
+  let content = null;
+
+  if (!friendship) {
+    post = findFacebookPost(state, target);
+    content = post;
+    if (!post && type === 'like') {
+      post = state.posts.find((item) => findFacebookComment(item, target)) || null;
+      content = post ? findFacebookComment(post, target)?.row : null;
+    }
+    if (strict && request?.kind === 'relation') {
+      fail('Post events are outside a friend operation.');
+    }
+    if (!content) return 'skipped';
+    if (strict && ['post', 'comment', 'publish'].includes(request?.kind) && post.id !== request.postId) {
+      fail('Event is outside the requested post.');
+    }
+    if (strict && request?.kind === 'profile' && post.author !== request.personId) {
+      fail('Event is outside the requested profile.');
+    }
+  }
+
+  const actor = resolvePerson(state, fields.actor, true);
+  if (actor.id === state.viewer.id) fail('AI cannot act as the player.');
+
+  if (friendship) {
+    const targetPerson = findFacebookPerson(state, target);
+    if (strict) {
+      if (!['refresh', 'relation', 'demo'].includes(request?.kind) || targetPerson?.id !== state.viewer.id) {
+        fail('Friend event is outside the request scope.');
+      }
+      if (request?.kind === 'relation' && actor.id !== request.personId) {
+        fail('Friend event names the wrong person.');
+      }
+    } else if (targetPerson && targetPerson.id !== state.viewer.id) {
+      return 'skipped';
+    }
+    const key = [type, actor.id, state.viewer.id, actor.friendCycle].join(':');
+    if (state.events.some((event) => event.key === key)) return 'duplicate';
+    if (type === 'friend_request' && actor.friend !== 'none') return 'noop';
+    if (type === 'friend_accept' && actor.friend !== 'outgoing') return 'noop';
+    setFriend(actor, type === 'friend_request' ? 'incoming' : 'friends');
+    state.events.push({ key, postId: '' });
+    pushNotification(
+      state,
+      type,
+      actor,
+      key,
+      type === 'friend_request' ? 'sent you a friend request.' : 'accepted your friend request.',
+      '',
+      notifications
+    );
+    return 'applied';
+  }
+
+  const key = [type, actor.id, content.id].join(':');
+  if (state.events.some((event) => event.key === key)) return 'duplicate';
+  state.events.push({ key, postId: post.id });
+  if (type === 'share') post.shares += 1;
+  else content.likes += 1;
+  if (content.author === state.viewer.id) {
+    const line =
+      type === 'share'
+        ? 'shared your post.'
+        : content === post
+          ? 'liked your post.'
+          : 'liked your comment.';
+    pushNotification(state, type, actor, key, line, post.id, notifications);
+  }
+  return 'applied';
+}
+
+/**
+ * Pure reducer applying an extracted `<facebook>` payload onto Facebook state.
+ */
+export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家', request = null, strict = false } = {}) {
+  const state = normalizeFacebookState(fbState, viewerName);
+  const addedPosts = [];
+  const addedComments = [];
+  const addedNotifications = [];
+  const updatedProfileIds = new Set();
+  const updatedProfiles = [];
+  let skippedEvents = 0;
+  let applied = false;
+
+  const trackProfile = (owner) => {
+    if (owner && !updatedProfileIds.has(owner.id)) {
+      updatedProfileIds.add(owner.id);
+      updatedProfiles.push(owner);
+    }
+  };
+
+  if (!extracted || !extracted.found || !extracted.ok) {
+    return { state, applied: false, addedPosts, addedComments, addedNotifications, updatedProfiles, skippedEvents };
+  }
+
+  if (extracted.legacy) {
+    const upgraded = upgradeLegacyFacebookSnapshot(extracted.legacy);
+    if (state.viewer.coverColor && !upgraded.viewer.coverColor) {
+      upgraded.viewer.coverColor = state.viewer.coverColor;
+    }
+    const allComments = [];
+    const collectComments = (rows) => {
+      for (const row of rows) {
+        allComments.push(row);
+        if (row.replies?.length) collectComments(row.replies);
+      }
+    };
+    upgraded.posts.forEach((p) => collectComments(p.comments));
+    return {
+      state: upgraded,
+      applied: true,
+      addedPosts: [...upgraded.posts],
+      addedComments: allComments,
+      addedNotifications: [...upgraded.notifications],
+      updatedProfiles: [upgraded.viewer, ...upgraded.people],
+      skippedEvents: 0,
+    };
+  }
+
+  const blocks = Array.isArray(extracted.blocks) ? extracted.blocks : [];
+  if (extracted.empty || blocks.length === 0) {
+    return { state, applied: false, addedPosts, addedComments, addedNotifications, updatedProfiles, skippedEvents };
+  }
+
+  const req = isPlainObject(request) ? { ...request } : null;
+
+  if (strict) {
+    if (!req || !ALLOWED[req.kind]) {
+      fail('No Facebook command precedes this response.');
+    }
+    if (blocks.some((block) => !ALLOWED[req.kind].includes(block.kind))) {
+      fail('Facebook block is outside the command scope.');
+    }
+  }
+
+  let profileTarget = null;
+  if (req?.kind === 'profile') {
+    if (strict) {
+      profileTarget = resolvePerson(state, req.personId || req.target, true);
+      req.personId = profileTarget.id;
+    } else if (req.personId || req.target) {
+      try {
+        profileTarget = resolvePerson(state, req.personId || req.target, true);
+        req.personId = profileTarget.id;
+      } catch {
+        profileTarget = null;
+      }
+    }
+  }
+
+  // 1. Profiles & profile updates
+  for (const { kind, fields } of blocks) {
+    if (kind !== 'profile' && kind !== 'profile-update') continue;
+    const initializeFriend = kind === 'profile' && (!strict || ['refresh', 'demo'].includes(req?.kind));
+    if (strict) {
+      const owner = applyProfileInternal(state, fields, kind === 'profile-update', profileTarget, initializeFriend, true);
+      trackProfile(owner);
+      applied = true;
+    } else {
+      try {
+        const owner = applyProfileInternal(state, fields, kind === 'profile-update', null, initializeFriend, false);
+        trackProfile(owner);
+        applied = true;
+      } catch {
+        // Skip invalid profile block in relaxed mode.
+      }
+    }
+  }
+
+  // 2. Posts (in reverse order so newest-first listing stays newest-first in state.posts & feedIds)
+  const createdPostsRev = [];
+  for (const { kind, fields } of [...blocks].reverse()) {
+    if (kind !== 'post') continue;
+    const runPost = () => {
+      const actor = resolvePerson(state, fields.author, true);
+      if (actor.id === state.viewer.id) fail('AI cannot publish as the player.');
+      if (strict && profileTarget && actor.id !== profileTarget.id) {
+        fail('Post author is outside the requested profile.');
+      }
+      const post = addPostInternal(state, actor, fields, {
+        automatic: true,
+        strict,
+        notifications: addedNotifications,
+      });
+      createdPostsRev.push(post);
+      applied = true;
+    };
+    if (strict) runPost();
+    else {
+      try {
+        runPost();
+      } catch {
+        // Skip malformed post block in relaxed mode.
+      }
+    }
+  }
+  addedPosts.push(...createdPostsRev.reverse());
+
+  // 3. Comments
+  for (const { kind, fields } of blocks) {
+    if (kind !== 'comment') continue;
+    const runComment = () => {
+      const actor = resolvePerson(state, fields.author, true);
+      if (actor.id === state.viewer.id) fail('AI cannot repeat the player’s comment.');
+      let targetPost = null;
+      if (strict) {
+        if (req?.kind !== 'demo' && (!req?.postId || fields.post !== req.postId)) {
+          fail('Comment is outside the requested post.');
+        }
+        targetPost = findFacebookPost(state, fields.post);
+      } else {
+        const postRef = clean(fields.post, 120);
+        if (!postRef || postRef.toLowerCase() === 'latest') {
+          targetPost = (req?.postId ? findFacebookPost(state, req.postId) : null) || state.posts[0] || null;
+        } else {
+          targetPost = findFacebookPost(state, postRef);
+        }
+        if (!targetPost) return;
+      }
+      const row = addCommentInternal(state, targetPost, fields.parent, actor, fields, {
+        automatic: true,
+        strict,
+        notifications: addedNotifications,
+      });
+      addedComments.push(row);
+      applied = true;
+    };
+    if (strict) runComment();
+    else {
+      try {
+        runComment();
+      } catch {
+        // Skip malformed comment block in relaxed mode.
+      }
+    }
+  }
+
+  // 4. Events
+  for (const { kind, fields } of blocks) {
+    if (kind !== 'event') continue;
+    if (strict) {
+      const outcome = applyEventInternal(state, fields, req, { strict: true, notifications: addedNotifications });
+      if (outcome === 'skipped') skippedEvents += 1;
+      else if (outcome === 'applied') applied = true;
+    } else {
+      try {
+        const outcome = applyEventInternal(state, fields, req, { strict: false, notifications: addedNotifications });
+        if (outcome === 'skipped') skippedEvents += 1;
+        else if (outcome === 'applied') applied = true;
+      } catch {
+        skippedEvents += 1;
+      }
+    }
+  }
+
+  // 5. Relation updates
+  for (const { kind, fields } of blocks) {
+    if (kind !== 'relation-update') continue;
+    const runRelation = () => {
+      const owner = resolvePerson(state, fields.person, !strict);
+      if (owner.id === state.viewer.id || (strict && req?.kind === 'relation' && owner.id !== req.personId)) {
+        fail('Relationship is outside the request scope.');
+      }
+      if (Object.hasOwn(fields, 'friend')) {
+        if (strict) {
+          if (owner.friend === 'outgoing' && fields.friend === 'friends') {
+            fail('Accepting an outgoing request requires a friend_accept event.');
+          }
+          if (owner.friend === 'incoming' && fields.friend === 'friends') {
+            fail('Only the player can accept an incoming request.');
+          }
+        }
+        setFriend(owner, fields.friend);
+      }
+      if (Object.hasOwn(fields, 'following')) {
+        if (!['true', 'false'].includes(fields.following)) fail('following must be true or false.');
+        owner.following = fields.following === 'true';
+      }
+      trackProfile(owner);
+      applied = true;
+    };
+    if (strict) runRelation();
+    else {
+      try {
+        runRelation();
+      } catch {
+        // Skip invalid relation update in relaxed mode.
+      }
+    }
+  }
+
+  pruneFacebookState(state);
+  return {
+    state,
+    applied,
+    addedPosts,
+    addedComments,
+    addedNotifications,
+    updatedProfiles,
+    skippedEvents,
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Pure Local State Mutators (for storage.js & mock-host.js)
+ * -------------------------------------------------------------------------- */
+
+export function addFacebookPlayerPost(
+  fbState,
+  {
+    text = '',
+    image = '',
+    alt = '',
+    audience = 'public',
+    music = '',
+    taggedPeople = '',
+    people = '',
+    location = '',
+    feeling = '',
+    viewerName = '玩家',
+  } = {}
+) {
+  const state = normalizeFacebookState(fbState, viewerName);
+  const post = addPostInternal(
+    state,
+    state.viewer,
+    {
+      text,
+      image,
+      alt,
+      audience,
+      music,
+      people: taggedPeople || people,
+      location,
+      feeling,
+    },
+    { automatic: false, strict: true }
+  );
+  pruneFacebookState(state);
+  return { state, post };
+}
+
+export function addFacebookPlayerStory(fbState, { text = '', image = '', viewerName = '玩家' } = {}) {
+  const state = normalizeFacebookState(fbState, viewerName);
+  const url = safeFacebookUrl(image);
+  if (!url) fail('Stories require an HTTPS image.');
+  const body = clean(text, 1000);
+  const story = {
+    id: allocateId(state, 's'),
+    author: state.viewer.id,
+    image: { url, alt: body || 'Story photo' },
+    text: body,
+    time: 'Just now',
+    viewed: false,
+  };
+  state.stories.unshift(story);
+  pruneFacebookState(state);
+  return { state, story };
+}
+
+export function addFacebookPlayerComment(
+  fbState,
+  { postId = '', parentCommentId = null, text = '', image = '', viewerName = '玩家' } = {}
+) {
+  const state = normalizeFacebookState(fbState, viewerName);
+  const post = findFacebookPost(state, postId);
+  if (!post) fail('Comment references an uncached post.');
+  const comment = addCommentInternal(
+    state,
+    post,
+    parentCommentId || null,
+    state.viewer,
+    { text, image },
+    { automatic: false, strict: true }
+  );
+  syncUnreadCount(state);
+  return { state, comment, post };
+}
+
+function applyReactionDelta(item, next, counted) {
+  if (!counted(item.reaction) && counted(next)) item.likes += 1;
+  if (counted(item.reaction) && !counted(next)) item.likes = Math.max(0, item.likes - 1);
+  item.reaction = next;
+}
+
+export function toggleFacebookReaction(fbState, { postId = '', commentId = null, reaction = null } = {}) {
+  const state = normalizeFacebookState(fbState);
+  const post = findFacebookPost(state, postId);
+  if (!post) return { state };
+
+  if (commentId) {
+    const entry = findFacebookComment(post, commentId);
+    if (!entry) return { state };
+    const nextReaction =
+      reaction === null
+        ? null
+        : VALID_COMMENT_REACTIONS.has(reaction)
+          ? entry.row.reaction === reaction
+            ? null
+            : reaction
+          : entry.row.reaction;
+    applyReactionDelta(entry.row, nextReaction, (v) => v === 'like');
+    return { state };
+  }
+
+  if (reaction === 'share') {
+    post.shares += 1;
+    return { state };
+  }
+
+  if (reaction === null) {
+    applyReactionDelta(post, null, Boolean);
+    return { state };
+  }
+
+  if (VALID_POST_REACTIONS.has(reaction)) {
+    const nextReaction = post.reaction === reaction ? null : reaction;
+    applyReactionDelta(post, nextReaction, Boolean);
+  }
+  return { state };
+}
+
+export function applyFacebookRelationAction(fbState, { personId = '', action = '' } = {}) {
+  const state = normalizeFacebookState(fbState);
+  const person = findFacebookPerson(state, personId);
+  if (!person || person.id === state.viewer.id) {
+    fail('Unknown Facebook person.');
+  }
+  const previousRelation = { friend: person.friend, following: person.following };
+
+  if (action === 'follow' || action === 'unfollow') {
+    person.following = action === 'follow';
+  } else {
+    const transitions = {
+      request: ['none', 'outgoing'],
+      cancel: ['outgoing', 'none'],
+      accept: ['incoming', 'friends'],
+      decline: ['incoming', 'none'],
+      unfriend: ['friends', 'none'],
+    };
+    const rule = transitions[action];
+    if (!rule) fail(`Unknown Facebook relation action: ${action}`);
+    const [from, to] = rule;
+    if (person.friend !== from) {
+      fail('This friendship has already changed.');
+    }
+    setFriend(person, to);
+    refreshFeed(state);
+  }
+
+  return { state, person, previousRelation };
+}
+
+export function markFacebookRead(fbState, { notificationId = '', all = false } = {}) {
+  const state = normalizeFacebookState(fbState);
+  if (all) {
+    state.notifications.forEach((n) => {
+      n.read = true;
+    });
+  } else if (notificationId) {
+    const item = state.notifications.find((n) => n.id === notificationId);
+    if (item) item.read = true;
+  }
+  return { state: syncUnreadCount(state) };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Cache Record Introspection & Editing
+ * -------------------------------------------------------------------------- */
+
+function cacheRecordsInternal(state, type) {
+  if (type === 'profiles') {
+    return allPeople(state).map((record) => ({
+      key: record.id,
+      record,
+      own: record === state.viewer,
+    }));
+  }
+  if (type === 'comments') {
+    const records = [];
+    const walk = (post, rows, parents) => {
+      rows.forEach((record) => {
+        const path = [...parents, record.id];
+        records.push({
+          key: JSON.stringify([post.id, ...path]),
+          record,
+          postId: post.id,
+          depth: parents.length,
+        });
+        walk(post, record.replies, path);
+      });
+    };
+    state.posts.forEach((post) => walk(post, post.comments, []));
+    return records;
+  }
+  if (!['posts', 'stories', 'notifications'].includes(type)) return [];
+  return state[type].map((record) => ({ key: record.id, record }));
+}
+
+export function getFacebookCacheRecords(fbState, type) {
+  const state = normalizeFacebookState(fbState);
+  return cacheRecordsInternal(state, type);
+}
+
+export function getFacebookCacheFields(type, item) {
+  const fields = CACHE_FIELDS[type];
+  if (!fields) return [];
+  if (type === 'profiles' && item && !item.own) {
+    return [...fields, ['friend', 'Friendship', FRIENDS], ['following', 'Following', 'checkbox']];
+  }
+  return fields;
+}
+
+export function getFacebookCacheValues(type, item) {
+  const record = item?.record || {};
+  return Object.fromEntries(
+    getFacebookCacheFields(type, item).map(([key, , control]) => {
+      if (key === 'images') {
+        return [key, (Array.isArray(record.images) ? record.images : []).map((img) => img.url).filter(Boolean).join('\n')];
+      }
+      if (key === 'image' && type === 'stories') {
+        return [key, record.image?.url || ''];
+      }
+      return [key, control === 'checkbox' ? Boolean(record[key]) : String(record[key] ?? '')];
+    })
+  );
+}
+
+export function applyFacebookCacheEdit(fbState, { type = '', key = '', base = null, values = null, coverColor = '' } = {}) {
+  const state = normalizeFacebookState(fbState);
+
+  if (type === 'coverColor') {
+    state.viewer.coverColor = safeColor(coverColor);
+    return { state };
+  }
+
+  const records = cacheRecordsInternal(state, type);
+  const matches = records.filter((item) => item.key === key);
+  if (matches.length !== 1) {
+    fail('This record is no longer available or has an ambiguous ID.');
+  }
+  const item = matches[0];
+  const current = getFacebookCacheValues(type, item);
+  const baseline = isPlainObject(base) ? base : current;
+  const submitted = isPlainObject(values) ? values : {};
+  const changes = {};
+
+  for (const [field, label, control, limit] of getFacebookCacheFields(type, item)) {
+    if (!Object.hasOwn(submitted, field) || submitted[field] === baseline[field]) continue;
+    if (current[field] !== baseline[field]) {
+      fail(`${label} changed while you were editing. Reopen the record and try again.`);
+    }
+    const input = submitted[field];
+    if (control === 'checkbox') {
+      if (typeof input !== 'boolean') fail(`${label} must be on or off.`);
+      changes[field] = input;
+    } else if (Array.isArray(control)) {
+      if (!control.includes(input)) fail(`Choose a valid ${label.toLowerCase()}.`);
+      changes[field] = input;
+    } else if (control === 'number') {
+      const strVal = String(input ?? '').trim();
+      if (!/^\d{1,9}$/.test(strVal)) fail(`${label} must be a whole number from 0 to 999,999,999.`);
+      changes[field] = Number(strVal);
+    } else if (control === 'urls') {
+      const lines = String(input ?? '')
+        .split(/\r?\n/)
+        .map((v) => v.trim())
+        .filter(Boolean);
+      if (lines.length > 20 || lines.some((v) => !safeFacebookUrl(v))) {
+        fail('Use up to 20 valid HTTPS image URLs.');
+      }
+      changes[field] = lines.map((v) => {
+        const url = safeFacebookUrl(v);
+        return item.record.images.find((img) => img.url === url) || { url, alt: 'Post photo' };
+      });
+    } else {
+      const value = clean(input, limit);
+      if (control === 'url' && value && !safeFacebookUrl(value)) {
+        fail(`${label} needs a valid HTTPS address.`);
+      }
+      changes[field] = control === 'url' && value ? safeFacebookUrl(value) : value;
+    }
+  }
+
+  if (Object.keys(changes).length === 0) {
+    return { state };
+  }
+
+  const record = item.record;
+  if (type === 'profiles') {
+    const profilePatch = Object.fromEntries(
+      Object.entries(changes).filter(([field]) => PROFILE_FIELDS.includes(field))
+    );
+    if (Object.keys(profilePatch).length > 0) {
+      applyProfileInternal(state, { person: record.id, ...profilePatch }, true, record, false, true);
+    }
+    if (Object.hasOwn(changes, 'friend')) {
+      setFriend(record, changes.friend);
+      refreshFeed(state);
+    }
+    if (Object.hasOwn(changes, 'following')) {
+      record.following = changes.following;
+    }
+    return { state: syncUnreadCount(state) };
+  }
+
+  const next = { ...record, ...changes };
+  if (type === 'stories' && Object.hasOwn(changes, 'image')) {
+    if (!changes.image) fail('A story needs an image URL.');
+    changes.image = { ...record.image, url: changes.image };
+  }
+  if (type === 'posts' && !next.text && !next.images.length) fail('A post needs text or an image.');
+  if (type === 'comments' && !next.text && !next.image) fail('A comment needs text or an image.');
+  if (type === 'notifications' && !next.text) fail('A notification needs text.');
+
+  Object.assign(record, changes);
+  if (type === 'posts' && Object.hasOwn(changes, 'audience')) {
+    delete record.legacyVisible;
+    refreshFeed(state);
+  }
+  return { state: syncUnreadCount(state) };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Bilingual Translation Helper
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Splits `Original⟡中文译文⟡` text into original + translation parts.
+ */
+export function splitFacebookTranslation(text) {
+  const value = String(text ?? '');
+  const start = value.indexOf('⟡');
+  if (start < 0) {
+    return { original: value, translation: '', hasTranslation: false };
+  }
+  const end = value.indexOf('⟡', start + 1);
+  if (end < 0) {
+    return { original: value, translation: '', hasTranslation: false };
+  }
+  const translation = value.slice(start + 1, end);
+  if (!translation.trim()) {
+    return {
+      original: value.slice(0, start) + value.slice(end + 1),
+      translation: '',
+      hasTranslation: false,
+    };
+  }
+  return {
+    original: value.slice(0, start),
+    translation,
+    hasTranslation: true,
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Commands, Context & Prompt Builders
+ * -------------------------------------------------------------------------- */
+
+export function buildFacebookCommandHeader(kind, target = '') {
+  const label = FACEBOOK_COMMANDS[kind];
+  if (!label) fail('Unknown Facebook command.');
+  return ['profile', 'post'].includes(kind) ? `${label}：${clean(target)}` : label;
+}
+
+export function readFacebookCommand(message) {
+  const line = String(message ?? '').trim();
+  for (const [kind, label] of Object.entries(FACEBOOK_COMMANDS)) {
+    if (kind === 'profile' || kind === 'post') {
+      if (line.startsWith(`${label}：`) || line.startsWith(`${label}:`)) {
+        const target = line.slice(label.length + 1).trim();
+        if (target && target.length <= 160 && !/[\r\n\x00-\x1f]/.test(target)) {
+          return { kind, target };
+        }
+      }
+    } else if (line === label) {
+      return { kind, target: '' };
+    }
+  }
+  return null;
+}
+
+export function buildFacebookContextObject(fbState, request = { kind: 'refresh' }) {
+  const state = normalizeFacebookState(fbState);
+  const req = isPlainObject(request) ? request : { kind: 'refresh' };
+
+  const identity = (id) => {
+    const owner = findFacebookPerson(state, id);
+    return owner ? { id: owner.id, name: owner.name } : { id };
+  };
+  const relation = (owner) => ({
+    ...identity(owner.id),
+    friend: owner.friend,
+    following: owner.following,
+  });
+  const summary = (post) => ({
+    id: post.id,
+    author: identity(post.author),
+    text_start: post.text.slice(0, 180),
+  });
+  const rowContext = (row) => ({
+    id: row.id,
+    author: identity(row.author),
+    text: row.text,
+    ...(row.image ? { image: row.image } : {}),
+    ...(row.replies.length ? { replies: row.replies.map(rowContext) } : {}),
+  });
+
+  const result = { viewer: identity(state.viewer.id) };
+
+  if (['refresh', 'feed'].includes(req.kind)) {
+    result.recent_feed = state.feedIds
+      .map((id) => findFacebookPost(state, id))
+      .filter(Boolean)
+      .map(summary);
+    if (req.kind === 'refresh') {
+      result.people = state.people.map((owner) => ({
+        ...relation(owner),
+        profile: Object.fromEntries(
+          PROFILE_FIELDS.filter((key) => key !== 'name' && owner[key]).map((key) => [key, owner[key]])
+        ),
+      }));
+    }
+  }
+
+  if (req.personId) {
+    const owner = findFacebookPerson(state, req.personId);
+    if (owner) {
+      result.person = { ...relation(owner), initialized: owner.initialized };
+      if (req.kind === 'profile') {
+        result.recent_posts = getFacebookProfilePosts(state, owner.id).map(summary);
+      }
+    }
+  }
+
+  if (req.kind === 'relation') {
+    result.player_action = req.action;
+    if (req.previousRelation) result.previous_relation = req.previousRelation;
+  }
+
+  if (req.storyId) {
+    const story = state.stories.find((item) => item.id === req.storyId);
+    if (story) {
+      result.player_story = { id: story.id, text: story.text, image: story.image.url };
+    }
+  }
+
+  if (req.postId) {
+    const post = findFacebookPost(state, req.postId);
+    if (!post) fail('This post is no longer in the Facebook cache.');
+    result.post = {
+      id: post.id,
+      author: identity(post.author),
+      text: post.text,
+      audience: post.audience,
+      comments: post.comments.map(rowContext),
+    };
+    if (post.images.length) {
+      result.post.images = post.images.map((img) => img.url || img.alt);
+    }
+    if (req.commentId) {
+      const entry = findFacebookComment(post, req.commentId);
+      if (!entry) fail('The player’s comment is no longer in the Facebook cache.');
+      result.player_comment = rowContext(entry.row);
+      result.reply_chain = entry.chain
+        .slice(0, -1)
+        .map((row) => ({ id: row.id, author: identity(row.author), text: row.text }));
+    }
+  }
+
+  return result;
+}
+
+export function buildFacebookRoutePrompt(fbState, request = { kind: 'refresh' }) {
+  const req = isPlainObject(request) ? request : { kind: 'refresh' };
+  const kind = FACEBOOK_COMMANDS[req.kind] ? req.kind : 'refresh';
+  const header = buildFacebookCommandHeader(kind, req.target || '');
+  const contextObj = buildFacebookContextObject(fbState, { ...req, kind });
+  const contextJson = JSON.stringify(contextObj).replaceAll('{{', '\\u007b\\u007b');
+  return [`FB_ROUTE ${header}`, `FB_CONTEXT ${contextJson}`, FACEBOOK_OUTPUT_INSTRUCTION].join('\n');
+}
+
+function buildFacebookMemorySummary(fbState) {
+  const state = normalizeFacebookState(fbState);
+  const lines = [];
+  const friends = state.people.filter((p) => p.friend === 'friends').map((p) => p.name);
+  const incoming = state.people.filter((p) => p.friend === 'incoming').map((p) => p.name);
+  if (friends.length) lines.push(`- Facebook 好友（${friends.length}）：${friends.slice(0, 8).join('、')}`);
+  if (incoming.length) lines.push(`- 待处理好友申请：${incoming.slice(0, 5).join('、')}`);
+  if (state.unreadCount > 0) lines.push(`- 未读通知：${state.unreadCount} 条`);
+
+  const visiblePosts = state.feedIds
+    .map((id) => findFacebookPost(state, id))
+    .filter(Boolean)
+    .slice(0, 4);
+
+  if (visiblePosts.length === 0) {
+    lines.push('- Facebook 信息流暂无已缓存动态。');
+  } else {
+    for (const post of visiblePosts) {
+      const author = findFacebookPerson(state, post.author)?.name || post.author;
+      const snippet = clean(splitFacebookTranslation(post.text).original, 72) || '[图片动态]';
+      lines.push(`- [${post.id}] ${author}（${post.time}）：${snippet}（赞 ${post.likes} / 评 ${post.comments.length}）`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildFacebookTurnPrompt({
+  charName = '角色',
+  userName = '玩家',
+  userPersona = '',
+  fbState = null,
+  includeBuiltinFormat = true,
+} = {}) {
+  const state = normalizeFacebookState(fbState, userName);
+  const summaryLines = buildFacebookMemorySummary(state);
+  const personaLine = clean(userPersona, 260) ? `玩家人设参考：${clean(userPersona, 260)}` : '';
+
+  if (!includeBuiltinFormat) {
+    return [
+      '[赛博小手机 · Facebook 社交记忆同步（当前由挂载世界书接管格式规则）]',
+      `以下为「${userName}」在赛博小手机 Facebook 中的最新动态与人际关系摘要，供「${charName}」在线下剧情中自然衔接：`,
+      personaLine,
+      summaryLines,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  return [
+    '[赛博小手机 · Facebook 社交协议（对用户正文不可见）]',
+    '1. 静默原则：当剧情未涉及刷 Facebook、发帖、评论、看主页或好友互动时，不要输出 <facebook> 数据块。',
+    '2. 触发原则：当收到 FB_ROUTE 或玩家在剧情中刷 Facebook / 发帖 / 评论 / 加好友时，请在正文最末尾附带完整的 <facebook>...</facebook> 数据块（若确实无新变化，输出 <facebook></facebook>）：',
+    '   - 支持竖线行语法（text 放在最后，换行用 \\n，外语可紧跟 ⟡自然中文翻译⟡）：',
+    '     <facebook>',
+    '     [profile | name=角色名 | bio=简介 | work=职业 | location=城市 | friends=true]',
+    '     [post | author=角色名 | time=2m | audience=public | location=地点 | feeling=心情 | text=English post⟡中文译文⟡]',
+    '     [comment | post=帖子ID | parent=可选父评论ID | author=角色名 | time=1m | text=Reply text⟡中文译文⟡]',
+    '     [event | type=like | actor=角色名 | target=帖子或评论ID]',
+    '     [relation-update | person=角色名 | friend=friends | following=true]',
+    '     </facebook>',
+    '   - 严禁以玩家身份发布 post / comment / event；profile 头像/封面若提供 URL 必须为 https://，否则省略。',
+    personaLine,
+    '3. 当前 Facebook 社交摘要：',
+    summaryLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function collectPendingFacebookActivities(state) {
+  const viewerId = state?.viewer?.id || 'viewer';
+  const items = [];
+  for (const post of Array.isArray(state?.posts) ? state.posts : []) {
+    if (!post || !post.id) continue;
+    const comments = Array.isArray(post.comments) ? post.comments : [];
+    const hasNpcComment = comments.some((c) => c && c.author !== viewerId);
+
+    if (post.author === viewerId && !hasNpcComment) {
+      const snippet = clean(splitFacebookTranslation(post.text).original, 84) || '[图片动态]';
+      items.push(`- [待回应新动态 | postId=${post.id}] 玩家刚发动态：「${snippet}」`);
+    }
+
+    const trailingPlayerComments = [];
+    for (let i = comments.length - 1; i >= 0; i -= 1) {
+      const c = comments[i];
+      if (!c) continue;
+      if (c.author === viewerId) {
+        const hasNpcNested = Array.isArray(c.replies) && c.replies.some((r) => r && r.author !== viewerId);
+        if (!hasNpcNested) trailingPlayerComments.unshift(c);
+      } else {
+        break;
+      }
+    }
+    for (const c of trailingPlayerComments) {
+      items.push(
+        `- [待回应新评论 | postId=${post.id} | commentId=${c.id}] 玩家评论：「${clean(splitFacebookTranslation(c.text).original, 72)}」`
+      );
+    }
+
+    for (const c of comments) {
+      if (!c || !Array.isArray(c.replies) || c.replies.length === 0) continue;
+      const trailingReplies = [];
+      for (let j = c.replies.length - 1; j >= 0; j -= 1) {
+        const r = c.replies[j];
+        if (!r) continue;
+        if (r.author === viewerId) trailingReplies.unshift(r);
+        else break;
+      }
+      for (const r of trailingReplies) {
+        items.push(
+          `- [待回应楼中楼 | postId=${post.id} | parent=${c.id}] 玩家回复：「${clean(splitFacebookTranslation(r.text).original, 72)}」`
+        );
+      }
+    }
+
+    if (items.length >= 6) break;
+  }
+  return items.slice(0, 6);
+}
+
+/**
+ * Builds `orderedPrompts` for `runBackgroundGeneration` in silent Facebook refresh/publish/comment/relation flows.
+ */
+export function buildStandaloneFacebookPrompt({
+  charName = '角色',
+  userName = '玩家',
+  userPersona = '',
+  recentMessages = [],
+  fbState = null,
+  request = { kind: 'refresh' },
+  worldbookText = '',
+  includeBuiltinFormat = true,
+} = {}) {
+  const state = normalizeFacebookState(fbState, userName);
+  const req = isPlainObject(request) ? request : { kind: 'refresh' };
+  const kind = FACEBOOK_COMMANDS[req.kind] ? req.kind : 'refresh';
+  const pendingItems = kind === 'refresh' || kind === 'feed' || kind === 'post'
+    ? collectPendingFacebookActivities(state)
+    : [];
+
+  const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
+    .slice(-6)
+    .map((msg) => {
+      const speaker = clean(msg?.name || (msg?.is_user ? userName : charName), 32) || '对话';
+      const body = stripFacebookBlockForDisplay(String(msg?.mes || '')).slice(0, 220);
+      return `${speaker}：${body}`;
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const systemLines = [
+    '你是「赛博小手机 · Facebook 社交」后台实时生成引擎。',
+    '只输出一个合法的 <facebook>...</facebook> 数据块，不要输出额外旁白、解释或外层 Markdown 代码块围栏。',
+    '若外语角色发帖或评论，鼓励在原文后紧跟 ⟡自然中文翻译⟡ 形成双语切换体验；行内换行请写成 \\n。',
+  ];
+
+  if (includeBuiltinFormat) {
+    systemLines.push(
+      '严格遵守 Facebook v2 行协议（允许行类型：profile、profile-update、post、comment、event、relation-update）：',
+      '- [profile | name=姓名 | bio=简介 | work=职业 | location=地点 | friends=true]',
+      '- [post | author=姓名 | time=5m | audience=public | music=曲目 | people=同行人 | location=地点 | feeling=心情 | alt=配图画面描述 | text=正文内容⟡中文译文⟡]',
+      '- [comment | post=帖子ID | parent=可选父评论ID | author=姓名 | time=2m | text=评论内容⟡中文译文⟡]',
+      '- [event | type=like|share|friend_request|friend_accept | actor=姓名 | target=目标ID或viewer]',
+      '- [relation-update | person=姓名 | friend=none|incoming|outgoing|friends | following=true|false]',
+      '规则：',
+      '1. post 按从新到旧排列（系统会自动倒序压入保持最新在最前）；image 若无真实 https 链接请不要伪造假 URL，可用 image=画面简述 或仅写 alt。',
+      '2. 绝不要代替玩家（viewer）发帖、评论或触发 event。',
+      '3. 若当前无需任何新增内容，直接返回 <facebook></facebook>。'
+    );
+  }
+
+  if (worldbookText && String(worldbookText).trim()) {
+    systemLines.push(`\n【挂载的 Facebook 世界书规则】\n${String(worldbookText).trim()}`);
+  }
+
+  let routeBlock = '';
+  try {
+    routeBlock = buildFacebookRoutePrompt(state, { ...req, kind });
+  } catch {
+    const header = buildFacebookCommandHeader(kind, req.target || '');
+    routeBlock = [`FB_ROUTE ${header}`, FACEBOOK_OUTPUT_INSTRUCTION].join('\n');
+  }
+
+  const personaSnippet = clean(userPersona, 320);
+  const summaryLines = buildFacebookMemorySummary(state);
+  const pendingBlock = pendingItems.length > 0
+    ? [
+        '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
+        ...pendingItems,
+        '请务必针对上述对应 postId 输出自然的好友/角色 [comment | post=...] 与 [event | type=like ...] 互动回应，同时正常刷出新的 [post | ...] 动态！',
+      ].join('\n')
+    : '';
+
+  const userContent = [
+    `核心角色：${charName}；玩家（viewer）：${userName}`,
+    personaSnippet ? `玩家人设：${personaSnippet}` : '',
+    `当前 Facebook 状态摘要：\n${summaryLines}`,
+    recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
+    pendingBlock,
+    routeBlock,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    { role: 'system', content: systemLines.join('\n') },
+    { role: 'user', content: userContent },
+  ];
+}

@@ -1,0 +1,986 @@
+/* ==========================================================================
+   赛博小手机 (Cyber Phone) · 原生 iOS 通讯录（Contacts）样式
+   1:1 复刻 iOS Contacts（夜间 OLED #000000 + #1C1C1E + #0A84FF / 日间 #FFFFFF + #EFEFF4 + #007AFF）
+   全量作用域限定在 #st-cyber-phone-root 与 .st-cp-ct*，100% 流式适配 363px 屏宽。
+   ========================================================================== */
+
+/* ---------- 日间主题（Native iOS Contacts Light） ---------- */
+#st-cyber-phone-root .st-cp-ct,
+#st-cyber-phone-root[data-cp-theme="day"] .st-cp-ct {
+  --ct-bg: #ffffff;
+  --ct-detail-bg: #f2f2f7;
+  --ct-card: #ffffff;
+  --ct-search-bg: #efeff4;
+  --ct-pill-bg: rgba(0, 122, 255, 0.1);
+  --ct-pill-hover: rgba(0, 122, 255, 0.17);
+  --ct-soft: #e5e5ea;
+  --ct-row-active: #f2f2f7;
+  --ct-text: #000000;
+  --ct-secondary: #8e8e93;
+  --ct-tertiary: #6c6c70;
+  --ct-sep: rgba(60, 60, 67, 0.22);
+  --ct-blue: #007aff;
+  --ct-green: #34c759;
+  --ct-red: #ff3b30;
+  --ct-seg-bg: #e5e5ea;
+  --ct-seg-on: #ffffff;
+  --ct-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  --ct-backdrop: rgba(0, 0, 0, 0.42);
+  --ct-error-bg: #fff2f2;
+  --ct-error-border: rgba(255, 59, 48, 0.28);
+  --ct-error-ink: #c92a2a;
+  color-scheme: light;
+}
+
+/* ---------- 夜间主题（Native iOS Contacts OLED Dark · p4 1:1） ---------- */
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-ct {
+  --ct-bg: #000000;
+  --ct-detail-bg: #000000;
+  --ct-card: #1c1c1e;
+  --ct-search-bg: #1c1c1e;
+  --ct-pill-bg: rgba(10, 132, 255, 0.16);
+  --ct-pill-hover: rgba(10, 132, 255, 0.25);
+  --ct-soft: #2c2c2e;
+  --ct-row-active: #1c1c1e;
+  --ct-text: #ffffff;
+  --ct-secondary: #8e8e93;
+  --ct-tertiary: #98989d;
+  --ct-sep: rgba(84, 84, 88, 0.52);
+  --ct-blue: #0a84ff;
+  --ct-green: #30d158;
+  --ct-red: #ff453a;
+  --ct-seg-bg: #1c1c1e;
+  --ct-seg-on: #2c2c2e;
+  --ct-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  --ct-backdrop: rgba(0, 0, 0, 0.68);
+  --ct-error-bg: rgba(255, 69, 58, 0.16);
+  --ct-error-border: rgba(255, 69, 58, 0.36);
+  --ct-error-ink: #ff8780;
+  color-scheme: dark;
+}
+
+/* ---------- 根容器 ---------- */
+#st-cyber-phone-root .st-cp-ct {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --cp-inp-fg: var(--ct-text);
+  --cp-inp-ph: var(--ct-secondary);
+  background: var(--ct-bg);
+  color: var(--ct-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+}
+
+#st-cyber-phone-root .st-cp-ct[data-ct-view="detail"],
+#st-cyber-phone-root .st-cp-ct[data-ct-view="form"],
+#st-cyber-phone-root .st-cp-ct[data-ct-view="mycard"] {
+  background: var(--ct-detail-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct *,
+#st-cyber-phone-root .st-cp-ct *::before,
+#st-cyber-phone-root .st-cp-ct *::after {
+  box-sizing: border-box;
+}
+
+#st-cyber-phone-root .st-cp-ct svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-ct button,
+#st-cyber-phone-root .st-cp-ct input,
+#st-cyber-phone-root .st-cp-ct textarea {
+  font: inherit;
+}
+
+#st-cyber-phone-root .st-cp-ct button {
+  color: inherit;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-ct button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-ct button:focus-visible,
+#st-cyber-phone-root .st-cp-ct input:focus-visible,
+#st-cyber-phone-root .st-cp-ct textarea:focus-visible {
+  --cp-inp-outline: 2px solid var(--ct-blue);
+  --cp-inp-outline-offset: -2px;
+  outline: 2px solid var(--ct-blue);
+  outline-offset: -2px;
+}
+
+/* ---------- 顶部导航栏 ---------- */
+#st-cyber-phone-root .st-cp-ct-navbar {
+  flex: 0 0 auto;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: transparent;
+  z-index: 7;
+}
+
+#st-cyber-phone-root .st-cp-ct-back-btn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ct-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-back-btn:hover {
+  background: var(--ct-pill-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct-back-btn:active {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-ct-nav-title {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ct-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ct-nav-spacer {
+  flex: 1 1 auto;
+  min-width: 2px;
+}
+
+#st-cyber-phone-root .st-cp-ct-nav-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-text-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ct-blue);
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 15.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ct-text-btn--bold {
+  font-weight: 650;
+}
+
+/* ---------- 微博同款 34×34 无边框圆形单弧线刷新按钮 & p4 蓝 + 号 ---------- */
+#st-cyber-phone-root .st-cp-ct-iconbtn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ct-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-iconbtn:hover:not(:disabled) {
+  background: var(--ct-pill-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct-iconbtn:active:not(:disabled) {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-ct-iconbtn:disabled {
+  opacity: 0.6;
+}
+
+#st-cyber-phone-root .st-cp-ct-iconbtn.is-spinning svg {
+  animation: st-cp-ct-spin 0.9s linear infinite;
+  color: var(--ct-blue);
+}
+
+/* p4 同款原生 iOS 细线条蓝色 + 号按钮 */
+#st-cyber-phone-root .st-cp-ct-plus-btn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ct-blue);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-plus-btn:hover {
+  background: var(--ct-pill-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct-plus-btn:active {
+  scale: 0.92;
+}
+
+#st-cyber-phone-root .st-cp-ct-close-btn {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ct-secondary);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background 0.2s ease, scale 0.12s ease, color 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-close-btn:hover {
+  background: var(--ct-pill-bg);
+  color: var(--ct-text);
+}
+
+#st-cyber-phone-root .st-cp-ct-close-btn:active {
+  scale: 0.92;
+}
+
+/* ---------- 滚动主体与横幅 ---------- */
+#st-cyber-phone-root .st-cp-ct-body-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-ct-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-banner {
+  margin: 4px 16px 6px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.38;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ct-banner--loading {
+  background: var(--ct-search-bg);
+  color: var(--ct-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ct-banner--error {
+  background: var(--ct-error-bg);
+  border: 1px solid var(--ct-error-border);
+  color: var(--ct-error-ink);
+}
+
+#st-cyber-phone-root .st-cp-ct-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--ct-sep);
+  border-top-color: var(--ct-blue);
+  flex: none;
+  animation: st-cp-ct-spin 0.8s linear infinite;
+}
+
+/* ---------- iOS 大标题 & 搜索框（p4 1:1） ---------- */
+#st-cyber-phone-root .st-cp-ct-large-title {
+  margin: 0;
+  padding: 2px 16px 10px;
+  font-size: 31px;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.6px;
+  color: var(--ct-text);
+}
+
+#st-cyber-phone-root .st-cp-ct-search-wrap {
+  margin: 0 16px 12px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--ct-search-bg);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  color: var(--ct-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ct-search-input {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: var(--ct-text);
+  --cp-inp-ph: var(--ct-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ct-text);
+  font-size: 16px;
+  line-height: 1.2;
+  padding: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-search-input:focus {
+  outline: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-search-input::placeholder {
+  color: var(--ct-secondary);
+  opacity: 1;
+}
+
+#st-cyber-phone-root .st-cp-ct-search-clear {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ct-secondary);
+  color: var(--ct-bg);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-search-mic {
+  color: var(--ct-secondary);
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+/* ---------- 圆形头像组件（多档柔和苹果联系人色系，单字绝不折行） ---------- */
+#st-cyber-phone-root .st-cp-ct-avatar {
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  user-select: none;
+  background: linear-gradient(160deg, #86e39a 0%, #52c472 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-0,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-green {
+  background: linear-gradient(160deg, #8ae39d 0%, #52c472 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-1,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-blue {
+  background: linear-gradient(160deg, #6fb6ff 0%, #3a86ff 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-2,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-purple {
+  background: linear-gradient(160deg, #b594ff 0%, #845ef7 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-3,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-orange,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-amber {
+  background: linear-gradient(160deg, #ffb46e 0%, #f57c36 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-4,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-teal {
+  background: linear-gradient(160deg, #74d6e8 0%, #34a0b5 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-5,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-rose {
+  background: linear-gradient(160deg, #ff8fa8 0%, #e65578 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-indigo {
+  background: linear-gradient(160deg, #8093ff 0%, #5865f2 100%);
+}
+
+#st-cyber-phone-root .st-cp-ct-avatar--tone-slate,
+#st-cyber-phone-root .st-cp-ct-avatar--tone-gray {
+  background: linear-gradient(160deg, #98a2b3 0%, #667085 100%);
+}
+
+/* ---------- 置顶「我的名片」（My Card · p4 1:1） ---------- */
+#st-cyber-phone-root .st-cp-ct-top-divider {
+  margin: 0 22px 0 16px;
+  border-top: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-mycard {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 12px 26px 12px 16px;
+  transition: background 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-mycard:hover {
+  background: var(--ct-row-active);
+}
+
+#st-cyber-phone-root .st-cp-ct-mycard-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-mycard-name {
+  font-size: 18.5px;
+  font-weight: 700;
+  line-height: 1.22;
+  color: var(--ct-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ct-mycard-sub {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ct-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 自动同步开关条 ---------- */
+#st-cyber-phone-root .st-cp-ct-autosync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 22px 8px 16px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--ct-search-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct-autosync-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ct-secondary);
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-switch {
+  position: relative;
+  width: 40px;
+  height: 24px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ct-soft);
+  padding: 2px;
+  flex: none;
+  transition: background 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-switch.is-on {
+  background: var(--ct-green);
+}
+
+#st-cyber-phone-root .st-cp-ct-switch-knob {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transform: translateX(0);
+  transition: transform 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-switch.is-on .st-cp-ct-switch-knob {
+  transform: translateX(16px);
+}
+
+/* ---------- 字母分组列表（p4 1:1 极简细线） ---------- */
+#st-cyber-phone-root .st-cp-ct-sections {
+  padding-bottom: 24px;
+}
+
+#st-cyber-phone-root .st-cp-ct-section {
+  margin-top: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ct-section-header {
+  padding: 6px 24px 5px 16px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ct-secondary);
+  line-height: 1.2;
+  position: relative;
+}
+
+#st-cyber-phone-root .st-cp-ct-section-header::after {
+  content: "";
+  display: block;
+  margin-top: 5px;
+  border-bottom: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 43px;
+  padding: 10px 26px 10px 16px;
+  position: relative;
+  transition: background 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-row:hover {
+  background: var(--ct-row-active);
+}
+
+#st-cyber-phone-root .st-cp-ct-row::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 24px;
+  bottom: 0;
+  border-bottom: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-row-name {
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--ct-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-ct-row-tag {
+  font-size: 12px;
+  color: var(--ct-secondary);
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-count-footer {
+  padding: 16px 24px 10px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ct-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ct-empty {
+  padding: 38px 28px;
+  text-align: center;
+  color: var(--ct-secondary);
+  font-size: 13.5px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-ct-empty strong {
+  display: block;
+  font-size: 16px;
+  color: var(--ct-text);
+  margin-bottom: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ct-empty-btn {
+  margin-top: 14px;
+  min-height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ct-pill-bg);
+  color: var(--ct-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.2s ease, scale 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-ct-empty-btn:hover:not(:disabled) {
+  background: var(--ct-pill-hover);
+}
+
+#st-cyber-phone-root .st-cp-ct-empty-btn:active:not(:disabled) {
+  scale: 0.95;
+}
+
+#st-cyber-phone-root .st-cp-ct-empty-btn.is-spinning svg {
+  animation: st-cp-ct-spin 0.9s linear infinite;
+}
+
+/* ---------- 右侧竖排 A–Z # 蓝色快捷索引条（p4 1:1 复刻） ---------- */
+#st-cyber-phone-root .st-cp-ct-indexbar {
+  position: absolute;
+  right: 2px;
+  top: 53%;
+  transform: translateY(-50%);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 2px;
+  user-select: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-index-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ct-blue);
+  width: 16px;
+  height: 13.5px;
+  padding: 0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+#st-cyber-phone-root .st-cp-ct-index-btn:hover {
+  background: var(--ct-pill-bg);
+}
+
+#st-cyber-phone-root .st-cp-ct-index-btn.is-dim {
+  opacity: 0.52;
+}
+
+/* ---------- 联系人详情页（iOS Contact Poster 风格） ---------- */
+#st-cyber-phone-root .st-cp-ct-poster {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 8px 18px 14px;
+}
+
+#st-cyber-phone-root .st-cp-ct-poster-name {
+  margin: 10px 0 3px;
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.18;
+  letter-spacing: -0.3px;
+  color: var(--ct-text);
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-ct-poster-sub {
+  font-size: 13.5px;
+  color: var(--ct-secondary);
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-ct-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 14px 14px;
+}
+
+#st-cyber-phone-root .st-cp-ct-quick-tile {
+  border: 0;
+  border-radius: 12px;
+  background: var(--ct-card);
+  color: var(--ct-blue);
+  min-height: 56px;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+#st-cyber-phone-root .st-cp-ct-quick-tile:hover {
+  background: var(--ct-row-active);
+}
+
+#st-cyber-phone-root .st-cp-ct-quick-tile--wechat {
+  color: var(--ct-green);
+}
+
+#st-cyber-phone-root .st-cp-ct-quick-tile--danger {
+  color: var(--ct-red);
+}
+
+#st-cyber-phone-root .st-cp-ct-card-group {
+  margin: 0 14px 10px;
+  border-radius: 12px;
+  background: var(--ct-card);
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-ct-info-row {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#st-cyber-phone-root .st-cp-ct-info-row + .st-cp-ct-info-row {
+  border-top: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-info-label {
+  font-size: 12px;
+  color: var(--ct-text);
+  font-weight: 400;
+}
+
+#st-cyber-phone-root .st-cp-ct-info-value {
+  font-size: 15px;
+  color: var(--ct-text);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#st-cyber-phone-root .st-cp-ct-info-value--link {
+  color: var(--ct-blue);
+  font-weight: 500;
+}
+
+#st-cyber-phone-root .st-cp-ct-info-value--muted {
+  color: var(--ct-secondary);
+  font-size: 13.5px;
+}
+
+/* ---------- + 加入联系人 / 编辑名片表单页 ---------- */
+#st-cyber-phone-root .st-cp-ct-form-avatar-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 14px;
+}
+
+#st-cyber-phone-root .st-cp-ct-tone-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ct-tone-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-tone-dot.is-selected {
+  border-color: var(--ct-blue);
+  box-shadow: 0 0 0 1.5px var(--ct-bg) inset;
+}
+
+#st-cyber-phone-root .st-cp-ct-field-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+#st-cyber-phone-root .st-cp-ct-field-row + .st-cp-ct-field-row {
+  border-top: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-field-row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ct-field-label {
+  flex: 0 0 78px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ct-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ct-field-row--stack .st-cp-ct-field-label {
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-ct-input,
+#st-cyber-phone-root .st-cp-ct-textarea {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: var(--ct-text);
+  --cp-inp-ph: var(--ct-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ct-text);
+  font-size: 15px;
+  line-height: 1.38;
+  padding: 2px 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-textarea {
+  min-height: 76px;
+  resize: vertical;
+}
+
+#st-cyber-phone-root .st-cp-ct-input:focus,
+#st-cyber-phone-root .st-cp-ct-textarea:focus {
+  outline: 0;
+}
+
+#st-cyber-phone-root .st-cp-ct-input::placeholder,
+#st-cyber-phone-root .st-cp-ct-textarea::placeholder {
+  color: var(--ct-secondary);
+  opacity: 0.85;
+}
+
+/* ---------- 应用内删除确认抽屉（严格限定在手机框内） ---------- */
+#st-cyber-phone-root .st-cp-ct-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: var(--ct-backdrop);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 12px;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ct-sheet-group {
+  background: var(--ct-card);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-ct-sheet-caption {
+  padding: 12px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ct-secondary);
+  border-bottom: 0.5px solid var(--ct-sep);
+}
+
+#st-cyber-phone-root .st-cp-ct-sheet-btn {
+  width: 100%;
+  min-height: 46px;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ct-blue);
+  text-align: center;
+  padding: 10px 14px;
+}
+
+#st-cyber-phone-root .st-cp-ct-sheet-btn--danger {
+  color: var(--ct-red);
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-ct-sheet-btn--cancel {
+  font-weight: 650;
+}
+
+@keyframes st-cp-ct-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #st-cyber-phone-root .st-cp-ct *,
+  #st-cyber-phone-root .st-cp-ct *::before,
+  #st-cyber-phone-root .st-cp-ct *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}

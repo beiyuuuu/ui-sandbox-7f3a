@@ -454,7 +454,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 /* ---------- 灵动岛 ---------- */
 #st-cyber-phone-root .st-cp-island {
   position: absolute;
-  z-index: 8;
+  z-index: 90;
   top: 11px;
   left: 50%;
   display: flex;
@@ -662,7 +662,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-island {
   /* 手机全屏没有假灵动岛挖孔：改用贴合日夜主题的轻盈毛玻璃顶部胶囊提示条 + 顶边流光进度线 */
-  top: calc(env(safe-area-inset-top, 0px) + 50px);
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
   width: max-content;
   max-width: min(304px, calc(100% - 28px));
   height: 32px;
@@ -677,8 +677,18 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   opacity: 0;
   transform: translateX(-50%) translateY(-8px) scale(0.94);
   transition:
+    top 0.24s ease,
     opacity 0.22s ease,
     transform 0.34s cubic-bezier(0.22, 1.15, 0.38, 1);
+}
+
+/* 高顶栏子页面自动下移提示胶囊，既不被顶栏遮挡，也不盖住联系人头像/标题 */
+#st-cyber-phone-root[data-cp-subview="im-chat"] .st-cp-shell--fullscreen .st-cp-island {
+  top: calc(env(safe-area-inset-top, 0px) + 82px);
+}
+
+#st-cyber-phone-root[data-cp-screen="facebook"] .st-cp-shell--fullscreen .st-cp-island {
+  top: calc(env(safe-area-inset-top, 0px) + 94px);
 }
 
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-shell--fullscreen .st-cp-island {
@@ -719,7 +729,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   left: 0;
   right: 0;
   height: 2.5px;
-  z-index: 12;
+  z-index: 91;
   pointer-events: none;
   background: linear-gradient(90deg, transparent 0%, var(--st-cp-accent) 42%, var(--st-cp-accent2) 62%, transparent 100%);
   background-size: 200% 100%;
@@ -2320,7 +2330,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   padding: 8px 10px 10px;
   border-radius: 10px;
   background: var(--st-cp-wb-sub-bg);
-  animation: st-cp-fade-down 0.2s ease;
+}
+
+#st-cyber-phone-root .st-cp-comments.is-entering {
+  animation: st-cp-fade-down 0.18s ease;
 }
 
 #st-cyber-phone-root .st-cp-comments__list { display: flex; flex-direction: column; }

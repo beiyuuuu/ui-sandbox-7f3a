@@ -1190,7 +1190,19 @@ async function runSilentFacebookUpdate({
       tavernHelper: globalThis.TavernHelper,
     });
 
-    const extracted = extractFacebookPayload(rawText);
+    let extracted = extractFacebookPayload(rawText);
+    if ((!extracted.found || !extracted.ok) && typeof rawText === 'string' && rawText.trim()) {
+      const cleanedRaw = rawText
+        .replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '')
+        .replace(/<\/?facebook\b[^>]*>/gi, '')
+        .trim();
+      if (cleanedRaw) {
+        const rescued = extractFacebookPayload(`<facebook>\n${cleanedRaw}\n</facebook>`);
+        if (rescued.ok && (!rescued.empty || /<facebook\s*>\s*<\/facebook\s*>/i.test(rawText))) {
+          extracted = rescued;
+        }
+      }
+    }
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <facebook> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.facebook.lastError = errMsg;
@@ -1285,7 +1297,19 @@ async function runSilentLiveUpdate({
       tavernHelper: globalThis.TavernHelper,
     });
 
-    const extracted = extractLivePayload(rawText);
+    let extracted = extractLivePayload(rawText);
+    if ((!extracted.found || !extracted.ok) && typeof rawText === 'string' && rawText.trim()) {
+      const cleanedRaw = rawText
+        .replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '')
+        .replace(/<\/?(?:live-room|live_room|livestream)\b[^>]*>/gi, '')
+        .trim();
+      if (cleanedRaw) {
+        const rescued = extractLivePayload(`<live-room>\n${cleanedRaw}\n</live-room>`);
+        if (rescued.ok && !rescued.empty) {
+          extracted = rescued;
+        }
+      }
+    }
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <live-room> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.live.lastError = errMsg;
@@ -1965,13 +1989,11 @@ function createUICallbacks() {
     onToggleLike: (postId) => {
       runtimeState.chatState = togglePostLike(runtimeState.chatState, postId);
       saveChatState(getHostContext(), runtimeState.chatState);
-      renderAll();
     },
 
     onToggleCommentLike: ({ postId, commentId } = {}) => {
       runtimeState.chatState = toggleCommentLike(runtimeState.chatState, { postId, commentId });
       saveChatState(getHostContext(), runtimeState.chatState);
-      renderAll();
     },
 
     onCreatePost: async ({ content, topicTag = '', accountMode, deliveryMode = 'silent_refresh' } = {}) => {

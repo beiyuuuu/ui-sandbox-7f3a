@@ -539,7 +539,7 @@ export function stripLiveBlockForDisplay(text) {
 }
 
 const KNOWN_META_KEY_REGEX =
-  /^(?:id|roomid|房间id|编号|用户|昵称|送礼人|user|sender|name|等级|lv|level|礼物|gift|giftid|item|数量|qty|count|num|主播|主播名|host|hostname|streamer|头像|avatar|avatartext|标签|分区|分类|身份|tag|hosttag|category|badge|标题|房间名|主题|title|topic|状态|status|state|在线|在线人数|人数|热度|viewers|online|onlinecount|预览|画面|简介|摘要|看点|preview|snippet|scene|desc|色调|氛围|封面|tone|covertone|theme|color|贡献|贡献值|value|score|amount)\s*[=:：]/i;
+  /^(?:id|roomid|房间id|编号|用户|昵称|送礼人|user|sender|name|等级|lv|level|礼物|gift|giftid|item|数量|qty|count|num|主播|主播名|host|hostname|streamer|头像|avatar|avatartext|标签|分区|分类|身份|tag|hosttag|category|badge|标题|房间名|主题|title|topic|状态|status|state|在线|在线人数|人数|热度|viewers|online|onlinecount|预览|画面|简介|摘要|看点|preview|snippet|scene|desc|色调|氛围|封面|tone|covertone|theme|color|贡献|贡献值|value|score|amount|内容|留言|弹幕|消息|描述|text|message|msg)\s*[=:：]/i;
 
 function parseKeyValueSegments(segments, freeTextKey = '') {
   const fields = Object.create(null);
@@ -549,7 +549,9 @@ function parseKeyValueSegments(segments, freeTextKey = '') {
     const rawSeg = segments[i];
     const seg = rawSeg.trim();
     if (!seg) continue;
-    const kv = /^([a-zA-Z_\u4e00-\u9fff]+)\s*[=:：]\s*([\s\S]*)$/.exec(rawSeg.trimStart());
+    const kv = KNOWN_META_KEY_REGEX.test(seg)
+      ? /^([a-zA-Z_\u4e00-\u9fff]+)\s*[=:：]\s*([\s\S]*)$/.exec(rawSeg.trimStart())
+      : null;
     if (kv) {
       const key = kv[1].trim().toLowerCase();
       let val = kv[2];
@@ -594,17 +596,44 @@ function firstField(fields, keys) {
   return '';
 }
 
+function stripLiveLinePrefix(rawLine) {
+  return String(rawLine || '')
+    .trim()
+    .replace(/^(?:[-*•]+|\d+[.)、])[ \t]+/, '')
+    .trim();
+}
+
+function parseInlineSpeakerComment(raw) {
+  const cleanRaw = String(raw || '').trim();
+  if (!cleanRaw) return null;
+  const m = /^([^:：|｜]{1,24}?)(?:\s*[(（]?(?:lv\.?|等级)\s*(\d{1,2})[)）]?)?\s*[:：]\s*([\s\S]+)$/i.exec(cleanRaw);
+  if (!m) return null;
+  const user = cleanText(m[1], 48, '');
+  const lv = m[2] ? clampLevel(m[2], 0) : 0;
+  const text = cleanText(m[3], 320, '');
+  if (!text) return null;
+  return { user: user || '观众', lv, text };
+}
+
 function parseLiveRowLine(rawLine) {
-  const trimmed = rawLine.trim();
-  if (!trimmed) return null;
+  const trimmed = stripLiveLinePrefix(rawLine);
+  if (!trimmed || /^```/.test(trimmed)) return null;
 
   const unwrapped =
     trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2
       ? trimmed.slice(1, -1).trim()
-      : trimmed;
+      : trimmed.startsWith('[') && /[|｜]/.test(trimmed)
+        ? trimmed.slice(1).trim()
+        : trimmed;
 
-  const parts = unwrapped.split(/[|｜]/);
-  if (parts.length < 2) return null;
+  let parts = unwrapped.split(/[|｜]/);
+  if (parts.length < 2) {
+    const colonRow = /^(画面|场景|镜头|scene|系统|sys|system|notice|弹幕|评论|comment|danmaku|chat)\s*[:：]\s*([\s\S]+)$/i.exec(
+      unwrapped
+    );
+    if (!colonRow) return null;
+    parts = [colonRow[1], colonRow[2]];
+  }
 
   const rawHead = parts[0].trim();
   const head = rawHead.toLowerCase();
@@ -674,6 +703,15 @@ function parseLiveRowLine(rawLine) {
         text = cleanText(positional.slice(2).join('|'), 320, '');
       } else {
         text = cleanText(positional.slice(1).join('|'), 320, '');
+      }
+    } else if (!user && !text && positional.length === 1) {
+      const inline = parseInlineSpeakerComment(positional[0]);
+      if (inline) {
+        user = inline.user;
+        if (!lv && inline.lv) lv = inline.lv;
+        text = inline.text;
+      } else {
+        text = cleanText(positional[0], 320, '');
       }
     } else if (!text && positional.length > 0) {
       text = cleanText(positional.join('|'), 320, '');
@@ -833,13 +871,15 @@ export function extractLivePayload(rawText) {
 }
 
 function parseLobbyRowLine(rawLine) {
-  const trimmed = rawLine.trim();
-  if (!trimmed) return null;
+  const trimmed = stripLiveLinePrefix(rawLine);
+  if (!trimmed || /^```/.test(trimmed)) return null;
 
   const unwrapped =
     trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2
       ? trimmed.slice(1, -1).trim()
-      : trimmed;
+      : trimmed.startsWith('[') && /[|｜]/.test(trimmed)
+        ? trimmed.slice(1).trim()
+        : trimmed;
 
   const parts = unwrapped.split(/[|｜]/);
   if (parts.length < 2) return null;
@@ -1728,11 +1768,12 @@ export function buildStandaloneLivePrompt({
 
   if (includeBuiltinFormat) {
     systemLines.push(
-      '严格遵守 <live-room> 行协议格式：',
+      '严格遵守 <live-room> 行协议格式（每次续写画面都必须同步输出紧跟当前镜头的新鲜实时弹幕！）：',
       '<live-room>',
       `[直播间|主播=${host}|标题=${state.title}|状态=${state.status === 'ended' ? '已下播' : '直播中'}|在线=${state.onlineCount}]`,
       '[画面|1–2段细腻、有镜头感与声音质感的直播间实时画面描写，让主播对最新弹幕/礼物做出自然反应]',
-      '[弹幕|用户=观众昵称|等级=16|内容=自然口语化的实时弹幕]',
+      '[弹幕|观众昵称|16|紧扣上方刚发生的镜头细节与主播话语的实时弹幕]',
+      '[弹幕|观众昵称|21|第二条同期滚动的鲜活观众弹幕（每次务必同步输出 4–6 条！）]',
       '[系统|观众昵称 来了]',
       '[送礼|用户=观众昵称|等级=18|礼物=donut|数量=1|留言=可选附言]',
       '[榜单|用户=观众昵称|贡献=5200]',
@@ -1781,7 +1822,7 @@ export function buildStandaloneLivePrompt({
   } else {
     taskLines.push(
       `【本次触发：续写「${host}」的小剧场直播间画面（action=${cleanText(action, 32, 'continue')}）】`,
-      '请承接上一镜头推进 1–2 段富有现场感与呼吸感的 [画面|...] 描写，搭配 3–5 条鲜活观众 [弹幕|...]，可穿插 0–1 条 [系统|...] 或 [送礼|...] 让直播间自然流动。'
+      '请承接上一镜头推进 1–2 段富有现场感与呼吸感的 [画面|...] 描写，并【必须同步输出 4–6 条】紧扣本段新画面的观众 [弹幕|观众昵称|等级|弹幕内容]（弹幕与画面续写必须同频更新，不可只写画面不写弹幕！），可穿插 0–1 条 [系统|...] 或 [送礼|...]。'
     );
   }
 
@@ -1854,10 +1895,13 @@ export function buildStandaloneLiveLobbyPrompt({
 
   if (includeBuiltinFormat) {
     systemLines.push(
-      '严格遵守 <live-lobby> 行协议格式（每行一个直播间，字段用 | 分隔）：',
+      '严格遵守 <live-lobby> 行协议格式（每个直播间下一并附带 2–3 条贴合该直播间画面的初始实时弹幕，字段用 | 分隔）：',
       '<live-lobby>',
       `[直播间|id=room_1|主播=${mainChar}|标签=片场后台|标题=深夜收工突击闲聊|状态=直播中|在线=2180|色调=amber|预览=45-85字富有镜头感与声音细节的实时画面切片，一秒把观众拉进直播现场]`,
+      '[弹幕|观众昵称|18|紧扣该直播间预览画面的实时弹幕1]',
+      '[弹幕|观众昵称|9|紧扣该直播间预览画面的实时弹幕2]',
       '[直播间|id=room_2|主播=世界观内鲜活主播名|标签=深夜电台|标题=吸睛直播标题|状态=直播中|在线=960|色调=indigo|预览=45-85字具体生动的现场画面与互动氛围描写]',
+      '[弹幕|观众昵称|14|贴合第二个直播间氛围的实时弹幕]',
       '</live-lobby>',
       '可用色调（色调=...）：amber（暖金暗调）、rose（绯红氛围）、indigo（深海夜色）、emerald（松绿微光）、violet（霓虹紫调）。'
     );

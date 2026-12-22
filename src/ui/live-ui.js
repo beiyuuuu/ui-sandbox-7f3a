@@ -539,6 +539,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     closeConfirmOpen: false,
     renderedSceneIds: [],
     renderedCommentKey: '',
+    lastLiveCommentsKey: '',
     renderedRoomsKey: '',
     lastRenderedRoomId: '',
     directionInputDirty: false,
@@ -967,7 +968,13 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function renderComments(doc, live) {
     if (!refs) return;
-    const combined = [...(live.comments || []), ...local.ephemeralComments].slice(-60);
+    const liveComments = Array.isArray(live.comments) ? live.comments : [];
+    const liveKey = liveComments.map((c) => c.id).join('|');
+    if (liveKey !== local.lastLiveCommentsKey) {
+      local.lastLiveCommentsKey = liveKey;
+      local.ephemeralComments = [];
+    }
+    const combined = [...liveComments, ...local.ephemeralComments].slice(-60);
     const key = combined.map((c) => c.id).join('|');
     if (key === local.renderedCommentKey) return;
     local.renderedCommentKey = key;
@@ -1085,8 +1092,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       scheduleTimer(tick, Math.round(baseMs * rand(0.5, 1.1)), ambientTimers);
     };
 
-    loop(() => pushLocalDemoComment(), 5200);
-    loop(() => pushLocalDemoJoin(), 12000);
+    // Keep online viewer counter subtly alive without injecting fake canned danmaku out of sync with AI scene continuations.
     loop(() => {
       local.viewerDelta += Math.round(rand(-5, 8));
       if (refs && lastState) {
@@ -1163,6 +1169,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.optimisticLikesDelta = 0;
     local.renderedSceneIds = [];
     local.renderedCommentKey = '';
+    local.lastLiveCommentsKey = '';
     if (refs) {
       refs.giftBanners.replaceChildren();
       refs.hearts.replaceChildren();
@@ -2056,6 +2063,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.closeConfirmOpen = false;
     local.renderedSceneIds = [];
     local.renderedCommentKey = '';
+    local.lastLiveCommentsKey = '';
     local.renderedRoomsKey = '';
     local.lastRenderedRoomId = '';
     local.directionInputDirty = false;

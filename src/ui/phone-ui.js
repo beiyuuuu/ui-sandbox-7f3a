@@ -1445,11 +1445,36 @@ export function createCyberPhoneUI(callbacks) {
     else paint(true);
   }
   function toggleComments(postId) {
-    if (ui.expanded.has(postId)) ui.expanded.delete(postId);
-    else ui.expanded.add(postId);
+    if (ui.expanded.has(postId)) {
+      ui.expanded.delete(postId);
+      if (ui.justExpandedPostId === postId) ui.justExpandedPostId = '';
+    } else {
+      ui.expanded.add(postId);
+      ui.justExpandedPostId = postId;
+    }
     paint(true);
   }
-  function toggleLike(post) {
+  function syncLikeButtonDom(btnEl, liked, likes, labelPrefix = '点赞') {
+    if (!btnEl || !btnEl.classList) return false;
+    btnEl.classList.toggle('is-liked', Boolean(liked));
+    btnEl.classList.remove('is-pulse');
+    if (liked) {
+      try { void btnEl.offsetWidth; } catch (_) { /* ignore */ }
+      btnEl.classList.add('is-pulse');
+    }
+    btnEl.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    btnEl.setAttribute('aria-label', `${liked ? `取消${labelPrefix}` : labelPrefix}，${fmtCount(likes, '0')} 人赞过`);
+    const svg = typeof btnEl.querySelector === 'function' ? btnEl.querySelector('svg') : null;
+    if (svg) {
+      svg.setAttribute('class', `st-cp-icon st-cp-icon--heart${liked ? ' st-cp-icon--fill' : ''}`);
+    }
+    const span = typeof btnEl.querySelector === 'function' ? btnEl.querySelector('span') : null;
+    if (span) {
+      span.textContent = fmtCount(likes, '赞');
+    }
+    return true;
+  }
+  function toggleLike(post, btnEl = null) {
     const p = vm.weibo.posts.find((x) => x.id === post.id);
     if (p) {
       p.likedByMe = !p.likedByMe;
@@ -1457,13 +1482,17 @@ export function createCyberPhoneUI(callbacks) {
       p.likes = Math.max(0, base + (p.likedByMe ? 1 : -1));
       if (p.likedByMe) {
         ui.likePulse.add(p.id);
-        win.setTimeout(() => ui.likePulse.delete(p.id), 700);
+        if (win) win.setTimeout(() => ui.likePulse.delete(p.id), 700);
       }
+      if (!syncLikeButtonDom(btnEl, p.likedByMe, p.likes, '点赞')) {
+        paint(true);
+      }
+    } else {
+      paint(true);
     }
-    paint(true);
     emit('onToggleLike', post.id);
   }
-  function toggleCommentLike(postId, comment) {
+  function toggleCommentLike(postId, comment, btnEl = null) {
     const p = vm.weibo.posts.find((x) => x.id === postId);
     const c = p && Array.isArray(p.comments) ? p.comments.find((x) => x.id === comment.id) : null;
     const pulseKey = `c:${postId}:${comment.id}`;
@@ -1475,8 +1504,12 @@ export function createCyberPhoneUI(callbacks) {
         ui.likePulse.add(pulseKey);
         if (win) win.setTimeout(() => ui.likePulse.delete(pulseKey), 700);
       }
+      if (!syncLikeButtonDom(btnEl, c.likedByMe, c.likes, '点赞评论')) {
+        paint(true);
+      }
+    } else {
+      paint(true);
     }
-    paint(true);
     emit('onToggleCommentLike', { postId, commentId: comment.id });
   }
 
@@ -2389,6 +2422,10 @@ export function createCyberPhoneUI(callbacks) {
     refs.root.hidden = !vm.isEnabledForCurrentChar;
     refs.root.setAttribute('data-cp-open', vm.isOpen ? 'true' : 'false');
     refs.root.setAttribute('data-cp-screen', vm.activeScreen);
+    const subview = vm.activeScreen === 'imessage' && vm.imessage && vm.imessage.activeContact
+      ? 'im-chat'
+      : '';
+    refs.root.setAttribute('data-cp-subview', subview);
     const s = refs.shell;
     s.classList.toggle('st-cp-shell--fullscreen', isFullscreen);
     s.classList.toggle('st-cp-shell--floating', !isFullscreen);
@@ -2512,6 +2549,7 @@ export function createCyberPhoneUI(callbacks) {
     } else {
       restoreFocus(focus);
     }
+    ui.justExpandedPostId = '';
   }
 
   function buildScreen() {
@@ -3365,7 +3403,7 @@ export function createCyberPhoneUI(callbacks) {
           'aria-pressed': p.likedByMe ? 'true' : 'false',
           'aria-label': `${p.likedByMe ? '取消点赞' : '点赞'}，${fmtCount(p.likes, '0')} 人赞过`,
           'data-cp-focus': `like:${p.id}`,
-          onclick: () => toggleLike(p),
+          onclick: (e) => toggleLike(p, e?.currentTarget || null),
         }, icon('heart', p.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(p.likes, '赞') }))),
       expanded ? buildComments(p) : null);
     return card;
@@ -3396,7 +3434,7 @@ export function createCyberPhoneUI(callbacks) {
                 'aria-pressed': c.likedByMe ? 'true' : 'false',
                 'aria-label': `${c.likedByMe ? '取消点赞评论' : '点赞评论'}，${fmtCount(c.likes, '0')} 人赞过`,
                 'data-cp-focus': `clike:${pid}:${c.id}`,
-                onclick: () => toggleCommentLike(pid, c),
+                onclick: (e) => toggleCommentLike(pid, c, e?.currentTarget || null),
               }, icon('heart', c.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(c.likes, '赞') })))));
       }))
       : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
@@ -3429,7 +3467,7 @@ export function createCyberPhoneUI(callbacks) {
       }
     });
 
-    return h('div', { class: 'st-cp-comments' },
+    return h('div', { class: `st-cp-comments${ui.justExpandedPostId === pid ? ' is-entering' : ''}` },
       list,
       h('div', { class: 'st-cp-reply' }, inputEl, sendBtn));
   }

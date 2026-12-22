@@ -25,8 +25,9 @@ const PROFILE_FIELDS = [
   'friends',
 ];
 const FIELD_SETS = {
-  post: ['author', 'time', 'audience', 'image', 'alt', 'music', 'people', 'location', 'feeling', 'text'],
-  comment: ['post', 'parent', 'author', 'time', 'image', 'text'],
+  post: ['id', 'author', 'time', 'audience', 'image', 'alt', 'music', 'people', 'location', 'feeling', 'likes', 'shares', 'text'],
+  comment: ['id', 'post', 'parent', 'author', 'time', 'image', 'likes', 'badge', 'text'],
+  story: ['id', 'author', 'time', 'image', 'alt', 'text'],
   profile: ['person', ...PROFILE_FIELDS],
   'profile-update': ['person', ...PROFILE_FIELDS],
   'relation-update': ['person', 'friend', 'following'],
@@ -34,8 +35,8 @@ const FIELD_SETS = {
 };
 const ALLOWED = {
   refresh: Object.keys(FIELD_SETS).filter((kind) => kind !== 'comment'),
-  feed: ['post', 'profile', 'event'],
-  profile: ['post', 'profile', 'event'],
+  feed: ['post', 'story', 'profile', 'event'],
+  profile: ['post', 'story', 'profile', 'event'],
   post: ['comment', 'profile', 'event'],
   publish: ['comment', 'profile', 'event'],
   comment: ['comment', 'profile', 'event'],
@@ -586,38 +587,512 @@ export function stripFacebookBlockForDisplay(text) {
   return stripped.replace(/\n{3,}$/g, '\n\n').trimEnd();
 }
 
-function parsePipeRow(line, lineNumber) {
-  const row = line.startsWith('[') && line.endsWith(']') ? line.slice(1, -1).trim() : line;
-  const header = /^([a-z-]+)[ \t]*\|[ \t]*/i.exec(row);
-  if (!header) return null;
-  const kind = header[1].toLowerCase();
-  if (!Object.hasOwn(FIELD_SETS, kind)) {
-    fail(`Unrecognized Facebook row at line ${lineNumber}.`);
+const ROW_KIND_ALIASES = {
+  post: 'post',
+  feed: 'post',
+  status: 'post',
+  comment: 'comment',
+  reply: 'comment',
+  story: 'story',
+  stories: 'story',
+  moment: 'story',
+  profile: 'profile',
+  user: 'profile',
+  person: 'profile',
+  author: 'profile',
+  'profile-update': 'profile-update',
+  profile_update: 'profile-update',
+  'update-profile': 'profile-update',
+  'relation-update': 'relation-update',
+  relation_update: 'relation-update',
+  relation: 'relation-update',
+  friend: 'relation-update',
+  event: 'event',
+  like: 'event:like',
+  love: 'event:like',
+  care: 'event:like',
+  wow: 'event:like',
+  haha: 'event:like',
+  sad: 'event:like',
+  angry: 'event:like',
+  share: 'event:share',
+  repost: 'event:share',
+  'friend-request': 'event:friend_request',
+  friend_request: 'event:friend_request',
+  'add-friend': 'event:friend_request',
+  'friend-accept': 'event:friend_accept',
+  friend_accept: 'event:friend_accept',
+  'accept-friend': 'event:friend_accept',
+};
+
+const FIELD_KEY_ALIASES = {
+  post: {
+    id: 'id', post_id: 'id', postid: 'id',
+    author: 'author', user: 'author', username: 'author', name: 'author', person: 'author', poster: 'author', sender: 'author', actor: 'author', from: 'author',
+    time: 'time', timestamp: 'time', date: 'time', ago: 'time', created_at: 'time',
+    audience: 'audience', visibility: 'audience', privacy: 'audience', scope: 'audience',
+    image: 'image', img: 'image', photo: 'image', pic: 'image', picture: 'image', media: 'image', url: 'image', images: 'image',
+    alt: 'alt', image_alt: 'alt', img_alt: 'alt', photo_desc: 'alt', scene: 'alt', visual: 'alt',
+    music: 'music', song: 'music', bgm: 'music', track: 'music',
+    people: 'people', tagged: 'people', tagged_people: 'people', taggedpeople: 'people', with: 'people',
+    location: 'location', city: 'location', place: 'location', where: 'location',
+    feeling: 'feeling', mood: 'feeling', emotion: 'feeling',
+    likes: 'likes', like_count: 'likes', likecount: 'likes', upvotes: 'likes',
+    shares: 'shares', share_count: 'shares', sharecount: 'shares', reposts: 'shares',
+    text: 'text', content: 'text', body: 'text', message: 'text', caption: 'text',
+  },
+  comment: {
+    id: 'id', comment_id: 'id', commentid: 'id',
+    post: 'post', post_id: 'post', postid: 'post', target: 'post',
+    parent: 'parent', parent_id: 'parent', parentid: 'parent', reply_to: 'parent', replyto: 'parent',
+    author: 'author', user: 'author', username: 'author', name: 'author', person: 'author', sender: 'author', actor: 'author', from: 'author',
+    time: 'time', timestamp: 'time', date: 'time', ago: 'time',
+    image: 'image', img: 'image', photo: 'image', pic: 'image', url: 'image',
+    likes: 'likes', like_count: 'likes', likecount: 'likes',
+    badge: 'badge', tag: 'badge', role: 'badge',
+    text: 'text', content: 'text', body: 'text', message: 'text', reply: 'text',
+  },
+  story: {
+    id: 'id', story_id: 'id',
+    author: 'author', user: 'author', username: 'author', name: 'author', person: 'author',
+    time: 'time', timestamp: 'time', ago: 'time',
+    image: 'image', img: 'image', photo: 'image', pic: 'image', url: 'image',
+    alt: 'alt', scene: 'alt', visual: 'alt', desc: 'alt', description: 'alt',
+    text: 'text', content: 'text', body: 'text', caption: 'text', message: 'text',
+  },
+  profile: {
+    person: 'person', target: 'person', id: 'person', uid: 'person',
+    name: 'name', username: 'name', user: 'name', author: 'name', display_name: 'name',
+    bio: 'bio', about: 'bio', intro: 'bio', description: 'bio', signature: 'bio', text: 'bio',
+    avatar: 'avatar', icon: 'avatar', head: 'avatar',
+    cover: 'cover', banner: 'cover', bg: 'cover',
+    work: 'work', job: 'work', occupation: 'work', title: 'work', role: 'work', company: 'work',
+    location: 'location', city: 'location', hometown: 'location', place: 'location',
+    education: 'education', school: 'education', college: 'education',
+    links: 'links', link: 'links', website: 'links', url: 'links',
+    contact: 'contact', email: 'contact', phone: 'contact',
+    friends: 'friends', friend: 'friends', is_friend: 'friends', relationship: 'friends',
+  },
+  'relation-update': {
+    person: 'person', name: 'person', user: 'person', target: 'person', actor: 'person', author: 'person',
+    friend: 'friend', friends: 'friend', status: 'friend', relation: 'friend', relationship: 'friend',
+    following: 'following', follow: 'following',
+  },
+  event: {
+    type: 'type', event: 'type', action: 'type', kind: 'type',
+    actor: 'actor', author: 'actor', user: 'actor', name: 'actor', person: 'actor', from: 'actor',
+    target: 'target', post: 'target', post_id: 'target', postid: 'target', comment: 'target', comment_id: 'target', to: 'target',
+  },
+};
+FIELD_KEY_ALIASES['profile-update'] = FIELD_KEY_ALIASES.profile;
+
+function normalizeFieldKey(kind, rawKey) {
+  const k = String(rawKey || '').trim().toLowerCase().replace(/-/g, '_');
+  const table = FIELD_KEY_ALIASES[kind];
+  if (table && Object.hasOwn(table, k)) return table[k];
+  if (FIELD_SETS[kind]?.includes(k)) return k;
+  return '';
+}
+
+function unescapePipeText(str) {
+  return String(str ?? '')
+    .replace(/\\(\\|n)/g, (_, escaped) => (escaped === 'n' ? '\n' : '\\'))
+    .trim();
+}
+
+function isPostIdToken(val) {
+  const s = String(val || '').trim();
+  return /^(?:p\d+|p_[a-z0-9_]+|post[_-]?\d+|#\d+)$/i.test(s);
+}
+
+function isCommentIdToken(val) {
+  const s = String(val || '').trim();
+  return /^(?:c\d+|c_[a-z0-9_]+|comment[_-]?\d+|reply[_-]?\d+)$/i.test(s);
+}
+
+function isAudienceToken(val) {
+  return /^(?:public|friends|private|only[_ -]?me|公开|仅好友|好友可见|好友)$/i.test(String(val || '').trim());
+}
+
+function normalizeAudienceToken(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'friends' || s === '好友' || s === '仅好友' || s === '好友可见') return 'friends';
+  return 'public';
+}
+
+function normalizeFriendToken(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'friends' || s === 'friend' || s === 'true' || s === '好友' || s === '互关') return 'friends';
+  if (s === 'incoming' || s === 'request' || s === '待通过') return 'incoming';
+  if (s === 'outgoing' || s === 'requested' || s === '已申请') return 'outgoing';
+  if (s === 'none' || s === 'false' || s === '非好友') return 'none';
+  return s;
+}
+
+function isTimeToken(val) {
+  const s = String(val || '').trim();
+  if (!s || s.length > 22) return false;
+  return /^(?:just\s*now|now|刚刚|刚才|昨天|今天|前天|\d+\s*(?:s|sec|secs|m|min|mins|h|hr|hrs|d|w|mo|y|秒|分钟|分|小时|时|天|日|周|月|年)(?:前|\s*ago)?|(?:yesterday|today)(?:\s+at\s+\d{1,2}:\d{2})?|\d{1,2}:\d{2}(?:\s*(?:am|pm))?)$/i.test(
+    s
+  );
+}
+
+function findNextPipeOutsideBrackets(str) {
+  const i1 = str.indexOf('|');
+  const i2 = str.indexOf('｜');
+  if (i1 === -1) return i2;
+  if (i2 === -1) return i1;
+  return Math.min(i1, i2);
+}
+
+function findNextKnownKeyAssignInText(kind, str) {
+  const re = /[|｜][ \t]*([a-z_][a-z0-9_-]*)[ \t]*=[ \t]*/gi;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    if (normalizeFieldKey(kind, m[1])) {
+      return m.index;
+    }
   }
+  return -1;
+}
+
+function stripBulletPrefix(line) {
+  return String(line || '')
+    .trim()
+    .replace(/^(?:[-*•]+|\d+[.)、])[ \t]+/, '')
+    .trim();
+}
+
+function parsePositionalPipeFields(kind, presetEventType, rawCols) {
+  const cols = rawCols.map((c) => c.trim());
+  while (cols.length > 0 && cols[cols.length - 1] === '') cols.pop();
+  if (cols.length === 0) return null;
+
   const fields = Object.create(null);
-  let remaining = row.slice(header[0].length);
+
+  if (kind === 'event') {
+    let idx = 0;
+    let evType = presetEventType || '';
+    if (!evType) {
+      const t0 = cols[0].toLowerCase().replace(/-/g, '_');
+      if (['like', 'share', 'friend_request', 'friend_accept'].includes(t0)) {
+        evType = t0;
+        idx = 1;
+      } else if (['love', 'care', 'wow', 'haha', 'sad', 'angry'].includes(t0)) {
+        evType = 'like';
+        idx = 1;
+      } else {
+        evType = 'like';
+      }
+    }
+    fields.type = evType;
+    const a = cols[idx] || '';
+    const b = cols[idx + 1] || '';
+    if (evType.startsWith('friend_')) {
+      fields.actor = a === 'viewer' && b ? b : a;
+      fields.target = 'viewer';
+    } else if ((isPostIdToken(a) || isCommentIdToken(a) || a.toLowerCase() === 'latest') && b && !isPostIdToken(b)) {
+      fields.target = a;
+      fields.actor = b;
+    } else {
+      fields.actor = a;
+      fields.target = b || 'latest';
+    }
+    return fields.actor ? fields : null;
+  }
+
+  if (kind === 'profile' || kind === 'profile-update') {
+    const workCols = [...cols];
+    if (workCols.length >= 2) {
+      const tail = workCols[workCols.length - 1];
+      if (/^(?:friends|friend|true|false|none|incoming|outgoing|好友|非好友)$/i.test(tail)) {
+        workCols.pop();
+        fields.friends = /^(?:friends|friend|true|好友)$/i.test(tail) ? 'true' : 'false';
+      }
+    }
+    const name = workCols[0] || '';
+    if (!name) return null;
+    fields.name = name;
+    if (kind === 'profile-update') fields.person = name;
+    if (workCols.length === 2) {
+      fields.bio = unescapePipeText(workCols[1]);
+    } else if (workCols.length === 3) {
+      fields.work = workCols[1];
+      fields.bio = unescapePipeText(workCols[2]);
+    } else if (workCols.length >= 4) {
+      fields.work = workCols[1];
+      fields.location = workCols[2];
+      fields.bio = unescapePipeText(workCols.slice(3).join(' | '));
+    }
+    return fields;
+  }
+
+  if (kind === 'relation-update') {
+    if (!cols[0]) return null;
+    fields.person = cols[0];
+    if (cols[1]) fields.friend = normalizeFriendToken(cols[1]);
+    if (cols[2]) fields.following = /^(?:true|1|yes|关注|已关注)$/i.test(cols[2]) ? 'true' : 'false';
+    return fields;
+  }
+
+  if (kind === 'story') {
+    if (cols.length < 2) return null;
+    fields.author = cols[0];
+    if (cols.length === 2) {
+      fields.text = unescapePipeText(cols[1]);
+      fields.alt = fields.text;
+    } else if (cols.length >= 4 && isTimeToken(cols[1])) {
+      fields.time = cols[1];
+      fields.image = cols[2];
+      fields.text = unescapePipeText(cols.slice(3).join(' | '));
+    } else {
+      fields.image = cols[1];
+      fields.text = unescapePipeText(cols.slice(2).join(' | '));
+    }
+    return fields;
+  }
+
+  if (kind === 'post') {
+    let idx = 0;
+    const hasExplicitId = cols.length >= 3 && isPostIdToken(cols[0]);
+    if (hasExplicitId) {
+      fields.id = cols[0];
+      idx = 1;
+    }
+    fields.author = cols[idx++] || '';
+    if (!fields.author) return null;
+
+    let hasExplicitAudience = false;
+    if (cols.length - idx >= 3 && isAudienceToken(cols[idx + 1])) {
+      fields.time = cols[idx];
+      fields.audience = normalizeAudienceToken(cols[idx + 1]);
+      hasExplicitAudience = true;
+      idx += 2;
+    } else if (cols.length - idx >= 2 && isAudienceToken(cols[idx])) {
+      fields.audience = normalizeAudienceToken(cols[idx]);
+      hasExplicitAudience = true;
+      idx += 1;
+    } else if (cols.length - idx >= 2 && isTimeToken(cols[idx])) {
+      fields.time = cols[idx];
+      idx += 1;
+    }
+
+    const tailCols = cols.slice(idx);
+    if (tailCols.length === 0) return null;
+    if (tailCols.length >= 2) {
+      const last = tailCols[tailCols.length - 1];
+      const imgPrefix = /^(?:img|image|alt|photo|pic|配图|图片|画面)\s*[:：=]\s*([\s\S]+)$/i.exec(last);
+      if (imgPrefix) {
+        fields.image = imgPrefix[1].trim();
+        fields.text = unescapePipeText(tailCols.slice(0, -1).join(' | '));
+      } else if (safeFacebookUrl(last)) {
+        fields.image = last;
+        fields.text = unescapePipeText(tailCols.slice(0, -1).join(' | '));
+      } else if (hasExplicitId && hasExplicitAudience && tailCols.length === 2 && !last.includes('⟡') && last.length <= 120) {
+        fields.text = unescapePipeText(tailCols[0]);
+        fields.image = last;
+      } else {
+        fields.text = unescapePipeText(tailCols.join(' | '));
+      }
+    } else {
+      fields.text = unescapePipeText(tailCols[0]);
+    }
+    return fields;
+  }
+
+  if (kind === 'comment') {
+    let idx = 0;
+    if (cols.length >= 4 && isCommentIdToken(cols[0]) && (isPostIdToken(cols[1]) || cols[1].toLowerCase() === 'latest')) {
+      fields.id = cols[0];
+      idx = 1;
+    }
+    if (cols.length - idx < 2) return null;
+    if (isPostIdToken(cols[idx]) || cols[idx].toLowerCase() === 'latest' || cols.length - idx >= 3) {
+      fields.post = cols[idx++];
+    } else {
+      fields.post = 'latest';
+    }
+    fields.author = cols[idx++] || '';
+    if (!fields.author) return null;
+    if (cols.length - idx >= 2 && isTimeToken(cols[idx])) {
+      fields.time = cols[idx++];
+    }
+    const tailCols = cols.slice(idx);
+    if (tailCols.length === 0) return null;
+    if (tailCols.length >= 2 && isCommentIdToken(tailCols[tailCols.length - 1])) {
+      fields.parent = tailCols[tailCols.length - 1];
+      fields.text = unescapePipeText(tailCols.slice(0, -1).join(' | '));
+    } else {
+      fields.text = unescapePipeText(tailCols.join(' | '));
+    }
+    return fields;
+  }
+
+  return null;
+}
+
+function parsePipeRow(rawLine, lineNumber) {
+  const cleanedLine = stripBulletPrefix(rawLine);
+  if (!cleanedLine || /^\[[a-z_-]+\]$/i.test(cleanedLine)) return null;
+  const row = cleanedLine.startsWith('[') && cleanedLine.endsWith(']')
+    ? cleanedLine.slice(1, -1).trim()
+    : cleanedLine.startsWith('[') && /[|｜]/.test(cleanedLine)
+      ? cleanedLine.slice(1).trim()
+      : cleanedLine;
+  const header = /^([a-z_-]+)[ \t]*[|｜][ \t]*/i.exec(row);
+  if (!header) return null;
+
+  const rawTag = header[1].toLowerCase();
+  const mappedKind = ROW_KIND_ALIASES[rawTag];
+  if (!mappedKind) {
+    return null;
+  }
+
+  let kind = mappedKind;
+  let presetEventType = '';
+  if (mappedKind.startsWith('event:')) {
+    kind = 'event';
+    presetEventType = mappedKind.slice('event:'.length);
+  }
+
+  let remaining = row.slice(header[0].length).trim();
   if (!remaining) {
     fail(`Missing Facebook fields at line ${lineNumber}.`);
   }
+
+  const firstAssign = /^[ \t]*([a-z_][a-z0-9_-]*)[ \t]*([=:：])[ \t]*/i.exec(remaining);
+  const isKeyValueMode = Boolean(
+    firstAssign && (firstAssign[2] === '=' || normalizeFieldKey(kind, firstAssign[1]))
+  );
+
+  if (!isKeyValueMode) {
+    const posFields = parsePositionalPipeFields(kind, presetEventType, remaining.split(/[|｜]/));
+    if (!posFields) return null;
+    return { kind, fields: posFields };
+  }
+
+  const fields = Object.create(null);
+  if (presetEventType) fields.type = presetEventType;
+
   while (remaining) {
-    const field = /^[ \t]*([a-z_]+)[ \t]*[=:：][ \t]*/i.exec(remaining);
-    const key = field?.[1].toLowerCase();
-    if (!field || !FIELD_SETS[kind].includes(key) || Object.hasOwn(fields, key)) {
-      fail(`Invalid or repeated field in ${kind} at line ${lineNumber}.`);
+    remaining = remaining.replace(/^[ \t]*[|｜][ \t]*/, '');
+    if (!remaining) break;
+
+    const field = /^[ \t]*([a-z_][a-z0-9_-]*)[ \t]*[=:：][ \t]*/i.exec(remaining);
+    if (!field) {
+      const nextPipe = findNextPipeOutsideBrackets(remaining);
+      const stray = (nextPipe === -1 ? remaining : remaining.slice(0, nextPipe)).trim();
+      if (stray && !fields.text && (kind === 'post' || kind === 'comment' || kind === 'story')) {
+        fields.text = unescapePipeText(nextPipe === -1 ? remaining : stray);
+      }
+      remaining = nextPipe === -1 ? '' : remaining.slice(nextPipe + 1);
+      continue;
     }
+
+    const normKey = normalizeFieldKey(kind, field[1]);
     remaining = remaining.slice(field[0].length);
-    if (key === 'text') {
-      fields.text = remaining.replace(/\\(\\|n)/g, (_, escaped) => (escaped === 'n' ? '\n' : '\\')).trim();
-      break;
+
+    if (normKey === 'text') {
+      const nextKnownIdx = findNextKnownKeyAssignInText(kind, remaining);
+      const rawTextSeg = nextKnownIdx === -1 ? remaining : remaining.slice(0, nextKnownIdx);
+      fields.text = unescapePipeText(rawTextSeg);
+      remaining = nextKnownIdx === -1 ? '' : remaining.slice(nextKnownIdx + 1);
+      continue;
     }
-    const next = remaining.indexOf('|');
-    fields[key] = (next === -1 ? remaining : remaining.slice(0, next)).trim();
-    if (next === remaining.length - 1 && next !== -1) {
-      fail(`Missing Facebook field after | at line ${lineNumber}.`);
+
+    const next = findNextPipeOutsideBrackets(remaining);
+    const val = (next === -1 ? remaining : remaining.slice(0, next)).trim();
+    if (normKey && (!Object.hasOwn(fields, normKey) || val !== '')) {
+      if (normKey === 'audience') fields.audience = normalizeAudienceToken(val);
+      else if (normKey === 'friend' && kind === 'relation-update') fields.friend = normalizeFriendToken(val);
+      else fields[normKey] = val;
     }
     remaining = next === -1 ? '' : remaining.slice(next + 1);
   }
   return { kind, fields };
+}
+
+function convertJsonFacebookPayloadToBlocks(parsed) {
+  const blocks = [];
+  const pushList = (arr, fn) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (isPlainObject(item)) fn(item);
+    }
+  };
+  pushList(parsed.profiles || parsed.people, (p) => {
+    const fields = Object.create(null);
+    for (const [k, v] of Object.entries(p)) {
+      const nk = normalizeFieldKey('profile', k);
+      if (nk && v !== undefined && v !== null && typeof v !== 'object') fields[nk] = String(v);
+    }
+    if (fields.name || fields.person) blocks.push({ kind: 'profile', fields });
+  });
+  pushList(parsed.posts || parsed.feed, (p) => {
+    const fields = Object.create(null);
+    for (const [k, v] of Object.entries(p)) {
+      const nk = normalizeFieldKey('post', k);
+      if (nk && v !== undefined && v !== null && typeof v !== 'object') fields[nk] = String(v);
+    }
+    if (Array.isArray(p.images) && p.images[0]) {
+      const img0 = p.images[0];
+      if (typeof img0 === 'string') fields.image = img0;
+      else if (isPlainObject(img0)) {
+        if (img0.url) fields.image = String(img0.url);
+        if (img0.alt) fields.alt = String(img0.alt);
+      }
+    }
+    if (fields.author && (fields.text || fields.image || fields.alt)) {
+      blocks.push({ kind: 'post', fields });
+      if (Array.isArray(p.comments)) {
+        const pid = fields.id || `auto_p_${blocks.length}`;
+        fields.id = pid;
+        for (const c of p.comments) {
+          if (!isPlainObject(c)) continue;
+          const cf = Object.create(null);
+          for (const [ck, cv] of Object.entries(c)) {
+            const cnk = normalizeFieldKey('comment', ck);
+            if (cnk && cv !== undefined && cv !== null && typeof cv !== 'object') cf[cnk] = String(cv);
+          }
+          cf.post = pid;
+          if (cf.author && cf.text) blocks.push({ kind: 'comment', fields: cf });
+        }
+      }
+    }
+  });
+  pushList(parsed.comments, (c) => {
+    const fields = Object.create(null);
+    for (const [k, v] of Object.entries(c)) {
+      const nk = normalizeFieldKey('comment', k);
+      if (nk && v !== undefined && v !== null && typeof v !== 'object') fields[nk] = String(v);
+    }
+    if (fields.author && fields.text) {
+      if (!fields.post) fields.post = 'latest';
+      blocks.push({ kind: 'comment', fields });
+    }
+  });
+  pushList(parsed.stories, (s) => {
+    const fields = Object.create(null);
+    for (const [k, v] of Object.entries(s)) {
+      const nk = normalizeFieldKey('story', k);
+      if (nk && v !== undefined && v !== null && typeof v !== 'object') fields[nk] = String(v);
+    }
+    if (fields.author && (fields.text || fields.image || fields.alt)) {
+      blocks.push({ kind: 'story', fields });
+    }
+  });
+  pushList(parsed.events, (ev) => {
+    const fields = Object.create(null);
+    for (const [k, v] of Object.entries(ev)) {
+      const nk = normalizeFieldKey('event', k);
+      if (nk && v !== undefined && v !== null && typeof v !== 'object') fields[nk] = String(v);
+    }
+    if (fields.type && fields.actor) {
+      if (!fields.target) fields.target = fields.type.startsWith('friend_') ? 'viewer' : 'latest';
+      blocks.push({ kind: 'event', fields });
+    }
+  });
+  return blocks;
 }
 
 function parseFacebookBlocks(body) {
@@ -625,57 +1100,79 @@ function parseFacebookBlocks(body) {
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
-    const line = lines[i++].trim();
-    if (!line) continue;
+    const rawLine = lines[i++];
+    const line = rawLine.trim();
+    if (!line || /^```[\w-]*$/.test(line)) continue;
     if (blocks.length >= 80) {
-      fail('Facebook response contains too many rows.');
+      break;
     }
     const pipe = parsePipeRow(line, i);
     if (pipe) {
       blocks.push(pipe);
       continue;
     }
-    const opening = /^\[([a-z-]+)\]$/i.exec(line);
-    const kind = opening ? opening[1].toLowerCase() : '';
-    if (!opening || !Object.hasOwn(FIELD_SETS, kind)) {
+    const unbulleted = stripBulletPrefix(line);
+    const opening = /^\[([a-z_-]+)\]$/i.exec(unbulleted);
+    const mappedOpening = opening ? ROW_KIND_ALIASES[opening[1].toLowerCase()] || '' : '';
+    const kind = mappedOpening.startsWith('event:') ? 'event' : mappedOpening;
+    if (!opening || !kind || !Object.hasOwn(FIELD_SETS, kind)) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && (prev.kind === 'post' || prev.kind === 'comment' || prev.kind === 'story') && Object.hasOwn(prev.fields, 'text')) {
+        prev.fields.text = `${prev.fields.text}\n${unescapePipeText(line)}`.trim();
+        continue;
+      }
+      if (blocks.length > 0) {
+        continue;
+      }
       fail(`Unrecognized Facebook block at line ${i}.`);
     }
-    const close = `[/${kind}]`;
+    const closeTagRaw = opening[1].toLowerCase();
+    const closeCandidates = new Set([`[/${closeTagRaw}]`, `[/${kind}]`]);
     const fields = Object.create(null);
-    let closed = false;
+    if (mappedOpening.startsWith('event:')) {
+      fields.type = mappedOpening.slice('event:'.length);
+    }
     while (i < lines.length) {
-      const next = lines[i++].trim();
-      if (next.toLowerCase() === close) {
-        closed = true;
+      const next = lines[i].trim();
+      if (closeCandidates.has(next.toLowerCase())) {
+        i++;
         break;
       }
-      if (!next) continue;
-      const field = /^([a-z_]+)[ \t]*[:：][ \t]*(.*)$/i.exec(next);
-      const key = field ? field[1].toLowerCase() : '';
-      if (!field || !FIELD_SETS[kind].includes(key) || Object.hasOwn(fields, key)) {
-        fail(`Invalid or repeated field in [${kind}] at line ${i}.`);
+      if (/^\[([a-z_-]+)\]$/i.test(stripBulletPrefix(next)) && ROW_KIND_ALIASES[stripBulletPrefix(next).slice(1, -1).toLowerCase()]) {
+        break;
       }
-      if (key === 'text') {
+      i++;
+      if (!next || /^```[\w-]*$/.test(next)) continue;
+      const field = /^([a-z_][a-z0-9_-]*)[ \t]*[:：=][ \t]*(.*)$/i.exec(next);
+      const normKey = field ? normalizeFieldKey(kind, field[1]) : '';
+      if (!field || !normKey) {
+        if (Object.hasOwn(fields, 'text')) {
+          fields.text = `${fields.text}\n${next}`.trim();
+        }
+        continue;
+      }
+      if (normKey === 'text') {
         const bodyLines = field[2] ? [field[2]] : [];
-        while (i < lines.length && lines[i].trim().toLowerCase() !== close) {
-          const content = lines[i++];
+        while (i < lines.length) {
+          const content = lines[i];
           const marker = content.trim();
-          if (/^\[\/?(?:post|comment|profile|profile-update|relation-update|event)\]$/i.test(marker)) {
-            fail(`Close the text field with ${close} before the next block.`);
+          if (closeCandidates.has(marker.toLowerCase())) {
+            break;
           }
+          if (/^\[\/?(?:post|comment|story|profile|profile-update|relation-update|event)\]$/i.test(marker)) {
+            break;
+          }
+          i++;
           bodyLines.push(
-            /^\\\[\/?(?:post|comment|profile|profile-update|relation-update|event)\]$/i.test(marker)
+            /^\\\[\/?(?:post|comment|story|profile|profile-update|relation-update|event)\]$/i.test(marker)
               ? marker.slice(1)
               : content
           );
         }
         fields.text = bodyLines.join('\n').trim();
       } else {
-        fields[key] = field[2].trim();
+        fields[normKey] = field[2].trim();
       }
-    }
-    if (!closed) {
-      fail(`Missing ${close}.`);
     }
     blocks.push({ kind, fields });
   }
@@ -694,7 +1191,7 @@ export function extractFacebookPayload(rawText) {
   const raw = stripReasoningOutsideFacebook(rawText);
   const matches = [...raw.matchAll(TAG_REGEX)];
   if (!matches.length) {
-    if (/<facebook>/i.test(raw)) {
+    if (/<facebook\b/i.test(raw)) {
       return {
         found: true,
         ok: false,
@@ -707,20 +1204,12 @@ export function extractFacebookPayload(rawText) {
     return { found: false, ok: false, empty: false, blocks: [], legacy: null, error: null };
   }
 
-  const outside = raw.slice(0, matches[0].index) + raw.slice(matches[0].index + matches[0][0].length);
-  if (matches.length !== 1 || /<\/?facebook>/i.test(outside)) {
-    return {
-      found: true,
-      ok: false,
-      empty: false,
-      blocks: [],
-      legacy: null,
-      error: 'Facebook response must contain one complete block.',
-    };
-  }
+  const combinedRawBody = matches
+    .map((m) => String(m[1] ?? '').replace(/\r\n?/g, '\n').trim())
+    .join('\n')
+    .trim();
 
-  const rawBody = matches[0][1].replace(/\r\n?/g, '\n').trim();
-  if (rawBody.length > 180000 || /<\/?facebook>/i.test(rawBody)) {
+  if (combinedRawBody.length > 180000) {
     return {
       found: true,
       ok: false,
@@ -731,16 +1220,22 @@ export function extractFacebookPayload(rawText) {
     };
   }
 
-  const fence = /^```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```$/.exec(rawBody);
-  const body = (fence ? fence[1] : rawBody).trim();
+  const fence = /^```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```$/.exec(combinedRawBody);
+  const body = (fence ? fence[1] : combinedRawBody)
+    .replace(/^[ \t]*```[\w-]*[ \t]*$/gm, '')
+    .trim();
 
   if (!body) {
     return { found: true, ok: true, empty: true, blocks: [], legacy: null, error: null };
   }
 
-  if (body.startsWith('{')) {
+  if (body.startsWith('{') || /^\[\s*(?:\{|\])/.test(body)) {
     try {
       const parsed = JSON.parse(body);
+      if (Array.isArray(parsed)) {
+        const blocks = convertJsonFacebookPayloadToBlocks({ posts: parsed });
+        return { found: true, ok: true, empty: blocks.length === 0, blocks, legacy: null, error: null };
+      }
       if (!isPlainObject(parsed)) {
         return {
           found: true,
@@ -751,7 +1246,11 @@ export function extractFacebookPayload(rawText) {
           error: 'The Facebook payload must be a JSON object.',
         };
       }
-      return { found: true, ok: true, empty: false, blocks: [], legacy: parsed, error: null };
+      if (isPlainObject(parsed.viewer)) {
+        return { found: true, ok: true, empty: false, blocks: [], legacy: parsed, error: null };
+      }
+      const blocks = convertJsonFacebookPayloadToBlocks(parsed);
+      return { found: true, ok: true, empty: blocks.length === 0, blocks, legacy: null, error: null };
     } catch (err) {
       return {
         found: true,
@@ -847,8 +1346,8 @@ function mentionsViewer(state, body) {
 
 function applyProfileInternal(state, fields, update, target, initializeFriend = false, strict = false) {
   if (!fields.person && !fields.name) fail('A profile requires a name or person.');
-  if (update && !fields.person) fail('A profile update requires an existing person.');
-  const owner = resolvePerson(state, fields.person || fields.name, !update && !fields.person);
+  if (update && strict && !fields.person) fail('A profile update requires an existing person.');
+  const owner = resolvePerson(state, fields.person || fields.name, !strict || (!update && !fields.person));
   if (strict && target && owner.id !== target.id) {
     fail('Profile is outside the requested page.');
   }
@@ -926,6 +1425,13 @@ function addPostInternal(state, actor, data, { automatic = true, strict = false,
     }
   }
 
+  const initialLikes = !strict && data.likes !== undefined && data.likes !== ''
+    ? Math.max(0, Math.min(9999999, Math.round(Number(data.likes) || 0)))
+    : 0;
+  const initialShares = !strict && data.shares !== undefined && data.shares !== ''
+    ? Math.max(0, Math.min(9999999, Math.round(Number(data.shares) || 0)))
+    : 0;
+
   const post = {
     id: allocateId(state, 'p'),
     author: actor.id,
@@ -937,8 +1443,8 @@ function addPostInternal(state, actor, data, { automatic = true, strict = false,
     taggedPeople: clean(data.people ?? data.taggedPeople, 240),
     location: clean(data.location, 240),
     feeling: clean(data.feeling, 120),
-    likes: 0,
-    shares: 0,
+    likes: initialLikes,
+    shares: initialShares,
     reaction: null,
     comments: [],
   };
@@ -965,15 +1471,18 @@ function addCommentInternal(state, post, parentId, actor, data, { automatic = tr
   }
   if (!body && !image) fail('A comment requires text or an image.');
 
+  const initialLikes = !strict && data.likes !== undefined && data.likes !== ''
+    ? Math.max(0, Math.min(9999999, Math.round(Number(data.likes) || 0)))
+    : 0;
   const row = {
     id: allocateId(state, 'c'),
     author: actor.id,
     text: body,
     originalText: '',
     time: clean(data.time, 80) || 'Just now',
-    likes: 0,
+    likes: initialLikes,
     reaction: null,
-    badge: '',
+    badge: !strict ? clean(data.badge, 60) : '',
     image,
     replies: [],
   };
@@ -988,6 +1497,29 @@ function addCommentInternal(state, post, parentId, actor, data, { automatic = tr
     pushNotification(state, 'mention', actor, `mention:${row.id}`, 'mentioned you in a comment.', post.id, notifications);
   }
   return row;
+}
+
+function addStoryInternal(state, actor, data, { strict = false } = {}) {
+  const body = clean(data.text, 1000);
+  const rawImage = clean(data.image, 2048);
+  const safeImage = safeFacebookUrl(rawImage);
+  const altText = clean(data.alt || (!safeImage ? rawImage : '') || body, 300) || 'Story moment';
+  if (strict && !safeImage) {
+    fail('Stories require an HTTPS image.');
+  }
+  if (!body && !safeImage && !altText) {
+    fail('A story requires text or a visual scene.');
+  }
+  const story = {
+    id: allocateId(state, 's'),
+    author: actor.id,
+    image: { url: safeImage || '', alt: altText },
+    text: body,
+    time: clean(data.time, 80) || 'Just now',
+    viewed: false,
+  };
+  state.stories.unshift(story);
+  return story;
 }
 
 function applyEventInternal(state, fields, request, { strict = false, notifications = null } = {}) {
@@ -1167,6 +1699,15 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
   }
 
   // 2. Posts (in reverse order so newest-first listing stays newest-first in state.posts & feedIds)
+  const batchPostsByAlias = new Map();
+  const batchCommentsByAlias = new Map();
+  const registerPostAlias = (rawAlias, postObj) => {
+    const key = nameKey(rawAlias);
+    if (!key || !postObj) return;
+    batchPostsByAlias.set(key, postObj);
+    if (key.startsWith('#')) batchPostsByAlias.set(key.slice(1), postObj);
+  };
+
   const createdPostsRev = [];
   for (const { kind, fields } of [...blocks].reverse()) {
     if (kind !== 'post') continue;
@@ -1181,6 +1722,9 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
         strict,
         notifications: addedNotifications,
       });
+      if (!strict && fields.id) {
+        registerPostAlias(fields.id, post);
+      }
       createdPostsRev.push(post);
       applied = true;
     };
@@ -1194,6 +1738,25 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
     }
   }
   addedPosts.push(...createdPostsRev.reverse());
+
+  // 2b. Stories
+  for (const { kind, fields } of [...blocks].reverse()) {
+    if (kind !== 'story') continue;
+    const runStory = () => {
+      const actor = resolvePerson(state, fields.author, true);
+      if (actor.id === state.viewer.id) fail('AI cannot publish a story as the player.');
+      addStoryInternal(state, actor, fields, { strict });
+      applied = true;
+    };
+    if (strict) runStory();
+    else {
+      try {
+        runStory();
+      } catch {
+        // Skip malformed story block in relaxed mode.
+      }
+    }
+  }
 
   // 3. Comments
   for (const { kind, fields } of blocks) {
@@ -1212,15 +1775,22 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
         if (!postRef || postRef.toLowerCase() === 'latest') {
           targetPost = (req?.postId ? findFacebookPost(state, req.postId) : null) || state.posts[0] || null;
         } else {
-          targetPost = findFacebookPost(state, postRef);
+          targetPost = batchPostsByAlias.get(nameKey(postRef)) || findFacebookPost(state, postRef);
         }
         if (!targetPost) return;
       }
-      const row = addCommentInternal(state, targetPost, fields.parent, actor, fields, {
+      const rawParent = clean(fields.parent, 120);
+      const resolvedParent = !strict && rawParent
+        ? (batchCommentsByAlias.get(nameKey(rawParent)) || rawParent)
+        : fields.parent;
+      const row = addCommentInternal(state, targetPost, resolvedParent, actor, fields, {
         automatic: true,
         strict,
         notifications: addedNotifications,
       });
+      if (!strict && fields.id) {
+        batchCommentsByAlias.set(nameKey(fields.id), row.id);
+      }
       addedComments.push(row);
       applied = true;
     };
@@ -1243,7 +1813,18 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
       else if (outcome === 'applied') applied = true;
     } else {
       try {
-        const outcome = applyEventInternal(state, fields, req, { strict: false, notifications: addedNotifications });
+        const evFields = { ...fields };
+        const rawTarget = clean(evFields.target, 120);
+        if (rawTarget) {
+          if (rawTarget.toLowerCase() === 'latest' && !String(evFields.type || '').startsWith('friend_')) {
+            evFields.target = state.posts[0]?.id || rawTarget;
+          } else if (batchPostsByAlias.has(nameKey(rawTarget))) {
+            evFields.target = batchPostsByAlias.get(nameKey(rawTarget)).id;
+          } else if (batchCommentsByAlias.has(nameKey(rawTarget))) {
+            evFields.target = batchCommentsByAlias.get(nameKey(rawTarget));
+          }
+        }
+        const outcome = applyEventInternal(state, evFields, req, { strict: false, notifications: addedNotifications });
         if (outcome === 'skipped') skippedEvents += 1;
         else if (outcome === 'applied') applied = true;
       } catch {
@@ -1830,16 +2411,16 @@ export function buildFacebookTurnPrompt({
   return [
     '[赛博小手机 · Facebook 社交协议（对用户正文不可见）]',
     '1. 静默原则：当剧情未涉及刷 Facebook、发帖、评论、看主页或好友互动时，不要输出 <facebook> 数据块。',
-    '2. 触发原则：当收到 FB_ROUTE 或玩家在剧情中刷 Facebook / 发帖 / 评论 / 加好友时，请在正文最末尾附带完整的 <facebook>...</facebook> 数据块（若确实无新变化，输出 <facebook></facebook>）：',
-    '   - 支持竖线行语法（text 放在最后，换行用 \\n，外语可紧跟 ⟡自然中文翻译⟡）：',
-    '     <facebook>',
-    '     [profile | name=角色名 | bio=简介 | work=职业 | location=城市 | friends=true]',
-    '     [post | author=角色名 | time=2m | audience=public | location=地点 | feeling=心情 | text=English post⟡中文译文⟡]',
-    '     [comment | post=帖子ID | parent=可选父评论ID | author=角色名 | time=1m | text=Reply text⟡中文译文⟡]',
-    '     [event | type=like | actor=角色名 | target=帖子或评论ID]',
-    '     [relation-update | person=角色名 | friend=friends | following=true]',
-    '     </facebook>',
-    '   - 严禁以玩家身份发布 post / comment / event；profile 头像/封面若提供 URL 必须为 https://，否则省略。',
+    '2. 触发原则：当收到 FB_ROUTE 或玩家在剧情中刷 Facebook / 发帖 / 评论 / 加好友时，请在正文最末尾附带极简竖线行格式的 <facebook>...</facebook> 数据块（每行一条，无需写方括号和字段名；行内换行写 \\n，外语后可紧跟 ⟡自然中文翻译⟡）：',
+    '<facebook>',
+    'profile|角色姓名|职业或身份|所在城市|个人简介|friends',
+    'post|p1|作者姓名|5m|public|English post or dynamic⟡中文译文⟡|可选配图画面简述',
+    'comment|p1|评论人姓名|2m|Reply text⟡中文译文⟡',
+    'story|作者姓名|画面简述|快拍短句⟡中文译文⟡',
+    'like|点赞人姓名|p1',
+    'friend_request|申请人姓名',
+    '</facebook>',
+    '   - 严禁以玩家身份发布 post / comment / story / like；若确实无新变化，输出 <facebook></facebook>。',
     personaLine,
     '3. 当前 Facebook 社交摘要：',
     summaryLines,
@@ -1931,22 +2512,27 @@ export function buildStandaloneFacebookPrompt({
 
   const systemLines = [
     '你是「赛博小手机 · Facebook 社交」后台实时生成引擎。',
-    '只输出一个合法的 <facebook>...</facebook> 数据块，不要输出额外旁白、解释或外层 Markdown 代码块围栏。',
-    '若外语角色发帖或评论，鼓励在原文后紧跟 ⟡自然中文翻译⟡ 形成双语切换体验；行内换行请写成 \\n。',
+    '只输出一个 <facebook>...</facebook> 数据块，不要输出额外解释、前缀列表圆点（- 或 *）或 Markdown 代码块围栏。',
+    '若外语角色发帖或评论，鼓励在原文后紧跟 ⟡自然中文翻译⟡ 形成双语切换体验；同一条动态内换行请写成 \\n。',
   ];
 
   if (includeBuiltinFormat) {
     systemLines.push(
-      '严格遵守 Facebook v2 行协议（允许行类型：profile、profile-update、post、comment、event、relation-update）：',
-      '- [profile | name=姓名 | bio=简介 | work=职业 | location=地点 | friends=true]',
-      '- [post | author=姓名 | time=5m | audience=public | music=曲目 | people=同行人 | location=地点 | feeling=心情 | alt=配图画面描述 | text=正文内容⟡中文译文⟡]',
-      '- [comment | post=帖子ID | parent=可选父评论ID | author=姓名 | time=2m | text=评论内容⟡中文译文⟡]',
-      '- [event | type=like|share|friend_request|friend_accept | actor=姓名 | target=目标ID或viewer]',
-      '- [relation-update | person=姓名 | friend=none|incoming|outgoing|friends | following=true|false]',
-      '规则：',
-      '1. post 按从新到旧排列（系统会自动倒序压入保持最新在最前）；image 若无真实 https 链接请不要伪造假 URL，可用 image=画面简述 或仅写 alt。',
-      '2. 绝不要代替玩家（viewer）发帖、评论或触发 event。',
-      '3. 若当前无需任何新增内容，直接返回 <facebook></facebook>。'
+      '请直接使用以下极简竖线（|）逐行格式（无需写方括号和 key=，每行一条记录）：',
+      '<facebook>',
+      'profile|角色姓名|职业或身份|所在城市|个人简介|friends',
+      'post|p1|作者姓名|5m|public|动态正文内容⟡中文译文⟡|可选配图画面简述',
+      'comment|p1|评论人姓名|2m|评论内容⟡中文译文⟡|可选父评论ID',
+      'story|作者姓名|快拍画面简述|快拍短句⟡中文译文⟡',
+      'like|点赞人姓名|p1',
+      'share|转发人姓名|p1',
+      'friend_request|申请人姓名',
+      'friend_accept|通过人姓名',
+      '</facebook>',
+      '填写说明：',
+      '1. 新发动态第2列填临时编号（如 p1、p2），紧随其后的 comment|p1|... 和 like|...|p1 会自动挂载到该新动态下；若回复下方摘要里的已有动态，则直接填已有动态 ID（如 p_fb_1）。',
+      '2. post 按从新到旧排列；配图无需编造假网址，直接在第7列写一句画面简述即可渲染为精美场景卡片（无配图可省略第7列）。',
+      '3. 严禁代替玩家（viewer）发帖、评论或点赞；若确实无需新增任何内容，直接返回 <facebook></facebook>。'
     );
   }
 
@@ -1954,13 +2540,37 @@ export function buildStandaloneFacebookPrompt({
     systemLines.push(`\n【挂载的 Facebook 世界书规则】\n${String(worldbookText).trim()}`);
   }
 
-  let routeBlock = '';
-  try {
-    routeBlock = buildFacebookRoutePrompt(state, { ...req, kind });
-  } catch {
-    const header = buildFacebookCommandHeader(kind, req.target || '');
-    routeBlock = [`FB_ROUTE ${header}`, FACEBOOK_OUTPUT_INSTRUCTION].join('\n');
+  let targetLabel = req.target || '';
+  const focusLines = [];
+  if (kind === 'profile' && (req.personId || req.target)) {
+    const p = findFacebookPerson(state, req.personId || req.target);
+    targetLabel = p?.name || req.target || req.personId || '';
+    focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的 profile|... 与 1–3 条近期 post|... 动态。`);
+  } else if ((kind === 'post' || kind === 'comment' || kind === 'publish') && req.postId) {
+    const p = findFacebookPost(state, req.postId);
+    targetLabel = p?.id || req.postId;
+    if (p) {
+      const pAuthor = findFacebookPerson(state, p.author)?.name || p.author;
+      const pSnippet = clean(splitFacebookTranslation(p.text).original, 140) || '[图片动态]';
+      focusLines.push(`【目标动态 ID：${p.id}】作者：${pAuthor}｜内容：「${pSnippet}」`);
+      if (req.commentId) {
+        const foundC = findFacebookComment(p, req.commentId);
+        if (foundC?.row) {
+          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(splitFacebookTranslation(foundC.row.text).original, 120)}」——请用 comment|${p.id}|角色姓名|1m|回复内容|${foundC.row.id} 或同帖新评论与 like|角色姓名|${p.id} 作出自然互动回应！`);
+        }
+      } else {
+        focusLines.push(`请围绕动态 ${p.id} 生成 2–4 条自然的角色/好友 comment|${p.id}|... 评论与 like|角色姓名|${p.id} 点赞互动。`);
+      }
+    }
+  } else if (kind === 'relation' && (req.personId || req.target)) {
+    const p = findFacebookPerson(state, req.personId || req.target);
+    targetLabel = p?.name || req.target || req.personId || '';
+    focusLines.push(`【当前动作：与「${targetLabel}」的好友关系互动】如对方愿意通过申请，可输出 friend_accept|${targetLabel}。`);
+  } else {
+    focusLines.push('【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 2–4 条鲜活的 post|p1|... 动态，并为每条新动态搭配 1–3 条好友/路人 comment|p1|... 评论，可穿插 0–2 条 story|... 快拍或好友申请。');
   }
+
+  const routeHeader = `FB_ROUTE ${buildFacebookCommandHeader(kind, targetLabel)}`;
 
   const personaSnippet = clean(userPersona, 320);
   const summaryLines = buildFacebookMemorySummary(state);
@@ -1968,7 +2578,7 @@ export function buildStandaloneFacebookPrompt({
     ? [
         '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
         ...pendingItems,
-        '请务必针对上述对应 postId 输出自然的好友/角色 [comment | post=...] 与 [event | type=like ...] 互动回应，同时正常刷出新的 [post | ...] 动态！',
+        '请务必针对上述对应 postId 输出自然的好友/角色 comment|postId|... 与 like|角色姓名|postId 互动回应，同时正常刷出新的 post|p1|... 动态！',
       ].join('\n')
     : '';
 
@@ -1978,7 +2588,8 @@ export function buildStandaloneFacebookPrompt({
     `当前 Facebook 状态摘要：\n${summaryLines}`,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     pendingBlock,
-    routeBlock,
+    focusLines.join('\n'),
+    routeHeader,
   ]
     .filter(Boolean)
     .join('\n\n');

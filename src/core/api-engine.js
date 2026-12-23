@@ -15,52 +15,87 @@ export function detectCurrentChatSource(context) {
   return '';
 }
 
+const HOST_REASONING_EFFORT_SET = new Set(['auto', 'min', 'low', 'medium', 'high', 'max']);
+
+const REASONING_EFFORT_LABELS = {
+  follow: '跟随酒馆主设置',
+  auto: '自动 (auto)',
+  min: '最低 (min)',
+  low: '低 (low)',
+  medium: '中 (medium)',
+  high: '高 (high)',
+  max: '最高 (max)',
+};
+
+export function normalizeReasoningEffort(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return HOST_REASONING_EFFORT_SET.has(val) ? val : 'follow';
+}
+
+export function formatReasoningEffortLabel(raw) {
+  const key = normalizeReasoningEffort(raw);
+  return REASONING_EFFORT_LABELS[key] || REASONING_EFFORT_LABELS.follow;
+}
+
+function normalizePhoneApiMode(mode, customModel) {
+  if (mode === 'custom_model') return 'custom_model';
+  if (mode === 'proxy_preset') return String(customModel || '').trim() ? 'custom_model' : 'main';
+  return 'main';
+}
+
 /**
  * AI 助手独立算力路由：`aiApiConfig.mode === 'follow_phone'` 时跟随社交刷帖卡（`prefs.apiConfig`），
- * 否则使用 AI 专属卡（`prefs.aiApiConfig`）。绝不读取或存储任何 API Key。
+ * 若 AI 助手单独指定了非 `follow` 的思维强度，也可在跟随刷帖卡模型的同时覆盖思维强度。绝不读取或存储任何 API Key。
  */
 export function resolveAiApiConfig(prefs) {
+  const phoneModel = String(prefs?.apiConfig?.customModel || '');
+  const phoneEffort = normalizeReasoningEffort(prefs?.apiConfig?.reasoningEffort);
   const phone = {
-    mode: prefs?.apiConfig?.mode || 'main',
-    customModel: String(prefs?.apiConfig?.customModel || ''),
-    proxyPreset: String(prefs?.apiConfig?.proxyPreset || ''),
+    mode: normalizePhoneApiMode(prefs?.apiConfig?.mode, phoneModel),
+    customModel: phoneModel,
+    reasoningEffort: phoneEffort,
   };
   const ai = prefs?.aiApiConfig;
-  const aiMode = ai?.mode;
-  if (!ai || !aiMode || aiMode === 'follow_phone') {
-    return phone;
+  const aiModeRaw = ai?.mode;
+  const aiEffort = normalizeReasoningEffort(ai?.reasoningEffort);
+  if (!ai || !aiModeRaw || aiModeRaw === 'follow_phone') {
+    return {
+      ...phone,
+      reasoningEffort: aiEffort !== 'follow' ? aiEffort : phone.reasoningEffort,
+    };
   }
-  if (aiMode !== 'main' && aiMode !== 'custom_model' && aiMode !== 'proxy_preset') {
-    return phone;
-  }
+  const aiModel = String(ai.customModel || '');
+  const resolvedMode = normalizePhoneApiMode(aiModeRaw, aiModel);
   return {
-    mode: aiMode,
-    customModel: String(ai.customModel || ''),
-    proxyPreset: String(ai.proxyPreset || ''),
+    mode: resolvedMode,
+    customModel: aiModel,
+    reasoningEffort: aiEffort,
   };
 }
 
 export function describeAiApiConfig(aiApiConfig, phoneApiConfig) {
   const mode = aiApiConfig?.mode || 'follow_phone';
+  const aiEffort = normalizeReasoningEffort(aiApiConfig?.reasoningEffort);
   if (mode === 'follow_phone') {
-    return `跟随社交刷帖卡（${describeApiConfig(phoneApiConfig)}）`;
+    const baseDesc = describeApiConfig(phoneApiConfig);
+    if (aiEffort !== 'follow') {
+      return `跟随社交刷帖卡（${baseDesc}） · AI 专属思维强度：${formatReasoningEffortLabel(aiEffort)}`;
+    }
+    return `跟随社交刷帖卡（${baseDesc}）`;
   }
   return `AI 助手专属：${describeApiConfig(aiApiConfig)}`;
 }
 
 export function describeApiConfig(apiConfig) {
-  const mode = apiConfig?.mode || 'main';
+  const model = String(apiConfig?.customModel || '').trim();
+  const mode = normalizePhoneApiMode(apiConfig?.mode, model);
+  const effort = normalizeReasoningEffort(apiConfig?.reasoningEffort);
+  const effortSuffix = effort !== 'follow' ? ` · 思维强度：${formatReasoningEffortLabel(effort)}` : '';
   if (mode === 'custom_model') {
-    const model = (apiConfig?.customModel || '').trim();
-    return model ? `跟随主 API · 仅切换模型：${model}` : '跟随主 API · 仅切换模型（待填写模型名）';
+    const base = model ? `跟随主 API · 仅切换模型：${model}` : '跟随主 API · 仅切换模型（待填写模型名）';
+    return `${base}${effortSuffix}`;
   }
-  if (mode === 'proxy_preset') {
-    const preset = (apiConfig?.proxyPreset || '').trim();
-    const model = (apiConfig?.customModel || '').trim();
-    if (!preset) return '指定酒馆代理预设（待填写预设名）';
-    return model ? `代理预设：${preset} · 模型：${model}` : `代理预设：${preset}`;
-  }
-  return '完全跟随主 API 与主模型';
+  return `完全跟随主 API 与主模型${effortSuffix}`;
 }
 
 function flattenPromptsForHost(orderedPrompts) {
@@ -169,137 +204,124 @@ async function runViaHostMainModel(orderedPrompts, context, tavernHelper, sampli
   throw new Error('未检测到 SillyTavern 生成接口，请在真实酒馆页面中运行或检查主 API 连接。');
 }
 
-async function runViaConnectionManagerPreset(orderedPrompts, proxyPreset, context) {
-  const svc = context?.ConnectionManagerRequestService;
-  const profiles = context?.extensionSettings?.connectionManager?.profiles;
-  if (typeof svc?.sendRequest !== 'function' || !Array.isArray(profiles)) {
-    return null;
+/**
+ * Temporarily scopes SillyTavern's `chatCompletionSettings.reasoning_effort` (`oai_settings.reasoning_effort`)
+ * for the duration of a silent Cyber Phone generation without triggering settings save or altering main chat.
+ */
+async function withTemporaryReasoningEffort(context, rawReasoningEffort, asyncFn) {
+  const effort = normalizeReasoningEffort(rawReasoningEffort);
+  if (effort === 'follow') {
+    return asyncFn();
   }
-  const matched = profiles.find(
-    (profile) => profile && typeof profile.name === 'string' && profile.name.trim() === proxyPreset
-  );
-  if (!matched?.id) {
-    throw new Error(`在酒馆 Connection Manager 中未找到名为「${proxyPreset}」的预设，请检查预设名称是否一致。`);
+  const settings = context?.chatCompletionSettings && typeof context.chatCompletionSettings === 'object'
+    ? context.chatCompletionSettings
+    : null;
+  const domSelect = globalThis.document?.querySelector?.('#openai_reasoning_effort') || null;
+
+  const hadOwn = settings ? Object.prototype.hasOwnProperty.call(settings, 'reasoning_effort') : false;
+  const prevSettingVal = settings ? settings.reasoning_effort : undefined;
+  const prevDomVal = domSelect && typeof domSelect.value === 'string' ? domSelect.value : undefined;
+
+  if (settings) {
+    settings.reasoning_effort = effort;
   }
-  const res = await svc.sendRequest(matched.id, orderedPrompts, 1600);
-  return extractTextFromGenerationResult(res);
+  if (domSelect && prevDomVal !== undefined) {
+    domSelect.value = effort;
+  }
+
+  try {
+    return await asyncFn();
+  } finally {
+    if (settings) {
+      if (hadOwn) {
+        settings.reasoning_effort = prevSettingVal;
+      } else {
+        delete settings.reasoning_effort;
+      }
+    }
+    if (domSelect && prevDomVal !== undefined) {
+      domSelect.value = prevDomVal;
+    }
+  }
 }
 
 /**
- * 3-tier keyless background generation engine:
+ * 2-tier keyless background generation engine + per-card Reasoning Effort control:
  * 1) main: follow main SillyTavern API & model
  * 2) custom_model: follow main API, override model name only (via TavernHelper)
- * 3) proxy_preset: call named TavernHelper proxy_preset / ST Connection Manager profile
  */
 export async function runBackgroundGeneration({
   orderedPrompts,
-  apiConfig = { mode: 'main', customModel: '', proxyPreset: '' },
+  apiConfig = { mode: 'main', customModel: '', reasoningEffort: 'follow' },
   sampling = null,
   context = globalThis.SillyTavern?.getContext?.(),
   tavernHelper = globalThis.TavernHelper,
 } = {}) {
-  const mode = apiConfig?.mode || 'main';
   const customModel = String(apiConfig?.customModel || '').trim();
-  const proxyPreset = String(apiConfig?.proxyPreset || '').trim();
+  const mode = normalizePhoneApiMode(apiConfig?.mode, customModel);
+  const reasoningEffort = normalizeReasoningEffort(apiConfig?.reasoningEffort);
   const samplingPatch = buildSamplingPatch(sampling);
 
   try {
-    if (mode === 'main') {
-      return await runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
-    }
-
-    if (mode === 'custom_model') {
-      if (!customModel) {
-        throw new Error('请先填写要切换的模型名称（例如 gemini-2.5-flash 或 gpt-4o-mini）。');
-      }
-      if (typeof tavernHelper?.generateRaw !== 'function') {
-        throw new Error(
-          '“跟随主 API，仅切换模型名”需要酒馆助手（TavernHelper / JS-Slash-Runner）。当前未检测到 TavernHelper，请启用后再试，或切回“完全跟随主 API 与主模型” / “指定酒馆代理预设”。'
-        );
+    return await withTemporaryReasoningEffort(context, reasoningEffort, async () => {
+      if (mode === 'main') {
+        return runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
       }
 
-      const runCustomModelOnce = async (extraSampling) => {
-        const customApiBase = {
-          model: customModel,
-          ...(extraSampling || {}),
-        };
-        try {
-          const res = await tavernHelper.generateRaw({
-            ordered_prompts: orderedPrompts,
-            should_silence: true,
-            max_chat_history: 0,
-            custom_api: customApiBase,
-          });
-          return extractTextFromGenerationResult(res);
-        } catch (firstError) {
-          const detectedSource = detectCurrentChatSource(context);
-          if (detectedSource && shouldRetryCustomModelWithSource(firstError)) {
-            const retryRes = await tavernHelper.generateRaw({
+      if (mode === 'custom_model') {
+        if (!customModel) {
+          throw new Error('请先填写要切换的模型名称（例如 gemini-2.5-flash 或 gpt-4o-mini）。');
+        }
+        if (typeof tavernHelper?.generateRaw !== 'function') {
+          throw new Error(
+            '“跟随主 API，仅切换模型名”需要酒馆助手（TavernHelper / JS-Slash-Runner）。当前未检测到 TavernHelper，请启用后再试，或切回“完全跟随主 API 与主模型”。'
+          );
+        }
+
+        const runCustomModelOnce = async (extraSampling) => {
+          const customApiBase = {
+            model: customModel,
+            ...(extraSampling || {}),
+          };
+          try {
+            const res = await tavernHelper.generateRaw({
               ordered_prompts: orderedPrompts,
               should_silence: true,
               max_chat_history: 0,
-              custom_api: {
-                source: detectedSource,
-                model: customModel,
-                ...(extraSampling || {}),
-              },
+              custom_api: customApiBase,
             });
-            return extractTextFromGenerationResult(retryRes);
+            return extractTextFromGenerationResult(res);
+          } catch (firstError) {
+            const detectedSource = detectCurrentChatSource(context);
+            if (detectedSource && shouldRetryCustomModelWithSource(firstError)) {
+              const retryRes = await tavernHelper.generateRaw({
+                ordered_prompts: orderedPrompts,
+                should_silence: true,
+                max_chat_history: 0,
+                custom_api: {
+                  source: detectedSource,
+                  model: customModel,
+                  ...(extraSampling || {}),
+                },
+              });
+              return extractTextFromGenerationResult(retryRes);
+            }
+            throw firstError;
           }
-          throw firstError;
-        }
-      };
-
-      if (samplingPatch) {
-        try {
-          return await runCustomModelOnce(samplingPatch);
-        } catch {
-          return await runCustomModelOnce(null);
-        }
-      }
-      return await runCustomModelOnce(null);
-    }
-
-    if (mode === 'proxy_preset') {
-      if (!proxyPreset) {
-        throw new Error('请先填写酒馆代理预设名称（Proxy Preset / Connection Profile）。');
-      }
-      if (typeof tavernHelper?.generateRaw === 'function') {
-        const baseCustomApi = {
-          proxy_preset: proxyPreset,
-          ...(customModel ? { model: customModel } : {}),
         };
+
         if (samplingPatch) {
           try {
-            const resWithSampling = await tavernHelper.generateRaw({
-              ordered_prompts: orderedPrompts,
-              should_silence: true,
-              max_chat_history: 0,
-              custom_api: { ...baseCustomApi, ...samplingPatch },
-            });
-            return extractTextFromGenerationResult(resWithSampling);
+            return await runCustomModelOnce(samplingPatch);
           } catch {
-            // Retry without sampling parameters to avoid breaking hosts that disallow extra custom_api keys
+            return await runCustomModelOnce(null);
           }
         }
-        const res = await tavernHelper.generateRaw({
-          ordered_prompts: orderedPrompts,
-          should_silence: true,
-          max_chat_history: 0,
-          custom_api: baseCustomApi,
-        });
-        return extractTextFromGenerationResult(res);
+        return runCustomModelOnce(null);
       }
 
-      const cmText = await runViaConnectionManagerPreset(orderedPrompts, proxyPreset, context);
-      if (cmText !== null) return cmText;
-
-      throw new Error(
-        '“指定酒馆代理预设”需要酒馆助手（TavernHelper）或 SillyTavern Connection Manager。当前环境均未检测到，请先启用对应功能或切回主模型。'
-      );
-    }
-
-    return await runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
+      return runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
+    });
   } catch (error) {
     const safeMsg = redactSensitiveText(error instanceof Error ? error.message : String(error));
     throw new Error(safeMsg || '后台刷帖生成失败');

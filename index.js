@@ -2222,11 +2222,11 @@ function createUICallbacks() {
         apiConfig: {
           mode: apiConfig?.mode || 'main',
           customModel: String(apiConfig?.customModel || '').trim(),
-          proxyPreset: String(apiConfig?.proxyPreset || '').trim(),
+          reasoningEffort: String(apiConfig?.reasoningEffort || 'follow').trim(),
         },
       });
       setStatusBanner(`刷帖模型配置已保存：${describeApiConfig(runtimeState.prefs.apiConfig)}`, 'success', 3500);
-      notifyIsland('刷帖模型已保存', 'success');
+      notifyIsland('刷帖模型与思维强度已保存', 'success');
       renderAll();
     },
 
@@ -3629,12 +3629,12 @@ function createUICallbacks() {
         aiApiConfig: {
           mode: aiApiConfig?.mode || 'follow_phone',
           customModel: String(aiApiConfig?.customModel || '').trim(),
-          proxyPreset: String(aiApiConfig?.proxyPreset || '').trim(),
+          reasoningEffort: String(aiApiConfig?.reasoningEffort || 'follow').trim(),
         },
       });
       const summary = describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig);
       setStatusBanner(`AI 助手模型配置已保存：${summary}`, 'success', 3500);
-      notifyIsland('AI 助手模型已保存', 'success');
+      notifyIsland('AI 助手模型与思维强度已保存', 'success');
       renderAll();
     },
 
@@ -3645,7 +3645,7 @@ function createUICallbacks() {
         aiApiConfig: {
           mode: candidate?.mode || 'follow_phone',
           customModel: String(candidate?.customModel || ''),
-          proxyPreset: String(candidate?.proxyPreset || ''),
+          reasoningEffort: String(candidate?.reasoningEffort || 'follow'),
         },
       });
       setStatusBanner('正在测试 AI 助手模型连通性…', 'info', 0);

@@ -738,8 +738,15 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-homebar {
   flex: 0 0 auto;
-  height: calc(18px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: env(safe-area-inset-bottom, 0px);
+  min-height: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-homebar__pill,
+#st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-homebar::before {
+  display: none !important;
 }
 
 /* ==========================================================================

@@ -88,8 +88,9 @@ const VALID_LANGUAGES = new Set(['zh', 'en']);
 const VALID_SHELL_MODES = new Set(['auto', 'floating', 'fullscreen']);
 const VALID_SCOPES = new Set(['per_character', 'all']);
 const VALID_REFRESH_TRIGGER_MODES = new Set(['manual_only', 'auto_on_post']);
-const VALID_API_MODES = new Set(['main', 'custom_model', 'proxy_preset']);
-const VALID_AI_API_MODES = new Set(['follow_phone', 'main', 'custom_model', 'proxy_preset']);
+const VALID_API_MODES = new Set(['main', 'custom_model']);
+const VALID_AI_API_MODES = new Set(['follow_phone', 'main', 'custom_model']);
+export const VALID_REASONING_EFFORTS = new Set(['follow', 'auto', 'min', 'low', 'medium', 'high', 'max']);
 export const DESKTOP_TOGGLEABLE_APPS = Object.freeze(['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai']);
 const VALID_AI_BRANDS = new Set(['chatgpt', 'gemini']);
 const VALID_VERIFY_TYPES = new Set(['gold_v', 'red_v', 'blue_v', 'none']);
@@ -147,12 +148,12 @@ export function createDefaultPrefs() {
     apiConfig: {
       mode: 'main',
       customModel: '',
-      proxyPreset: '',
+      reasoningEffort: 'follow',
     },
     aiApiConfig: {
       mode: 'follow_phone',
       customModel: '',
-      proxyPreset: '',
+      reasoningEffort: 'follow',
     },
     memoryConfig: createDefaultMemoryConfig(),
   };
@@ -180,9 +181,22 @@ export function sanitizePrefs(raw) {
   }
 
   const apiRaw = isPlainObject(raw.apiConfig) ? raw.apiConfig : {};
-  const apiMode = VALID_API_MODES.has(apiRaw.mode) ? apiRaw.mode : 'main';
+  const apiCustomModel = clampString(apiRaw.customModel, 120, '');
+  const apiMode = apiRaw.mode === 'proxy_preset'
+    ? (apiCustomModel ? 'custom_model' : 'main')
+    : (VALID_API_MODES.has(apiRaw.mode) ? apiRaw.mode : 'main');
+  const apiReasoningEffort = VALID_REASONING_EFFORTS.has(apiRaw.reasoningEffort)
+    ? apiRaw.reasoningEffort
+    : 'follow';
+
   const aiApiRaw = isPlainObject(raw.aiApiConfig) ? raw.aiApiConfig : {};
-  const aiApiMode = VALID_AI_API_MODES.has(aiApiRaw.mode) ? aiApiRaw.mode : 'follow_phone';
+  const aiCustomModel = clampString(aiApiRaw.customModel, 120, '');
+  const aiApiMode = aiApiRaw.mode === 'proxy_preset'
+    ? (aiCustomModel ? 'custom_model' : 'main')
+    : (VALID_AI_API_MODES.has(aiApiRaw.mode) ? aiApiRaw.mode : 'follow_phone');
+  const aiReasoningEffort = VALID_REASONING_EFFORTS.has(aiApiRaw.reasoningEffort)
+    ? aiApiRaw.reasoningEffort
+    : 'follow';
 
   return {
     theme: VALID_THEMES.has(raw.theme) ? raw.theme : defaults.theme,
@@ -197,13 +211,13 @@ export function sanitizePrefs(raw) {
     injectMainContext: raw.injectMainContext !== false,
     apiConfig: {
       mode: apiMode,
-      customModel: clampString(apiRaw.customModel, 120, ''),
-      proxyPreset: clampString(apiRaw.proxyPreset, 120, ''),
+      customModel: apiCustomModel,
+      reasoningEffort: apiReasoningEffort,
     },
     aiApiConfig: {
       mode: aiApiMode,
-      customModel: clampString(aiApiRaw.customModel, 120, ''),
-      proxyPreset: clampString(aiApiRaw.proxyPreset, 120, ''),
+      customModel: aiCustomModel,
+      reasoningEffort: aiReasoningEffort,
     },
     memoryConfig: sanitizeMemoryConfig(raw.memoryConfig),
   };

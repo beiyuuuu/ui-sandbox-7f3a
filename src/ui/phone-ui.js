@@ -356,14 +356,18 @@ export function createCyberPhoneUI(callbacks) {
         },
         enabledScope: oneOf(prefs.enabledScope, ['per_character', 'all'], 'per_character'),
         apiConfig: {
-          mode: oneOf(api.mode, ['main', 'custom_model', 'proxy_preset'], 'main'),
+          mode: api.mode === 'proxy_preset'
+            ? (str(api.customModel).trim() ? 'custom_model' : 'main')
+            : oneOf(api.mode, ['main', 'custom_model'], 'main'),
           customModel: str(api.customModel),
-          proxyPreset: str(api.proxyPreset),
+          reasoningEffort: oneOf(api.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
         },
         aiApiConfig: {
-          mode: oneOf(aiApi.mode, ['follow_phone', 'main', 'custom_model', 'proxy_preset'], 'follow_phone'),
+          mode: aiApi.mode === 'proxy_preset'
+            ? (str(aiApi.customModel).trim() ? 'custom_model' : 'main')
+            : oneOf(aiApi.mode, ['follow_phone', 'main', 'custom_model'], 'follow_phone'),
           customModel: str(aiApi.customModel),
-          proxyPreset: str(aiApi.proxyPreset),
+          reasoningEffort: oneOf(aiApi.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
         },
         memoryConfig: {
           historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 50),
@@ -1667,20 +1671,22 @@ export function createCyberPhoneUI(callbacks) {
   }
   function saveApi() {
     const d = { ...getApiDraft() };
-    d.customModel = d.customModel.trim();
-    d.proxyPreset = d.proxyPreset.trim();
+    d.customModel = str(d.customModel).trim();
+    d.reasoningEffort = oneOf(d.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+    delete d.proxyPreset;
     vm.prefs.apiConfig = { ...d };
     ui.apiDraft = { ...d };
     ui.apiDirty = false;
     paint(true);
     emit('onSaveApiConfig', d);
-    notifyIsland('刷帖模型设置已保存', 'success');
+    notifyIsland('刷帖模型与思维强度已保存', 'success');
   }
   async function testApi() {
     if (ui.pending.test) return;
     const d = { ...getApiDraft() };
-    d.customModel = d.customModel.trim();
-    d.proxyPreset = d.proxyPreset.trim();
+    d.customModel = str(d.customModel).trim();
+    d.reasoningEffort = oneOf(d.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+    delete d.proxyPreset;
     ui.pending.test = true;
     ui.apiTest = null;
     paint(true);
@@ -1705,20 +1711,22 @@ export function createCyberPhoneUI(callbacks) {
   }
   function saveAiApi() {
     const d = { ...getAiApiDraft() };
-    d.customModel = d.customModel.trim();
-    d.proxyPreset = d.proxyPreset.trim();
+    d.customModel = str(d.customModel).trim();
+    d.reasoningEffort = oneOf(d.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+    delete d.proxyPreset;
     vm.prefs.aiApiConfig = { ...d };
     ui.aiApiDraft = { ...d };
     ui.aiApiDirty = false;
     paint(true);
     emit('onSaveAiApiConfig', d);
-    notifyIsland('AI 助手模型设置已保存', 'success');
+    notifyIsland('AI 助手模型与思维强度已保存', 'success');
   }
   async function testAiApi() {
     if (ui.pending.aiTest) return;
     const d = { ...getAiApiDraft() };
-    d.customModel = d.customModel.trim();
-    d.proxyPreset = d.proxyPreset.trim();
+    d.customModel = str(d.customModel).trim();
+    d.reasoningEffort = oneOf(d.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+    delete d.proxyPreset;
     ui.pending.aiTest = true;
     ui.aiApiTest = null;
     paint(true);
@@ -5823,85 +5831,86 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   /* ---------------------------- 钱包（API 与算力中心） ---------------------------- */
+  const REASONING_EFFORT_CHOICES = [
+    { value: 'follow', label: '跟随主设置', aiLabel: '跟随刷帖卡/主设', desc: '不覆盖思维强度，完全沿用上层当前设置。' },
+    { value: 'auto', label: '自动', aiLabel: '自动', desc: '交由模型自决（Claude/OpenAI 不额外强开长思考，最快最省）。' },
+    { value: 'min', label: '最低', aiLabel: '最低', desc: '极速浅层思考（Claude 1024t / Gemini Minimal / OpenAI Low），刷帖推荐。' },
+    { value: 'low', label: '低', aiLabel: '低', desc: '轻量思考（约 10% 预算），兼顾网感细节与出字速度。' },
+    { value: 'medium', label: '中', aiLabel: '中', desc: '均衡思考（约 25% 预算），适合多人互动或长帖楼中楼。' },
+    { value: 'high', label: '高', aiLabel: '高', desc: '深度推理（约 50% 预算），适合复杂暗线或 AI 助手深聊。' },
+    { value: 'max', label: '最高', aiLabel: '最高', desc: '满配推理预算，耗时与思考 Token 消耗较高。' },
+  ];
+  function shortEffortBadge(rawEffort) {
+    const val = oneOf(rawEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+    if (val === 'follow') return '';
+    const hit = REASONING_EFFORT_CHOICES.find((c) => c.value === val);
+    return hit ? `思维：${hit.label} (${val})` : '';
+  }
+
   function describeAiApiCard(aiApi) {
-    const mode = oneOf(aiApi && aiApi.mode, ['follow_phone', 'main', 'custom_model', 'proxy_preset'], 'follow_phone');
     const customModel = str(aiApi && aiApi.customModel).trim();
-    const proxyPreset = str(aiApi && aiApi.proxyPreset).trim();
+    const rawMode = aiApi && aiApi.mode === 'proxy_preset'
+      ? (customModel ? 'custom_model' : 'main')
+      : (aiApi && aiApi.mode);
+    const mode = oneOf(rawMode, ['follow_phone', 'main', 'custom_model'], 'follow_phone');
+    const effortTag = shortEffortBadge(aiApi && aiApi.reasoningEffort);
     const brandLabel = vm.desktop.aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
     if (mode === 'main') {
       return {
         mode,
         title: `${brandLabel} 主连直通卡`,
-        kicker: '直接沿用酒馆主 API 与主模型',
+        kicker: effortTag ? `沿用酒馆主连接 · ${effortTag}` : '直接沿用酒馆主 API 与主模型',
         targetCaption: 'AI 助手当前路由',
-        targetValue: '跟随酒馆当前主模型',
+        targetValue: effortTag ? `跟随酒馆主模型 · ${effortTag}` : '跟随酒馆当前主模型',
         summary: '独立跟随主 API',
       };
     }
     if (mode === 'custom_model') {
+      const baseTarget = customModel || '未填模型名（将回退主模型）';
       return {
         mode,
         title: `${brandLabel} 独立模型卡`,
-        kicker: '沿用主连接 · 独立切换模型',
+        kicker: effortTag ? `沿用主连接 · ${effortTag}` : '沿用主连接 · 独立切换模型',
         targetCaption: 'AI 助手分流模型',
-        targetValue: customModel || '未填模型名（将回退主模型）',
+        targetValue: effortTag ? `${baseTarget} · ${effortTag}` : baseTarget,
         summary: `独立模型 · ${customModel || '待填模型名'}`,
       };
     }
-    if (mode === 'proxy_preset') {
-      return {
-        mode,
-        title: `${brandLabel} 代理预设卡`,
-        kicker: 'AI 助手独享酒馆代理预设通道',
-        targetCaption: 'AI 助手代理预设',
-        targetValue: proxyPreset
-          ? (customModel ? `${proxyPreset} · ${customModel}` : proxyPreset)
-          : '未指定代理预设名',
-        summary: `代理预设 · ${proxyPreset || '待填预设名'}`,
-      };
-    }
+    const phoneCard = describeApiCard(getApiDraft());
     return {
       mode: 'follow_phone',
       title: `${brandLabel} 随行卡`,
-      kicker: '自动跟随「社交刷帖算力卡」配置',
+      kicker: effortTag ? `跟随刷帖卡模型 · AI 专属${effortTag}` : '自动跟随「社交刷帖算力卡」配置',
       targetCaption: 'AI 助手当前路由',
-      targetValue: describeApiCard(getApiDraft()).targetValue,
+      targetValue: effortTag ? `${phoneCard.targetValue}（AI ${effortTag}）` : phoneCard.targetValue,
       summary: '跟随社交刷帖卡',
     };
   }
 
   function describeApiCard(api) {
-    const mode = oneOf(api && api.mode, ['main', 'custom_model', 'proxy_preset'], 'main');
     const customModel = str(api && api.customModel).trim();
-    const proxyPreset = str(api && api.proxyPreset).trim();
+    const rawMode = api && api.mode === 'proxy_preset'
+      ? (customModel ? 'custom_model' : 'main')
+      : (api && api.mode);
+    const mode = oneOf(rawMode, ['main', 'custom_model'], 'main');
+    const effortTag = shortEffortBadge(api && api.reasoningEffort);
     if (mode === 'custom_model') {
+      const baseTarget = customModel || '未填模型名（将回退主模型）';
       return {
         mode,
         title: '轻量模型分流卡',
-        kicker: '沿用主连接 · 独立切换模型',
+        kicker: effortTag ? `沿用主连接 · ${effortTag}` : '沿用主连接 · 独立切换模型',
         targetCaption: '当前分流模型',
-        targetValue: customModel || '未填模型名（将回退主模型）',
+        targetValue: effortTag ? `${baseTarget} · ${effortTag}` : baseTarget,
         summary: `轻量模型分流卡 · ${customModel || '待填模型名'}`,
-      };
-    }
-    if (mode === 'proxy_preset') {
-      return {
-        mode,
-        title: '代理预设黑卡',
-        kicker: '独立通道 · 不干扰线下正文',
-        targetCaption: '酒馆代理预设',
-        targetValue: proxyPreset
-          ? (customModel ? `${proxyPreset} · ${customModel}` : proxyPreset)
-          : '未指定代理预设名',
-        summary: `代理预设黑卡 · ${proxyPreset || '待填预设名'}`,
       };
     }
     return {
       mode: 'main',
       title: '主连接直通卡',
-      kicker: '与主剧情共用酒馆主 API',
+      kicker: effortTag ? `共用酒馆主 API · ${effortTag}` : '与主剧情共用酒馆主 API',
       targetCaption: '当前刷帖路由',
-      targetValue: '跟随酒馆当前主模型',
+      targetValue: effortTag ? `跟随酒馆主模型 · ${effortTag}` : '跟随酒馆当前主模型',
       summary: '主连接直通卡 · 跟随主 API 与主模型',
     };
   }
@@ -6023,13 +6032,39 @@ export function createCyberPhoneUI(callbacks) {
       h('span', { class: 'st-cp-wallet-pass__security', text: '零密钥 · 仅记路由名' }))));
 
     const catalog = getMergedCatalog();
+    const buildReasoningEffortRow = ({ target, draftObj, setDirty, focusPrefix }) => {
+      const curEffort = oneOf(draftObj.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow');
+      const curMeta = REASONING_EFFORT_CHOICES.find((c) => c.value === curEffort) || REASONING_EFFORT_CHOICES[0];
+      return h('div', { class: 'st-cp-row st-cp-row--stack', 'data-cp-effort-group': target },
+        h('span', { class: 'st-cp-row__label', text: '思维强度（Reasoning Effort）' }),
+        h('div', { class: 'st-cp-mem-depths', role: 'radiogroup', 'aria-label': '选择思维强度' },
+          ...REASONING_EFFORT_CHOICES.map((opt) => {
+            const active = opt.value === curEffort;
+            return h('button', {
+              type: 'button',
+              role: 'radio',
+              'aria-checked': active ? 'true' : 'false',
+              class: `st-cp-chip${active ? ' is-active' : ''}`,
+              'data-cp-focus': `${focusPrefix}-effort:${opt.value}`,
+              onclick: () => {
+                if (draftObj.reasoningEffort === opt.value) return;
+                draftObj.reasoningEffort = opt.value;
+                setDirty();
+                if (target === 'ai') ui.aiApiTest = null;
+                else ui.apiTest = null;
+                paint(true);
+              },
+            }, target === 'ai' ? opt.aiLabel : opt.label);
+          })),
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: `${curMeta.desc} 仅在小手机发起后台请求瞬间临时生效，绝不改动酒馆正文的思维强度。`,
+        }));
+    };
+
     const buildCatalogPickers = ({ target, draftObj, setDirty, describeFn, focusPrefix }) => {
       const isFetching = target === 'ai' ? ui.pending.catalogAi : ui.pending.catalogPhone;
-      const presetVal = str(draftObj.proxyPreset).trim();
-      const availPresets = catalog.proxyPresets;
-      const availModels = (draftObj.mode === 'proxy_preset' && presetVal && arr(catalog.byPreset[presetVal]).length)
-        ? catalog.byPreset[presetVal]
-        : catalog.models;
+      const availModels = catalog.models;
 
       const fieldWithBtn = (key, label, placeholder, btnText, btnFocus, onFetch) => {
         const el = h('input', {
@@ -6047,7 +6082,7 @@ export function createCyberPhoneUI(callbacks) {
           const targetEl = refs.screen && refs.screen.querySelector('.st-cp-wallet-pass__target');
           if (targetEl) targetEl.textContent = describeFn(draftObj).targetValue;
           setDirty();
-          if ((key === 'customModel' && availModels.length) || (key === 'proxyPreset' && availPresets.length)) {
+          if (key === 'customModel' && availModels.length) {
             paint(true);
           }
         });
@@ -6064,47 +6099,6 @@ export function createCyberPhoneUI(callbacks) {
           el);
       };
 
-      const renderPresetList = () => {
-        if (!availPresets.length) return null;
-        const open = ui.presetListOpen[target] !== false;
-        const cur = str(draftObj.proxyPreset).trim();
-        const q = cur.toLowerCase();
-        const list = (q && !availPresets.includes(cur))
-          ? availPresets.filter((p) => p.toLowerCase().includes(q))
-          : availPresets;
-        return h('div', { class: 'st-cp-catalog', 'data-cp-catalog': `${target}-presets` },
-          h('button', {
-            type: 'button',
-            class: 'st-cp-catalog__head',
-            'aria-expanded': open ? 'true' : 'false',
-            'data-cp-focus': `${focusPrefix}-presets-toggle`,
-            onclick: () => { ui.presetListOpen[target] = !open; paint(true); },
-          },
-          h('span', { text: `已读取 ${availPresets.length} 个代理预设` }),
-          h('span', { class: 'st-cp-catalog__toggle', text: open ? '收起' : '展开选择' })),
-          open ? h('div', { class: 'st-cp-catalog__list', role: 'listbox', 'aria-label': '选择酒馆代理预设' },
-            list.length
-              ? list.map((pName) => {
-                const selected = pName === cur;
-                return h('button', {
-                  type: 'button',
-                  role: 'option',
-                  'aria-selected': selected ? 'true' : 'false',
-                  class: `st-cp-catalog__item${selected ? ' is-selected' : ''}`,
-                  'data-cp-focus': `${focusPrefix}-pick-preset:${pName}`,
-                  onclick: () => {
-                    draftObj.proxyPreset = pName;
-                    setDirty();
-                    paint(true);
-                    fetchApiCatalog(target, { proxyPreset: pName, forceRefresh: true, kind: 'models' });
-                  },
-                },
-                h('span', { class: 'st-cp-catalog__name', text: pName }),
-                selected ? h('span', { class: 'st-cp-catalog__check', 'aria-hidden': 'true' }, icon('check')) : null);
-              })
-              : h('div', { class: 'st-cp-wb-empty', text: '没有匹配的预设名，将使用当前手输名称' })) : null);
-      };
-
       const renderModelList = () => {
         if (!availModels.length) return null;
         const open = ui.modelListOpen[target] !== false;
@@ -6113,9 +6107,7 @@ export function createCyberPhoneUI(callbacks) {
         const list = (q && !availModels.includes(cur))
           ? availModels.filter((m) => m.toLowerCase().includes(q))
           : availModels;
-        const srcHint = draftObj.mode === 'proxy_preset' && presetVal && arr(catalog.byPreset[presetVal]).length
-          ? `（来自预设「${presetVal}」）`
-          : (catalog.source ? `（${catalog.source}）` : '');
+        const srcHint = catalog.source ? `（${catalog.source}）` : '';
         return h('div', { class: 'st-cp-catalog', 'data-cp-catalog': `${target}-models` },
           h('button', {
             type: 'button',
@@ -6149,28 +6141,7 @@ export function createCyberPhoneUI(callbacks) {
       };
 
       const out = [];
-      if (draftObj.mode === 'proxy_preset') {
-        out.push(fieldWithBtn(
-          'proxyPreset',
-          '代理预设名',
-          '酒馆里保存的代理预设名称',
-          '读取预设',
-          `${focusPrefix}-fetch-presets`,
-          () => fetchApiCatalog(target, { proxyPreset: '', forceRefresh: true, kind: 'presets' }),
-        ));
-        const pList = renderPresetList();
-        if (pList) out.push(pList);
-        out.push(fieldWithBtn(
-          'customModel',
-          '模型名（可选）',
-          '留空则用预设默认模型，也可拉取选择',
-          '拉取模型',
-          `${focusPrefix}-fetch-models`,
-          () => fetchApiCatalog(target, { proxyPreset: str(draftObj.proxyPreset).trim(), forceRefresh: true, kind: 'models' }),
-        ));
-        const mList = renderModelList();
-        if (mList) out.push(mList);
-      } else if (draftObj.mode === 'custom_model') {
+      if (draftObj.mode === 'custom_model') {
         out.push(fieldWithBtn(
           'customModel',
           target === 'ai' ? 'AI 助手模型名' : '模型名',
@@ -6214,12 +6185,17 @@ export function createCyberPhoneUI(callbacks) {
         radioRow('ai-api:follow_phone', '跟随社交刷帖卡', '与微博/微信/X 等社交 App 共用同一套刷帖模型配置。', aiApi.mode === 'follow_phone', pickAiMode('follow_phone')),
         radioRow('ai-api:main', '跟随酒馆主 API 与主模型', '无视社交刷帖卡分流，直接用酒馆当前主力大模型陪聊/写人设。', aiApi.mode === 'main', pickAiMode('main')),
         radioRow('ai-api:custom_model', '跟随主 API，单独换模型', '沿用酒馆主 API 连接，但为 AI 助手指定单独模型名（需要酒馆助手）。', aiApi.mode === 'custom_model', pickAiMode('custom_model')),
-        radioRow('ai-api:proxy_preset', '单独指定酒馆代理预设', '为 AI 助手单独指定一个已保存的酒馆代理预设。', aiApi.mode === 'proxy_preset', pickAiMode('proxy_preset')),
         ...buildCatalogPickers({
           target: 'ai',
           draftObj: aiApi,
           setDirty: markAiDirty,
           describeFn: describeAiApiCard,
+          focusPrefix: 'ai-api',
+        }),
+        buildReasoningEffortRow({
+          target: 'ai',
+          draftObj: aiApi,
+          setDirty: markAiDirty,
           focusPrefix: 'ai-api',
         }),
       ];
@@ -6231,7 +6207,7 @@ export function createCyberPhoneUI(callbacks) {
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', disabled: ui.pending.aiTest ? true : null, 'data-cp-focus': 'ai-api-test', onclick: testAiApi }, ui.pending.aiTest ? '测试中…' : '测一下连通性'),
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'ai-api-save', onclick: saveAiApi }, '保存'))));
       if (aiTestLine) aiRows.push(aiTestLine);
-      formGroup = group(`AI 助手专属路由（${brandLabel}）`, aiRows, '可一键拉取模型列表点选，也可直接手输模型名；绝不保存任何 API 密钥。');
+      formGroup = group(`AI 助手专属路由（${brandLabel}）`, aiRows, '可一键拉取模型列表点选或单独设定思维强度；绝不保存任何 API 密钥。');
     } else {
       const markPhoneDirty = () => {
         if (!ui.apiDirty) {
@@ -6261,12 +6237,17 @@ export function createCyberPhoneUI(callbacks) {
       const apiRows = [
         radioRow('api:main', '完全跟随主 API 与主模型', '刷帖和正文共用同一个连接和模型，最省心。', api.mode === 'main', pickMode('main')),
         radioRow('api:custom_model', '跟随主 API，仅切换模型名', '沿用当前 API 连接，只把刷帖换成另一个模型（比如更快更便宜的）。需要安装酒馆助手。', api.mode === 'custom_model', pickMode('custom_model')),
-        radioRow('api:proxy_preset', '指定酒馆代理预设', '用酒馆里已保存的代理预设单独刷帖，不影响正文对话。', api.mode === 'proxy_preset', pickMode('proxy_preset')),
         ...buildCatalogPickers({
           target: 'phone',
           draftObj: api,
           setDirty: markPhoneDirty,
           describeFn: describeApiCard,
+          focusPrefix: 'api',
+        }),
+        buildReasoningEffortRow({
+          target: 'phone',
+          draftObj: api,
+          setDirty: markPhoneDirty,
           focusPrefix: 'api',
         }),
       ];
@@ -6278,7 +6259,7 @@ export function createCyberPhoneUI(callbacks) {
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', disabled: ui.pending.test ? true : null, 'data-cp-focus': 'api-test', onclick: testApi }, ui.pending.test ? '测试中…' : '测一下连通性'),
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', 'data-cp-focus': 'api-save', onclick: saveApi }, '保存'))));
       if (testLine) apiRows.push(testLine);
-      formGroup = group('算力与刷帖模型路由', apiRows, '支持拉取主连接或指定代理预设下的可用模型列表，也保留手动输入兜底。');
+      formGroup = group('算力与刷帖模型路由', apiRows, '支持拉取主连接下的可用模型列表并单独调节刷帖思维强度，也保留手动输入兜底。');
     }
 
     const presetJumpRow = h('button', {

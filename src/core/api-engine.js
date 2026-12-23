@@ -159,6 +159,34 @@ function buildSamplingPatch(sampling) {
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
+/**
+ * When SillyTavern-Horae is loaded in the host window, its `CHAT_COMPLETION_PROMPT_READY`
+ * listener (`onPromptReady`) injects `<horae>` tag instructions on real non-dryRun requests
+ * unless it sees Horae's own internal no-context marker `[HORAE_INTERNAL:NO_CONTEXT_INJECTION:...]`.
+ * Horae strips that marker cleanly and skips injection. Only attach when `globalThis.Horae` exists
+ * so users without Horae never send the marker string to the LLM.
+ */
+export function attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts, globalObj = globalThis) {
+  if (!globalObj?.Horae || !Array.isArray(orderedPrompts) || orderedPrompts.length === 0) {
+    return orderedPrompts;
+  }
+  const cloned = orderedPrompts.map((m) => (m && typeof m === 'object' ? { ...m } : m));
+  let targetIdx = cloned.findIndex((m) => m && m.role === 'system' && typeof m.content === 'string');
+  if (targetIdx < 0) {
+    targetIdx = cloned.findIndex((m) => m && typeof m.content === 'string');
+  }
+  if (
+    targetIdx >= 0
+    && !cloned[targetIdx].content.includes('[HORAE_INTERNAL:NO_CONTEXT_INJECTION:')
+  ) {
+    cloned[targetIdx] = {
+      ...cloned[targetIdx],
+      content: `${cloned[targetIdx].content}\n[HORAE_INTERNAL:NO_CONTEXT_INJECTION:cp]`,
+    };
+  }
+  return cloned;
+}
+
 async function runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch = null) {
   if (typeof tavernHelper?.generateRaw === 'function') {
     if (samplingPatch) {
@@ -261,11 +289,12 @@ export async function runBackgroundGeneration({
   const mode = normalizePhoneApiMode(apiConfig?.mode, customModel);
   const reasoningEffort = normalizeReasoningEffort(apiConfig?.reasoningEffort);
   const samplingPatch = buildSamplingPatch(sampling);
+  const safePrompts = attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts);
 
   try {
     return await withTemporaryReasoningEffort(context, reasoningEffort, async () => {
       if (mode === 'main') {
-        return runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
+        return runViaHostMainModel(safePrompts, context, tavernHelper, samplingPatch);
       }
 
       if (mode === 'custom_model') {
@@ -285,7 +314,7 @@ export async function runBackgroundGeneration({
           };
           try {
             const res = await tavernHelper.generateRaw({
-              ordered_prompts: orderedPrompts,
+              ordered_prompts: safePrompts,
               should_silence: true,
               max_chat_history: 0,
               custom_api: customApiBase,
@@ -295,7 +324,7 @@ export async function runBackgroundGeneration({
             const detectedSource = detectCurrentChatSource(context);
             if (detectedSource && shouldRetryCustomModelWithSource(firstError)) {
               const retryRes = await tavernHelper.generateRaw({
-                ordered_prompts: orderedPrompts,
+                ordered_prompts: safePrompts,
                 should_silence: true,
                 max_chat_history: 0,
                 custom_api: {
@@ -320,7 +349,7 @@ export async function runBackgroundGeneration({
         return runCustomModelOnce(null);
       }
 
-      return runViaHostMainModel(orderedPrompts, context, tavernHelper, samplingPatch);
+      return runViaHostMainModel(safePrompts, context, tavernHelper, samplingPatch);
     });
   } catch (error) {
     const safeMsg = redactSensitiveText(error instanceof Error ? error.message : String(error));

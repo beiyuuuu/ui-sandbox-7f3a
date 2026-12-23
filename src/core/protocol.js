@@ -279,7 +279,7 @@ function normalizePost(raw, fallbackIndex = 0) {
   if (!isPlainObject(raw)) return null;
   const content = clampString(raw.content ?? raw.text, 1200, '');
   if (!content) return null;
-  const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '内娱观察员');
+  const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '微博观察员');
   const rawHandle = clampString(raw.authorHandle ?? raw.handle, 48, '');
   const authorHandle = rawHandle
     ? (rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`)
@@ -632,7 +632,7 @@ function tryParseWeiboPipeBlock(rawBlock) {
         const counts = parseCountsTuple(kv.counts ?? kv.stats ?? '');
         postObj = {
           id: kv.id || `p_${payload.newPosts.length + 1}`,
-          authorName: kv.author ?? kv.authorname ?? kv.name ?? kv['博主'] ?? '内娱观察员',
+          authorName: kv.author ?? kv.authorname ?? kv.name ?? kv['博主'] ?? '微博观察员',
           authorHandle: kv.handle ?? kv.authorhandle ?? '',
           verifyType: kv.verify ?? kv.verifytype ?? kv['认证'] ?? 'passerby',
           badgeText: kv.badge ?? kv.badgetext ?? kv['头衔'] ?? '',
@@ -658,7 +658,7 @@ function tryParseWeiboPipeBlock(rawBlock) {
         };
       } else {
         const id = cols[1] || `p_${payload.newPosts.length + 1}`;
-        const authorName = cols[2] || '内娱观察员';
+        const authorName = cols[2] || '微博观察员';
         let idx = 3;
         let verifyType = 'passerby';
         if (POST_VERIFY_TYPES.has((cols[idx] || '').toLowerCase())) {
@@ -954,7 +954,7 @@ export function buildTurnExtensionPrompt({
 
   if (!includeBuiltinFormat) {
     return [
-      `[赛博小手机 · 内娱微博记忆同步（当前由挂载世界书接管格式规则）]`,
+      `[赛博小手机 · 微博记忆同步（当前由挂载世界书接管格式规则）]`,
       `以下为线下「${charName}」可自然衔接的线上微博实时动态与互关摘要：`,
       summaryLines,
     ].join('\n');
@@ -962,11 +962,11 @@ export function buildTurnExtensionPrompt({
 
   const initInstruction = initialized
     ? '- 玩家大号已完成人设初始化，除非剧情发生重大人设/认证变更，否则不必重复输出 userProfileInit。'
-    : `- 首次触发微博同步时，必须根据玩家姓名「${userName}」${personaSnippet ? `及人设「${personaSnippet}」` : '及上下文人设'}，在 JSON 中提供 userProfileInit（handle、verifyType: gold_v/red_v/blue_v/none、verifyLabel、bio、followers、following），合理推断其在内娱的微博身份（例如演员/歌手/制作人/助理/素人大号）。`;
+    : `- 首次触发微博同步时，必须根据玩家姓名「${userName}」${personaSnippet ? `及人设「${personaSnippet}」` : '及上下文人设'}，在 JSON 中提供 userProfileInit（handle、verifyType: gold_v/red_v/blue_v/none、verifyLabel、bio、followers、following），合理推断贴合其人设身份与圈层的微博账号。`;
 
   return [
-    `[赛博小手机 · 内娱微博系统协议（对用户正文不可见）]`,
-    `你正在与玩家「${userName}」共同演绎「${charName}」相关的内娱/现代剧情。线下剧情与「赛博小手机·内娱微博」联动：`,
+    `[赛博小手机 · 微博系统协议（对用户正文不可见）]`,
+    `你正在与玩家「${userName}」共同演绎「${charName}」相关的剧情。线下剧情与「赛博小手机·微博」联动：`,
     `1. 静默原则：当剧情处于私密独处、普通日常寒暄且未涉及公开行程、路透、狗仔、热搜、公关、刷手机或线上互动时，严禁输出微博数据块，保持纯剧情回复。`,
     `2. 触发原则：当剧情出现公开露面、热搜词条、粉丝/营销号发酵、角色刷微博、或玩家刚刚在微博发博/评论时，请在正常正文回复的【最末尾】附带一个隐形数据块（正文里不要提及 JSON 或代码格式）：`,
     `${WEIBO_START_MARKER}`,
@@ -1048,7 +1048,7 @@ export function buildStandaloneSquarePrompt({
     .join('\n');
 
   const systemParts = [
-    '你是「赛博小手机 · 内娱微博」后台舆论生成引擎。',
+    '你是「赛博小手机 · 微博」后台舆论生成引擎。',
     '只输出一个 <weibo>...</weibo> 纯文本数据块，严禁输出 JSON、代码块围栏、多余解释或剧情旁白。',
     '块内采用极简「按行竖线 | 分隔」格式（无需转义引号，正文放在每行最后一列；换行用 \\n）：',
   ];
@@ -1060,15 +1060,15 @@ export function buildStandaloneSquarePrompt({
       'hot|1|#具体热搜词条#|518万|爆',
       'hot|2|#另一条热搜词条#|320万|热',
       'summary|一句简短舆论风向速报',
-      'post|p1|博主昵称|marketing|娱乐博主|刚刚|120,340,1800|#具体热搜词条# 微博正文内容（直接写自然口语与引号）',
-      'comment|p1|网友昵称|CP粉|230|热评内容',
-      'comment|已有帖子id|网友昵称|唯粉|88|追加到已有帖子下的回复',
-      'contact|人物名|@账号|gold_v|顶流演员|2800万|mutual|main|合作搭档|人物简介（仅同步人脉或关系变化时按需输出）',
+      'post|p1|博主昵称|marketing|圈层博主|刚刚|120,340,1800|#具体热搜词条# 微博正文内容（直接写自然口语与引号）',
+      'comment|p1|网友昵称|路人|230|热评内容',
+      'comment|已有帖子id|网友昵称|网友|88|追加到已有帖子下的回复',
+      'contact|人物名|@账号|gold_v|认证头衔|280万|mutual|main|关系备注|人物简介（仅同步人脉或关系变化时按需输出）',
       '</weibo>',
       '字段约定：',
       '1. hot 行第 2 列必须是完整热搜词条（如 #金港赛道破纪录#），第 4 列才是 爆/沸/热/新（无标可留空），严禁把 "爆/沸/热/新" 填进词条列！',
       '2. post 行认证可选 gold_v / red_v / blue_v / marketing / fan / passerby；第 6 列「转,评,赞」用英文逗号写三个数字（如 120,340,1800）。',
-      '3. 文风贴近真实中国内娱微博生态（营销号爆料、工作室回应、唯粉/CP粉/路人吃瓜热评、自然口语与内娱梗），纯文本勿用 HTML。'
+      '3. 文风贴合角色真实身份圈层与中文微博冲浪语感，纯文本勿用 HTML。'
     );
   }
   if (worldbookText && String(worldbookText).trim()) {
@@ -1104,27 +1104,27 @@ export function buildStandaloneSquarePrompt({
       taskLines.push(
         `【本次触发：玩家刚用${accLabel}调整了对 @${targetName} 的微博关注关系（${prevRel} → ${nextRel}）】`,
         isAlt
-          ? '这是匿名吃瓜小号的操作：请生成贴合粉圈/吃瓜姐妹的轻松有趣反应（如小号偷偷关注正主、与CP粉头互关或手滑取关的调侃，不要轻易让小号掉马），包含 1–2 条 post/comment 行及简洁 summary。'
-          : '这是实名大号的公开变动：若是取关顶流/核心角色，请引爆内娱吃瓜热搜（如 hot|1|#玩家取关角色#|380万|爆）并生成营销号截屏爆料、CP粉破防与唯粉开香槟等 2–3 条 post 与 comment；若是新关注/回关互关，请生成发现新互关的营销号热搜与粉丝热议，并更新 delta 与 summary。'
+          ? '这是匿名小号的操作：请生成贴合该小号冲浪圈层的轻松反应（如悄悄关注、同好互关或手滑取关的调侃，绝不要让匿名小号无故掉马），包含 1–2 条 post/comment 行及简洁 summary。'
+          : '这是实名大号的公开变动：请结合玩家与对方的真实社会身份与公众能见度（素人熟人圈互动 / 行业圈层关注 / 公众人物舆论发酵）生成贴合圈层的 1–3 条 post 与 comment，并按需更新 hot、delta 与 summary。'
       );
     } else if (playerAction.type === 'sync_contacts') {
       const targetMode = playerAction.accountMode === 'alt' ? 'alt' : 'main';
       taskLines.push(
         `【本次触发：玩家点击同步「${targetMode === 'alt' ? '匿名吃瓜小号' : '本人大号'}」的微博人脉列表】`,
         targetMode === 'alt'
-          ? '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|alt|关系备注|简介（第 8 列账号模式必须为 "alt"，包含悄悄关注的重点角色、活跃 CP 粉头或吃瓜姐妹、代拍博主），并附一行 summary|...。'
-          : '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|main|关系备注|简介（第 8 列账号模式必须为 "main"，包含核心角色、工作室/官方号、导演或同组演员、娱乐营销号），并附一行 summary|...。'
+          ? '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|alt|关系备注|简介（第 8 列账号模式必须为 "alt"，包含悄悄关注的重点角色、同好网友或垂类博主），并附一行 summary|...。'
+          : '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|main|关系备注|简介（第 8 列账号模式必须为 "main"，贴合玩家与核心角色的真实生活/职场/社交人脉圈与常刷博主），并附一行 summary|...。'
       );
     }
   } else if (topicTag) {
     taskLines.push(
       `【本次触发：玩家点击深挖热搜话题 ${normalizeTopicTag(topicTag)}】`,
-      '请围绕该热搜词条生成 2–3 条不同立场的 post 行（如营销号长文/现场路透/粉丝控评/工作室或业内分析，每条紧跟 2–3 行 comment 热评），并更新 hot 热搜榜与 summary。'
+      '请围绕该热搜词条生成 2–3 条不同视角的 post 行（每条紧跟 2–3 行 comment 热评），并更新 hot 热搜榜与 summary。'
     );
   } else {
     taskLines.push(
-      '【本次触发：玩家刷新内娱微博广场】',
-      '请结合近期剧情与人物关系，输出 5–8 行 hot 热搜词条、一行 summary 风向速报，以及 2–3 条新鲜 post 动态（每条紧跟 2–3 行 comment 热评）。'
+      '【本次触发：玩家刷新微博广场】',
+      '请结合上下文与当前微博状态，输出 5–8 行 hot 热搜词条、一行 summary 风向速报，以及 2–3 条新鲜 post 动态（每条紧跟 2–3 行 comment 热评）。'
     );
   }
 
@@ -1147,7 +1147,7 @@ export function buildStandaloneSquarePrompt({
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前微博状态摘要：\n${summaryLines}`,
     existingPostHints ? `已有微博帖子列表：\n${existingPostHints}` : '',
-    recentSnippet ? `近期线下剧情片段：\n${recentSnippet}` : '近期线下剧情片段：暂无具体对话，请围绕核心角色的内娱生态生成自然开场热搜。',
+    recentSnippet ? `近期线下剧情片段：\n${recentSnippet}` : '',
     taskLines.join('\n'),
   ]
     .filter(Boolean)

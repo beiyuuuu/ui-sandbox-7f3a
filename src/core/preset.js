@@ -1,6 +1,7 @@
 import { estimateTokenCount } from './memory-bridge.js';
+import { getBuiltinPresetForApp, isBuiltinPresetId } from './builtin-presets.js';
 
-export const PRESET_SCOPE_IDS = ['global', 'weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
+export const PRESET_SCOPE_IDS = ['weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
 
@@ -153,9 +154,34 @@ function sanitizePresetRecord(raw) {
   return {
     id,
     name,
+    isBuiltin: Boolean(raw.isBuiltin) || isBuiltinPresetId(id),
     importedAt,
     sampling,
     entries,
+  };
+}
+
+function mergeBuiltinWithSavedEntryStates(scopeId, savedPreset) {
+  const freshBuiltin = sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
+  if (!savedPreset || !Array.isArray(savedPreset.entries)) return freshBuiltin;
+  const savedToggleByUid = new Map();
+  for (const e of savedPreset.entries) {
+    if (e && e.uid) savedToggleByUid.set(String(e.uid), Boolean(e.enabled));
+  }
+  const mergedEntries = freshBuiltin.entries.map((entry) => ({
+    ...entry,
+    enabled: savedToggleByUid.has(String(entry.uid))
+      ? savedToggleByUid.get(String(entry.uid))
+      : entry.enabled,
+  }));
+  // Never allow 0 enabled entries
+  if (!mergedEntries.some((e) => e.enabled)) {
+    mergedEntries.forEach((e) => { e.enabled = true; });
+  }
+  return {
+    ...freshBuiltin,
+    isBuiltin: true,
+    entries: mergedEntries,
   };
 }
 
@@ -165,7 +191,7 @@ export function createDefaultOnlinePresets() {
     result[scopeId] = {
       enabled: true,
       useSampling: false,
-      preset: null,
+      preset: sanitizePresetRecord(getBuiltinPresetForApp(scopeId)),
     };
   }
   return result;
@@ -178,10 +204,22 @@ export function sanitizeOnlinePresets(raw) {
   const result = {};
   for (const scopeId of PRESET_SCOPE_IDS) {
     const src = isPlainObject(raw[scopeId]) ? raw[scopeId] : {};
+    const parsedSaved = sanitizePresetRecord(src.preset);
+    let effectivePreset;
+    if (!parsedSaved) {
+      effectivePreset = defaults[scopeId].preset;
+    } else if (parsedSaved.isBuiltin || isBuiltinPresetId(parsedSaved.id)) {
+      effectivePreset = mergeBuiltinWithSavedEntryStates(scopeId, parsedSaved);
+    } else {
+      if (!parsedSaved.entries.some((e) => e.enabled) && parsedSaved.entries.length > 0) {
+        parsedSaved.entries[0].enabled = true;
+      }
+      effectivePreset = { ...parsedSaved, isBuiltin: false };
+    }
     result[scopeId] = {
-      enabled: src.enabled !== false,
+      enabled: true,
       useSampling: src.useSampling === true,
-      preset: sanitizePresetRecord(src.preset),
+      preset: effectivePreset,
     };
   }
   return result;
@@ -483,7 +521,7 @@ export function importPresetForScope(presetsState, { scopeId, fileName = '', jso
   }
 
   const scope = next[scopeId];
-  scope.preset = parsed.preset;
+  scope.preset = { ...parsed.preset, isBuiltin: false };
   scope.enabled = true;
   if (hasAnySamplingValue(parsed.preset.sampling)) {
     scope.useSampling = true;
@@ -494,22 +532,31 @@ export function importPresetForScope(presetsState, { scopeId, fileName = '', jso
     state: next,
     presetName: parsed.preset.name,
     entryCount: parsed.entryCount,
-    message: `已导入预设「${parsed.preset.name}」（${parsed.entryCount} 条提示词）`,
+    message: `已导入自定义预设「${parsed.preset.name}」（${parsed.entryCount} 条提示词）`,
   };
 }
 
-export function removePresetForScope(presetsState, { scopeId } = {}) {
+/**
+ * Restores the factory built-in default preset for `scopeId` (presets can never be deleted to empty).
+ */
+export function restoreBuiltinPresetForScope(presetsState, { scopeId } = {}) {
   const next = sanitizeOnlinePresets(presetsState);
   if (VALID_SCOPE_IDS.has(scopeId)) {
-    next[scopeId].preset = null;
+    next[scopeId].preset = sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
+    next[scopeId].enabled = true;
   }
   return next;
 }
 
-export function setPresetScopeEnabled(presetsState, { scopeId, enabled } = {}) {
+// Backward-compatible alias: removing a custom preset restores the built-in default preset
+export function removePresetForScope(presetsState, { scopeId } = {}) {
+  return restoreBuiltinPresetForScope(presetsState, { scopeId });
+}
+
+export function setPresetScopeEnabled(presetsState, { scopeId } = {}) {
   const next = sanitizeOnlinePresets(presetsState);
   if (VALID_SCOPE_IDS.has(scopeId)) {
-    next[scopeId].enabled = Boolean(enabled);
+    next[scopeId].enabled = true;
   }
   return next;
 }
@@ -525,42 +572,96 @@ export function setPresetScopeUseSampling(presetsState, { scopeId, useSampling }
 export function setPresetEntryEnabled(presetsState, { scopeId, entryUid, enabled } = {}) {
   const next = sanitizeOnlinePresets(presetsState);
   if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId].preset) return next;
-  const entry = next[scopeId].preset.entries.find((e) => String(e.uid) === String(entryUid));
+  const entries = next[scopeId].preset.entries;
+  const entry = entries.find((e) => String(e.uid) === String(entryUid));
   if (entry) {
-    entry.enabled = Boolean(enabled);
+    const nextEnabled = Boolean(enabled);
+    if (!nextEnabled) {
+      const otherEnabledCount = entries.filter((e) => e !== entry && e.enabled !== false).length;
+      if (otherEnabledCount === 0) {
+        return next; // Never allow disabling the very last active entry
+      }
+    }
+    entry.enabled = nextEnabled;
   }
   return next;
 }
 
-export function resolveEffectiveOnlinePreset(presetsState, appId) {
-  const safe = sanitizeOnlinePresets(presetsState);
-  if (VALID_SCOPE_IDS.has(appId) && appId !== 'global') {
-    const appScope = safe[appId];
-    if (appScope && appScope.enabled && appScope.preset) {
-      return {
-        source: 'self',
-        scopeId: appId,
-        useSampling: Boolean(appScope.useSampling),
-        preset: appScope.preset,
-      };
-    }
-  }
+export function exportPresetToStJson(presetsState, scopeId) {
+  const resolved = resolveEffectiveOnlinePreset(presetsState, scopeId);
+  const preset = resolved.preset || sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
+  const beforeEntries = preset.entries.filter((e) => e.position !== 'after');
+  const afterEntries = preset.entries.filter((e) => e.position === 'after');
 
-  const globalScope = safe.global;
-  if (globalScope && globalScope.enabled && globalScope.preset) {
-    return {
-      source: appId === 'global' ? 'self' : 'global',
-      scopeId: 'global',
-      useSampling: Boolean(globalScope.useSampling),
-      preset: globalScope.preset,
-    };
-  }
+  const prompts = [
+    ...beforeEntries.map((e, idx) => ({
+      identifier: e.identifier || e.uid || `before_${idx}`,
+      name: e.name,
+      system_prompt: false,
+      marker: false,
+      enabled: Boolean(e.enabled),
+      role: e.role,
+      content: e.content,
+      injection_position: 0,
+      injection_depth: 4,
+      injection_order: 100 + idx,
+    })),
+    {
+      identifier: 'chatHistory',
+      name: 'Chat History (App Runtime State & Button Action)',
+      system_prompt: true,
+      marker: true,
+      content: '',
+    },
+    ...afterEntries.map((e, idx) => ({
+      identifier: e.identifier || e.uid || `after_${idx}`,
+      name: e.name,
+      system_prompt: false,
+      marker: false,
+      enabled: Boolean(e.enabled),
+      role: e.role,
+      content: e.content,
+      injection_position: 1,
+      injection_depth: 0,
+      injection_order: 100 + idx,
+    })),
+  ];
+
+  const order = prompts.map((p) => ({
+    identifier: p.identifier,
+    enabled: p.identifier === 'chatHistory' ? true : Boolean(p.enabled),
+  }));
+
+  const payload = {
+    name: preset.name,
+    temperature: preset.sampling?.temperature ?? 1,
+    top_p: preset.sampling?.topP ?? 0.95,
+    frequency_penalty: preset.sampling?.frequencyPenalty ?? 0,
+    presence_penalty: preset.sampling?.presencePenalty ?? 0,
+    openai_max_tokens: preset.sampling?.maxTokens ?? 4096,
+    prompts,
+    prompt_order: [{ character_id: 100001, order }],
+  };
 
   return {
-    source: 'none',
-    scopeId: '',
-    useSampling: false,
-    preset: null,
+    fileName: `cyberphone_${scopeId}_preset.json`,
+    presetName: preset.name,
+    jsonText: JSON.stringify(payload, null, 2),
+  };
+}
+
+export function resolveEffectiveOnlinePreset(presetsState, appId) {
+  const safe = sanitizeOnlinePresets(presetsState);
+  const targetScope = VALID_SCOPE_IDS.has(appId) ? appId : 'weibo';
+  const appScope = safe[targetScope];
+  const preset = appScope?.preset || sanitizePresetRecord(getBuiltinPresetForApp(targetScope));
+  const isBuiltin = Boolean(preset.isBuiltin) || isBuiltinPresetId(preset.id);
+
+  return {
+    source: isBuiltin ? 'builtin' : 'self',
+    scopeId: targetScope,
+    useSampling: Boolean(appScope?.useSampling),
+    preset,
   };
 }
 
@@ -571,36 +672,37 @@ export function buildPresetsViewModel(presetsState) {
   for (const scopeId of PRESET_SCOPE_IDS) {
     const scope = safe[scopeId];
     const effective = resolveEffectiveOnlinePreset(safe, scopeId);
-    const preset = scope.preset;
+    const preset = effective.preset;
+    const isBuiltin = effective.source === 'builtin';
 
     vm[scopeId] = {
-      enabled: Boolean(scope.enabled),
+      enabled: true,
+      isBuiltin,
       useSampling: Boolean(scope.useSampling),
       effectiveSource: effective.source,
-      preset: preset
-        ? {
-            id: preset.id,
-            name: preset.name,
-            importedAt: preset.importedAt,
-            sampling: { ...preset.sampling },
-            entries: preset.entries.map((entry) => {
-              const rawStr = String(entry.content || '');
-              const singleLine = rawStr.replace(/\s+/g, ' ').trim();
-              const contentPreview = singleLine.length > 100 ? `${singleLine.slice(0, 100)}…` : singleLine;
-              return {
-                uid: entry.uid,
-                identifier: entry.identifier,
-                name: entry.name,
-                role: entry.role,
-                position: entry.position,
-                enabled: Boolean(entry.enabled),
-                contentPreview,
-                charCount: rawStr.length,
-                hasDynamicSlots: ANY_CP_SLOT_RE.test(rawStr),
-              };
-            }),
-          }
-        : null,
+      preset: {
+        id: preset.id,
+        name: preset.name,
+        isBuiltin,
+        importedAt: preset.importedAt,
+        sampling: { ...preset.sampling },
+        entries: preset.entries.map((entry) => {
+          const rawStr = String(entry.content || '');
+          const singleLine = rawStr.replace(/\s+/g, ' ').trim();
+          const contentPreview = singleLine.length > 100 ? `${singleLine.slice(0, 100)}…` : singleLine;
+          return {
+            uid: entry.uid,
+            identifier: entry.identifier,
+            name: entry.name,
+            role: entry.role,
+            position: entry.position,
+            enabled: Boolean(entry.enabled),
+            contentPreview,
+            charCount: rawStr.length,
+            hasDynamicSlots: ANY_CP_SLOT_RE.test(rawStr),
+          };
+        }),
+      },
     };
   }
 
@@ -1100,23 +1202,32 @@ export function applyOnlinePresetToOrderedPrompts(
     contacts: /<(?:contacts[-_]?app|phone[-_]?contacts)>/i,
   };
 
+  const allPresetCombined = [...beforeMsgs, ...afterMsgs].map((m) => m.content).join('\n');
   const afterCombined = afterMsgs.map((m) => m.content).join('\n');
   const nativeTagRe = APP_NATIVE_TAG_RE[appId];
-  const presetAlreadyAnchorsProtocol = Boolean(
-    nativeTagRe && nativeTagRe.test(afterCombined)
-  );
+  const presetOwnsAppProtocol = Boolean(nativeTagRe && nativeTagRe.test(allPresetCombined));
+  const presetAlreadyAnchorsProtocol = Boolean(nativeTagRe && nativeTagRe.test(afterCombined));
   const presetRequestsAnalysisCot = /<(?:analysis|thinking|reasoning)\b/i.test(afterCombined);
+
+  // When the preset owns the App's protocol (true for all 9 built-in presets and all dedicated custom presets),
+  // strip the legacy hardcoded [8] system message so ONLY pure runtime state + button action (`user` / turns) remains!
+  const cleanMiddlePrompts = (appId !== 'ai' && presetOwnsAppProtocol)
+    ? basePrompts.filter((m) => m.role !== 'system')
+    : basePrompts;
 
   let trailingAnchors = [];
   if (appId === 'ai') {
-    trailingAnchors = [{
-      role: 'system',
-      content: [
-        '[赛博小手机防破坏锚点] 上述线上预设仅用于控制文风、语气与创作尺度。',
-        '请继续以自然语言直接回复用户，不要输出任何 XML/JSON 协议数据块或小手机后台标签。',
-      ].join('\n'),
-    }];
-  } else if (!presetAlreadyAnchorsProtocol) {
+    if (afterMsgs.length === 0) {
+      trailingAnchors = [{
+        role: 'system',
+        content: [
+          '[赛博小手机防破坏锚点] 上述线上预设仅用于控制文风、语气与创作尺度。',
+          '请继续以自然语言直接回复用户，不要输出任何 XML/JSON 协议数据块或小手机后台标签。',
+        ].join('\n'),
+      }];
+    }
+  } else if (!presetAlreadyAnchorsProtocol && !presetOwnsAppProtocol) {
+    // Only needed as a fallback if a player imports a plain novel preset that lacks the App's protocol tags entirely
     const tagHint = PROTOCOL_ANCHOR_TAGS[appId] || '当前应用规定的结构化协议标签';
     trailingAnchors = [{
       role: 'system',
@@ -1133,7 +1244,7 @@ export function applyOnlinePresetToOrderedPrompts(
   }
 
   return {
-    orderedPrompts: [...beforeMsgs, ...basePrompts, ...afterMsgs, ...trailingAnchors],
+    orderedPrompts: [...beforeMsgs, ...cleanMiddlePrompts, ...afterMsgs, ...trailingAnchors],
     sampling,
     effectiveSource: effective.source,
     presetName: effective.preset.name,

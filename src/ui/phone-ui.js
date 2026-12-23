@@ -53,7 +53,6 @@ export function createCyberPhoneUI(callbacks) {
   ];
   const WB_APP_IDS = WB_APPS.map(([id]) => id);
   const PRESET_SCOPES = [
-    ['global', '线上全局'],
     ['weibo', '微博'],
     ['wechat', '微信'],
     ['imessage', '信息'],
@@ -622,12 +621,14 @@ export function createCyberPhoneUI(callbacks) {
       const cfg = isObj(src[scopeId]) ? src[scopeId] : {};
       const p = isObj(cfg.preset) ? cfg.preset : null;
       out[scopeId] = {
-        enabled: cfg.enabled !== false,
+        enabled: true,
+        isBuiltin: cfg.isBuiltin === true || cfg.effectiveSource === 'builtin',
         useSampling: cfg.useSampling === true,
-        effectiveSource: oneOf(cfg.effectiveSource, ['self', 'global', 'none'], 'none'),
+        effectiveSource: oneOf(cfg.effectiveSource, ['self', 'builtin'], 'builtin'),
         preset: p ? {
           id: str(p.id) || `preset_${scopeId}`,
-          name: str(p.name).trim() || '未命名预设',
+          name: str(p.name).trim() || '内置默认预设',
+          isBuiltin: p.isBuiltin === true || cfg.effectiveSource === 'builtin',
           importedAt: str(p.importedAt),
           sampling: normPresetSampling(p.sampling),
           entries: arr(p.entries).map(normPresetEntry).filter(Boolean),
@@ -878,7 +879,7 @@ export function createCyberPhoneUI(callbacks) {
     hostWbExpandedBooks: new Set(),
     hostWbSearch: {},
     hostWbLightFilter: {},
-    presetScopeId: 'global',
+    presetScopeId: 'weibo',
     presetExpanded: new Set(),
     presetStatus: null,
     scroll: {},
@@ -5419,16 +5420,37 @@ export function createCyberPhoneUI(callbacks) {
       paint(true);
     }
   }
-  function buildOnlinePresetSection(group) {
-    const scopeId = oneOf(ui.presetScopeId, PRESET_SCOPE_IDS, 'global');
-    const cfg = vm.onlinePresets[scopeId] || { enabled: true, useSampling: false, effectiveSource: 'none', preset: null };
-    const globalCfg = vm.onlinePresets.global || { enabled: false, useSampling: false, effectiveSource: 'none', preset: null };
-    const scopeLabel = (PRESET_SCOPES.find(([id]) => id === scopeId) || ['', scopeId])[1];
+  function triggerTextFileDownload(fileName, textContent) {
+    if (!doc || typeof Blob === 'undefined' || typeof URL === 'undefined') return false;
+    try {
+      const blob = new Blob([String(textContent || '')], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = str(fileName).trim() || 'cyberphone_preset.json';
+      a.style.display = 'none';
+      doc.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 200);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
-    const scopeTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择线上预设作用域' },
+  function buildOnlinePresetSection(group) {
+    const scopeId = oneOf(ui.presetScopeId, PRESET_SCOPE_IDS, 'weibo');
+    const cfg = vm.onlinePresets[scopeId] || { enabled: true, isBuiltin: true, useSampling: false, effectiveSource: 'builtin', preset: null };
+    const scopeLabel = (PRESET_SCOPES.find(([id]) => id === scopeId) || ['', scopeId])[1];
+    const isCustom = cfg.effectiveSource === 'self' && !cfg.isBuiltin;
+
+    const scopeTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择要配置预设的应用' },
       PRESET_SCOPES.map(([id, label]) => {
         const sc = vm.onlinePresets[id];
-        const hasOwn = !!(sc && sc.preset);
+        const hasCustom = !!(sc && sc.effectiveSource === 'self' && !sc.isBuiltin);
         return h('button', {
           type: 'button',
           role: 'tab',
@@ -5438,7 +5460,7 @@ export function createCyberPhoneUI(callbacks) {
           onclick: () => { if (ui.presetScopeId !== id) { ui.presetScopeId = id; paint(true); } },
         },
         label,
-        hasOwn ? h('span', { class: 'st-cp-wb-count', text: '1' }) : null);
+        hasCustom ? h('span', { class: 'st-cp-wb-count', text: '自' }) : null);
       }));
 
     const fileInput = h('input', {
@@ -5454,24 +5476,14 @@ export function createCyberPhoneUI(callbacks) {
       if (file) handlePresetFile(scopeId, file);
     });
 
-    const enableTitle = scopeId === 'global' ? '启用线上全局预设' : `启用「${scopeLabel}」独立预设`;
     const samplingSummary = cfg.preset ? formatSamplingSummary(cfg.preset.sampling) : '';
 
     const rows = [
       h('div', { class: 'st-cp-row st-cp-row--wbapps' }, scopeTabs),
       h('div', { class: 'st-cp-row' },
         h('div', { class: 'st-cp-row__text' },
-          h('span', { class: 'st-cp-row__label', text: enableTitle }),
-          h('span', { class: 'st-cp-row__desc', text: cfg.preset ? `当前已挂载：${cfg.preset.name}` : '导入酒馆 Chat Completion 预设 JSON 后生效' })),
-        switchEl(cfg.enabled, enableTitle, (next) => {
-          cfg.enabled = next;
-          paint(true);
-          emit('onToggleOnlinePresetEnabled', { scopeId, enabled: next });
-        }, 'preset-enabled')),
-      h('div', { class: 'st-cp-row' },
-        h('div', { class: 'st-cp-row__text' },
           h('span', { class: 'st-cp-row__label', text: '应用预设采样参数（温度 / Top P）' }),
-          h('span', { class: 'st-cp-row__desc', text: samplingSummary ? `预设含参数：${samplingSummary}` : '开启后会把预设里的温度与 Top P 仅用于小手机后台刷帖' })),
+          h('span', { class: 'st-cp-row__desc', text: samplingSummary ? `当前预设参数：${samplingSummary}` : '开启后会把预设里的温度与 Top P 仅用于小手机后台刷帖' })),
         switchEl(cfg.useSampling, '应用预设采样参数', (next) => {
           cfg.useSampling = next;
           paint(true);
@@ -5479,14 +5491,14 @@ export function createCyberPhoneUI(callbacks) {
         }, 'preset-sampling')),
       h('div', { class: 'st-cp-row st-cp-row--actions' },
         fileInput,
-        h('span', { class: 'st-cp-row__desc', text: '支持 {{cp_history}} / {{cp_memory}} 等定位插口（见下方记忆组速查表）' }),
+        h('span', { class: 'st-cp-row__desc', text: `每个 App 均常驻一份预设（不可删空）；可导入酒馆预设 JSON 覆盖「${scopeLabel}」，或随时恢复内置默认` }),
         h('button', {
           type: 'button',
           class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
           'data-cp-focus': 'preset-import',
           disabled: ui.pending.presetImport ? true : null,
           onclick: () => fileInput.click(),
-        }, icon('upload'), ui.pending.presetImport ? '导入中…' : '导入预设 JSON')),
+        }, icon('upload'), ui.pending.presetImport ? '导入中…' : '导入 JSON 覆盖')),
     ];
 
     if (ui.presetStatus && ui.presetStatus.scopeId === scopeId) {
@@ -5498,28 +5510,26 @@ export function createCyberPhoneUI(callbacks) {
       h('span', { text: ui.presetStatus.text })));
     }
 
-    if (scopeId !== 'global' && !cfg.preset && globalCfg.preset && globalCfg.enabled) {
-      rows.push(h('div', { class: 'st-cp-preset-inherit', role: 'status' },
-        h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: '继承全局' }),
-        h('span', { class: 'st-cp-preset-inherit__text', text: `当前沿用「线上全局」预设（${globalCfg.preset.name}）；也可单独导入覆盖该 App` })));
-    }
-
-    if (!cfg.preset) {
-      rows.push(h('div', { class: 'st-cp-wb-empty', text: scopeId === 'global' ? '还没有导入「线上全局」预设' : `「${scopeLabel}」还没有单独导入独立预设` }));
-    } else {
+    if (cfg.preset) {
       const p = cfg.preset;
       const expanded = ui.presetExpanded.has(scopeId);
       const activeCount = p.entries.filter((e) => e.enabled).length;
+      const hasDisabledEntry = activeCount < p.entries.length;
       const beforeCount = p.entries.filter((e) => e.position !== 'after').length;
       const afterCount = p.entries.length - beforeCount;
       const metaParts = [`已启 ${activeCount}/${p.entries.length} · 前置 ${beforeCount} · 后置 ${afterCount}`];
       if (samplingSummary) metaParts.push(samplingSummary);
 
-      rows.push(h('div', { class: `st-cp-wb-book${cfg.enabled ? '' : ' is-off'}` },
+      rows.push(h('div', { class: 'st-cp-wb-book' },
         h('div', { class: 'st-cp-wb-book__head' },
           h('span', { class: 'st-cp-wb-book__icon', 'aria-hidden': 'true' }, icon('gear')),
           h('div', { class: 'st-cp-wb-book__info' },
-            h('div', { class: 'st-cp-wb-book__name', text: p.name }),
+            h('div', { class: 'st-cp-wb-entry__top' },
+              h('span', {
+                class: `st-cp-wb-pill ${isCustom ? 'st-cp-wb-pill--scope' : 'st-cp-wb-pill--const'}`,
+                text: isCustom ? '自定义预设' : '内置默认',
+              }),
+              h('div', { class: 'st-cp-wb-book__name', text: p.name })),
             h('div', { class: 'st-cp-wb-book__meta', text: metaParts.join(' · ') }))),
         h('div', { class: 'st-cp-wb-book__btns' },
           h('button', {
@@ -5535,15 +5545,29 @@ export function createCyberPhoneUI(callbacks) {
           }, expanded ? '收起条目' : `展开条目 (${p.entries.length})`),
           h('button', {
             type: 'button',
-            class: 'st-cp-chip st-cp-chip--danger',
-            'data-cp-focus': `preset-rm:${scopeId}`,
-            onclick: () => {
-              ui.presetExpanded.delete(scopeId);
-              cfg.preset = null;
-              paint(true);
-              emit('onRemoveOnlinePreset', { scopeId });
+            class: 'st-cp-chip',
+            'data-cp-focus': `preset-export:${scopeId}`,
+            onclick: async () => {
+              try {
+                const res = await callAsync('onExportOnlinePreset', { scopeId });
+                if (isObj(res) && res.jsonText) {
+                  const ok = triggerTextFileDownload(res.fileName || `cyberphone_${scopeId}_preset.json`, res.jsonText);
+                  notifyIsland(ok ? `已导出「${scopeLabel}」预设 JSON` : '导出未成功', ok ? 'success' : 'info');
+                }
+              } catch (err) {
+                notifyIsland(errText(err, '导出预设失败'), 'error');
+              }
             },
-          }, icon('trash'), '移除')),
+          }, '导出 JSON'),
+          (isCustom || hasDisabledEntry) ? h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
+            'data-cp-focus': `preset-restore:${scopeId}`,
+            onclick: () => {
+              ui.presetStatus = null;
+              emit('onRestoreBuiltinPreset', { scopeId });
+            },
+          }, '恢复内置默认') : null),
         expanded ? h('div', { class: 'st-cp-wb-entries' },
           p.entries.length
             ? p.entries.map((entry) => h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },

@@ -157,9 +157,11 @@ function formatWorldbookSummary(hostWbEval, appWbEval) {
 
 function formatPresetSummary(presetApplied) {
   if (!presetApplied || presetApplied.effectiveSource === 'none') {
-    return '未挂载线上预设';
+    return '内置默认预设';
   }
-  const srcLabel = presetApplied.effectiveSource === 'global' ? '沿用全局预设' : '独立专属预设';
+  const srcLabel = presetApplied.effectiveSource === 'builtin'
+    ? '内置默认预设'
+    : '自定义专属预设';
   const samplingLabel = presetApplied.sampling ? ' · 应用采样参数' : '';
   return `${srcLabel}「${presetApplied.presetName || '未命名'}」${samplingLabel}`;
 }

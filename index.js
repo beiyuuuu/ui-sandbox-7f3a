@@ -92,8 +92,8 @@ import {
   loadOnlinePresets,
   saveOnlinePresets,
   importPresetForScope,
-  removePresetForScope,
-  setPresetScopeEnabled,
+  restoreBuiltinPresetForScope,
+  exportPresetToStJson,
   setPresetScopeUseSampling,
   setPresetEntryEnabled,
   buildPresetsViewModel,
@@ -2627,21 +2627,32 @@ function createUICallbacks() {
       };
     },
 
-    onRemoveOnlinePreset: ({ scopeId } = {}) => {
+    onRestoreBuiltinPreset: ({ scopeId } = {}) => {
       runtimeState.presets = saveOnlinePresets(
         getHostContext(),
-        removePresetForScope(runtimeState.presets, { scopeId })
+        restoreBuiltinPresetForScope(runtimeState.presets, { scopeId })
       );
-      notifyIsland('已移除该作用域的线上预设', 'info');
+      notifyIsland('已恢复为该应用的内置默认预设', 'success');
       renderAll();
     },
 
-    onToggleOnlinePresetEnabled: ({ scopeId, enabled } = {}) => {
+    onRemoveOnlinePreset: ({ scopeId } = {}) => {
       runtimeState.presets = saveOnlinePresets(
         getHostContext(),
-        setPresetScopeEnabled(runtimeState.presets, { scopeId, enabled })
+        restoreBuiltinPresetForScope(runtimeState.presets, { scopeId })
       );
+      notifyIsland('已恢复为该应用的内置默认预设', 'info');
       renderAll();
+    },
+
+    onExportOnlinePreset: async ({ scopeId } = {}) => {
+      const exported = exportPresetToStJson(runtimeState.presets, scopeId);
+      return {
+        ok: true,
+        fileName: exported.fileName,
+        presetName: exported.presetName,
+        jsonText: exported.jsonText,
+      };
     },
 
     onToggleOnlinePresetSampling: ({ scopeId, useSampling } = {}) => {

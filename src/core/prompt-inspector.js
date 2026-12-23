@@ -1,5 +1,16 @@
 import { buildStandaloneSquarePrompt } from './protocol.js';
-import { buildStandaloneIMessagePrompt } from './imessage-protocol.js';
+import {
+  buildStandaloneIMessagePrompt,
+  buildStandaloneIMessageProfilePrompt,
+  buildStandaloneIMessageMemoryPrompt,
+  formatIMessageDirectoryCard,
+  formatIMessageContactProfileForPrompt,
+  formatIMessageContactMemoryForPrompt,
+  formatIMessageRelationshipForPrompt,
+  formatIMessageOpenMattersForPrompt,
+  formatIMessageLongTermMemoryForPrompt,
+  formatIMessageMessagesSlice,
+} from './imessage-protocol.js';
 import { buildStandaloneRedditPrompt } from './reddit-protocol.js';
 import { buildStandaloneFacebookPrompt } from './facebook-protocol.js';
 import { buildStandaloneLivePrompt, buildStandaloneLiveLobbyPrompt } from './live-protocol.js';
@@ -25,8 +36,14 @@ import {
 import {
   describeApiConfig,
   describeAiApiConfig,
+  describePresetApiConfig,
   redactSensitiveText,
 } from './api-engine.js';
+import {
+  findIMessageContact,
+  getIMessageUnsummarizedMessages,
+  sanitizeIMessageConfig,
+} from './storage.js';
 
 export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
   {
@@ -53,9 +70,11 @@ export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
     appId: 'imessage',
     appLabel: 'iMessage 信息',
     actions: [
-      { id: 'send_message', label: '发消息等回复', desc: '给联系人发文字消息后等待对方回复的提示词（含通讯录熟人池）' },
+      { id: 'send_message', label: '发消息等回复', desc: '给联系人发文字消息后等待对方回复的一对一私密提示词（走信息·聊天预设）' },
       { id: 'send_photo', label: '发照片等点评', desc: '点 + 发照片卡片后触发对方点评照片的提示词（仅传画面描述，绝不拼 base64）' },
       { id: 'facetime', label: '发起 FaceTime', desc: '点击 FaceTime 按钮时发出的提示词' },
+      { id: 'generate_profile', label: '生成线上人物档案', desc: '首次通讯或重新生成该联系人线上人物档案时的提示词（走信息·档案预设）' },
+      { id: 'summarize_memory', label: '总结内部长期记忆', desc: '对该联系人执行增量/手动记忆总结时的提示词（走信息·总结预设）' },
     ],
   },
   {
@@ -228,9 +247,13 @@ export function inspectActionPrompt({
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
   const isAiDossierAction = resolvedAppId === 'ai' && resolvedActionId === 'distill_dossier';
   const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId === 'chat_user';
+  const isImProfileAction = resolvedAppId === 'imessage' && resolvedActionId === 'generate_profile';
+  const isImMemoryAction = resolvedAppId === 'imessage' && resolvedActionId === 'summarize_memory';
   const presetScopeId = resolvedAppId === 'ai'
     ? (isAiDossierAction ? 'ai_dossier' : (isAiUserAction ? 'ai_user' : 'ai_meta'))
-    : resolvedAppId;
+    : resolvedAppId === 'imessage'
+      ? (isImProfileAction ? 'imessage_profile' : (isImMemoryAction ? 'imessage_memory' : 'imessage'))
+      : resolvedAppId;
   const effectiveContext = isAiUserAction
     ? null
     : (context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null));
@@ -276,6 +299,62 @@ export function inspectActionPrompt({
         autoInjectWhenNoSlot: false,
       }
     : prefs?.memoryConfig;
+  // Build isolated 1-on-1 iMessage context when inspecting any iMessage action (zero cross-contact leakage)
+  const imCfg = sanitizeIMessageConfig(prefs?.imessageConfig);
+  let imessageContext = null;
+  let isolatedImContact = null;
+  let isolatedImName = charName;
+  let isolatedDirCardText = '';
+  if (resolvedAppId === 'imessage') {
+    const imState = apps.imessage || {};
+    isolatedImContact = findIMessageContact(imState, {
+      contactId: imState.activeContactId || '',
+      contactName: imState.activeContact || imState.contacts?.[0]?.name || charName,
+    }) || imState.contacts?.[0] || null;
+    isolatedImName = isolatedImContact?.name || imState.activeContact || charName;
+    const dirItems = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
+    const matchedDir = dirItems.find(
+      (it) => it && (
+        (isolatedImContact?.directoryContactId && it.id === isolatedImContact.directoryContactId)
+        || String(it.name || '').toLowerCase() === String(isolatedImName || '').toLowerCase()
+      )
+    ) || null;
+    isolatedDirCardText = formatIMessageDirectoryCard(matchedDir);
+    const committedMsgs = Array.isArray(isolatedImContact?.messages)
+      ? isolatedImContact.messages.filter((m) => m && !m.pending)
+      : [];
+    const unsummarizedInfo = getIMessageUnsummarizedMessages(isolatedImContact);
+    imessageContext = {
+      contactId: isolatedImContact?.id || '',
+      contactName: isolatedImName,
+      directoryCardText: isolatedDirCardText,
+      profileText: isImProfileAction
+        ? String(isolatedImContact?.profile?.content || '').trim()
+        : formatIMessageContactProfileForPrompt(isolatedImContact?.profile, isolatedImName),
+      profileRevisionText: String(isolatedImContact?.profile?.revisionPrompt || '').trim(),
+      memoryFullText: formatIMessageContactMemoryForPrompt(isolatedImContact?.memory, isolatedImName),
+      relationshipText: formatIMessageRelationshipForPrompt(isolatedImContact?.memory),
+      openMattersText: formatIMessageOpenMattersForPrompt(isolatedImContact?.memory),
+      longTermMemoryText: formatIMessageLongTermMemoryForPrompt(isolatedImContact?.memory),
+      recentMessagesText: formatIMessageMessagesSlice(committedMsgs, {
+        userName,
+        contactName: isolatedImName,
+        limit: imCfg.contextMessageCount,
+      }),
+      getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(committedMsgs, {
+        userName,
+        contactName: isolatedImName,
+        limit: overrideLimit || imCfg.contextMessageCount,
+      }),
+      unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
+        userName,
+        contactName: isolatedImName,
+        limit: 200,
+      }),
+      summaryFocusText: '',
+    };
+  }
+
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: effectiveContext,
     tavernHelper,
@@ -287,8 +366,9 @@ export function inspectActionPrompt({
     worldbookText: combinedWbText,
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
-    contactsSummary,
+    contactsSummary: resolvedAppId === 'imessage' ? '' : contactsSummary,
     aiPublicDossierText: (isAiUserAction || isAiDossierAction) ? String(apps.ai?.publicDossier?.text || '') : '',
+    imessageContext,
     maxRequestedHistoryDepth: isAiUserAction ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserAction || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
@@ -383,30 +463,61 @@ export function inspectActionPrompt({
       })
     );
   } else if (resolvedAppId === 'imessage') {
-    const imState = apps.imessage || {};
-    const targetContact = imState.activeContact || imState.contacts?.[0]?.name || charName;
-    let playerParts = ['（示例预览：玩家刚发出的 iMessage 文字）'];
-    let isFaceTime = false;
-    if (resolvedActionId === 'send_photo') {
-      playerParts = ['[图片：深夜桌边刚买来的半杯冰美式]'];
-    } else if (resolvedActionId === 'facetime') {
-      playerParts = [];
-      isFaceTime = true;
-    }
-    baseOrderedPrompts = maybeInjectContacts(
-      buildStandaloneIMessagePrompt({
+    if (isImProfileAction) {
+      baseOrderedPrompts = buildStandaloneIMessageProfilePrompt({
+        charName,
+        userName,
+        contactName: isolatedImName,
+        directoryCardText: isolatedDirCardText,
+        previousProfileText: imessageContext?.profileText || '',
+        revisionPrompt: imessageContext?.profileRevisionText || '',
+        recentChatText: imessageContext?.recentMessagesText || '',
+        suppressDirectoryInBase: Boolean(slotInfo.usesImDirectoryCardSlot),
+        suppressPreviousInBase: Boolean(slotInfo.usesImContactProfileSlot),
+        suppressRevisionInBase: Boolean(slotInfo.usesImProfileRevisionSlot),
+        suppressRecentInBase: Boolean(slotInfo.usesImRecentMessagesSlot),
+      });
+    } else if (isImMemoryAction) {
+      baseOrderedPrompts = buildStandaloneIMessageMemoryPrompt({
+        userName,
+        contactName: isolatedImName,
+        unsummarizedText: imessageContext?.unsummarizedMessagesText || '',
+        existingMemoryText: imessageContext?.memoryFullText || '',
+        summaryFocus: imessageContext?.summaryFocusText || '',
+        isFullResummarize: false,
+        suppressExistingInBase: Boolean(slotInfo.usesImContactMemorySlot),
+        suppressUnsummarizedInBase: Boolean(slotInfo.usesImUnsummarizedSlot),
+        suppressFocusInBase: Boolean(slotInfo.usesImSummaryFocusSlot),
+      });
+    } else {
+      let playerParts = ['（示例预览：玩家刚发出的 iMessage 文字）'];
+      let isFaceTime = false;
+      if (resolvedActionId === 'send_photo') {
+        playerParts = ['[图片：深夜桌边刚买来的半杯冰美式]'];
+      } else if (resolvedActionId === 'facetime') {
+        playerParts = [];
+        isFaceTime = true;
+      }
+      baseOrderedPrompts = buildStandaloneIMessagePrompt({
         charName,
         userName,
         userPersona: effectivePersona,
         recentMessages: [],
-        imessageState: imState,
-        contactName: targetContact,
+        contactRecord: isolatedImContact,
+        contactId: isolatedImContact?.id || '',
+        contactName: isolatedImName,
+        directoryCardText: isolatedDirCardText,
         playerParts,
         isFaceTime,
+        contextMessageCount: imCfg.contextMessageCount,
+        suppressProfileInBase: Boolean(slotInfo.usesImContactProfileSlot),
+        suppressMemoryInBase: Boolean(slotInfo.usesImContactMemorySlot),
+        suppressRecentInBase: Boolean(slotInfo.usesImRecentMessagesSlot),
+        suppressDirectoryInBase: Boolean(slotInfo.usesImDirectoryCardSlot),
         worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
-      })
-    );
+      });
+    }
   } else if (resolvedAppId === 'forum') {
     const forumState = apps.forum || {};
     const firstPost = forumState.posts?.[0] || null;
@@ -585,9 +696,7 @@ export function inspectActionPrompt({
 
   const totalChars = orderedPrompts.reduce((sum, item) => sum + item.content.length, 0);
   const totalTokens = estimateMessagesTokenCount(orderedPrompts);
-  const routeSummary = resolvedAppId === 'ai'
-    ? describeAiApiConfig(prefs?.aiApiConfig, prefs?.apiConfig)
-    : describeApiConfig(prefs?.apiConfig);
+  const routeSummary = describePresetApiConfig(prefs, presetScopeId);
 
   return {
     ok: true,

@@ -39,6 +39,18 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_app_worldbook}}', label: '仅当前 App 单独上传的 JSON 世界书命中文本', group: 'context' },
   { token: '{{cp_persona}}', label: '当前玩家（User）完整人设描述', group: 'context' },
   { token: '{{cp_contacts}}', label: '小手机通讯录已知熟人池摘要', group: 'context' },
+  { token: '{{cp_ai_public_dossier}}', label: 'AI 助手蒸馏的《世界观与公众人物公共常识档案》（零角色隐私）', group: 'context' },
+  { token: '{{cp_im_contact_name}}', label: 'iMessage 当前一对一私聊联系人的显示姓名', group: 'imessage' },
+  { token: '{{cp_im_directory_card}}', label: 'iMessage 当前联系人在小手机通讯录中的名片（关系/单位/号码/备注）', group: 'imessage' },
+  { token: '{{cp_im_contact_profile}}', label: 'iMessage 当前联系人的持久化《线上人物档案》（重生成档案时为上一版旧档案）', group: 'imessage' },
+  { token: '{{cp_im_profile_revision}}', label: 'iMessage 重新生成人物档案时玩家填写的「额外修改要求」', group: 'imessage' },
+  { token: '{{cp_im_contact_memory}}', label: 'iMessage 当前联系人完整内部记忆（关系状态 + 未完成事项 + 长期记忆条目）', group: 'imessage' },
+  { token: '{{cp_im_relationship}}', label: 'iMessage 仅当前联系人的「当前关系状态」', group: 'imessage' },
+  { token: '{{cp_im_open_matters}}', label: 'iMessage 仅当前联系人的「未完成事项 / 约定清单」', group: 'imessage' },
+  { token: '{{cp_im_long_term_memory}}', label: 'iMessage 仅当前联系人的「长期记忆条目列表」（带 [M1] 编号）', group: 'imessage' },
+  { token: '{{cp_im_recent_messages}}', label: 'iMessage 与当前联系人的近期私聊原文（支持 {{cp_im_recent_messages::20}} 指定条数）', group: 'imessage' },
+  { token: '{{cp_im_unsummarized_messages}}', label: 'iMessage 仅供「信息·总结」预设使用的待总结增量私聊原文', group: 'imessage' },
+  { token: '{{cp_im_summary_focus}}', label: 'iMessage 手动触发记忆总结时填写的「本次总结侧重提示」', group: 'imessage' },
 ]);
 
 const SELF_EXTENSION_PROMPT_KEYS = new Set([
@@ -1651,6 +1663,7 @@ export function buildMemoryBridgeSnapshot({
   appWorldbookText = '',
   contactsSummary = '',
   aiPublicDossierText = '',
+  imessageContext = null,
   incognitoNoPersona = false,
   maxRequestedHistoryDepth = 0,
   suppressHistory = false,
@@ -1658,6 +1671,24 @@ export function buildMemoryBridgeSnapshot({
 } = {}) {
   const cfg = sanitizeMemoryConfig(memoryConfig);
   const cleanPublicDossier = redactSecrets(String(aiPublicDossierText || '').trim());
+  const imCtxSrc = isPlainObject(imessageContext) ? imessageContext : {};
+  const normalizedImContext = {
+    contactId: String(imCtxSrc.contactId || '').trim(),
+    contactName: redactSecrets(String(imCtxSrc.contactName || '').trim()),
+    directoryCardText: redactSecrets(String(imCtxSrc.directoryCardText || '').trim()),
+    profileText: redactSecrets(String(imCtxSrc.profileText || '').trim()),
+    profileRevisionText: redactSecrets(String(imCtxSrc.profileRevisionText || '').trim()),
+    memoryFullText: redactSecrets(String(imCtxSrc.memoryFullText || '').trim()),
+    relationshipText: redactSecrets(String(imCtxSrc.relationshipText || '').trim()),
+    openMattersText: redactSecrets(String(imCtxSrc.openMattersText || '').trim()),
+    longTermMemoryText: redactSecrets(String(imCtxSrc.longTermMemoryText || '').trim()),
+    recentMessagesText: redactSecrets(String(imCtxSrc.recentMessagesText || '').trim()),
+    getRecentMessages: typeof imCtxSrc.getRecentMessages === 'function'
+      ? (overrideLimit) => redactSecrets(String(imCtxSrc.getRecentMessages(overrideLimit) || '').trim())
+      : () => redactSecrets(String(imCtxSrc.recentMessagesText || '').trim()),
+    unsummarizedMessagesText: redactSecrets(String(imCtxSrc.unsummarizedMessagesText || '').trim()),
+    summaryFocusText: redactSecrets(String(imCtxSrc.summaryFocusText || '').trim()),
+  };
 
   if (!enabledForContext) {
     return {
@@ -1697,6 +1728,7 @@ export function buildMemoryBridgeSnapshot({
       hostWorldbookText: String(hostWorldbookText || ''),
       appWorldbookText: String(appWorldbookText || ''),
       contactsSummary: '',
+      imessage: normalizedImContext,
       expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
     };
   }
@@ -1853,6 +1885,7 @@ export function buildMemoryBridgeSnapshot({
     hostWorldbookText: String(hostWorldbookText || '').trim(),
     appWorldbookText: String(appWorldbookText || '').trim(),
     contactsSummary: String(contactsSummary || '').trim(),
+    imessage: normalizedImContext,
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
   };
 }

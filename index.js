@@ -7,12 +7,23 @@ import {
 } from './src/core/protocol.js';
 import {
   extractIMessagePayload,
+  extractIMessageContactProfilePayload,
+  extractIMessageMemoryUpdatePayload,
   hasIMessageBlockMarkup,
   stripIMessageBlockForDisplay,
   sanitizeIMessageImageUrl,
   buildIMessageReplyText,
   buildIMessageFaceTimeText,
   buildStandaloneIMessagePrompt,
+  buildStandaloneIMessageProfilePrompt,
+  buildStandaloneIMessageMemoryPrompt,
+  formatIMessageDirectoryCard,
+  formatIMessageContactProfileForPrompt,
+  formatIMessageContactMemoryForPrompt,
+  formatIMessageRelationshipForPrompt,
+  formatIMessageOpenMattersForPrompt,
+  formatIMessageLongTermMemoryForPrompt,
+  formatIMessageMessagesSlice,
 } from './src/core/imessage-protocol.js';
 import {
   extractRedditPayload,
@@ -100,6 +111,9 @@ import {
   exportPresetToStJson,
   setPresetScopeUseSampling,
   setPresetEntryEnabled,
+  updatePresetEntry,
+  createPresetEntry,
+  deletePresetEntry,
   buildPresetsViewModel,
   applyOnlinePresetToOrderedPrompts,
   inspectPresetSlots,
@@ -140,6 +154,17 @@ import {
   resetAllIMessageTranslations,
   appendPendingIMessage,
   resolveIMessageMoney,
+  sanitizeIMessageConfig,
+  findIMessageContact,
+  getIMessageUnsummarizedMessages,
+  renameIMessageContact,
+  saveIMessageContactProfile,
+  saveIMessageRelationshipStatus,
+  upsertIMessageMemoryEntry,
+  deleteIMessageMemoryEntry,
+  upsertIMessageOpenMatter,
+  deleteIMessageOpenMatter,
+  applyIMessageMemorySummaryUpdate,
   mergeRedditUpdate,
   selectForumPost,
   voteForum,
@@ -207,6 +232,8 @@ import {
   describeApiConfig,
   describeAiApiConfig,
   resolveAiApiConfig,
+  resolvePresetApiConfig,
+  describePresetApiConfig,
   redactSensitiveText,
   discoverHostApiCatalog,
   runBackgroundGeneration,
@@ -365,6 +392,8 @@ function buildViewModel() {
       injectMainContext: injectEnabled,
       apiConfig: { ...runtimeState.prefs.apiConfig },
       aiApiConfig: { ...runtimeState.prefs.aiApiConfig },
+      presetApiOverrides: JSON.parse(JSON.stringify(runtimeState.prefs.presetApiOverrides || {})),
+      imessageConfig: { ...sanitizeIMessageConfig(runtimeState.prefs.imessageConfig) },
       memoryConfig: { ...runtimeState.prefs.memoryConfig },
     },
     memoryStatus: probeAvailableMemorySources({
@@ -550,10 +579,13 @@ async function prepareAppPromptContext(
     includeContactsByDefault = false,
     extraActionText = '',
     incognitoNoPersona = false,
+    imessageContext = null,
   } = {}
 ) {
   const isAiUserScope = appId === 'ai_user';
-  const wbAppId = (appId === 'ai_user' || appId === 'ai_meta' || appId === 'ai_dossier') ? 'ai' : appId;
+  const wbAppId = (appId === 'ai_user' || appId === 'ai_meta' || appId === 'ai_dossier')
+    ? 'ai'
+    : ((appId === 'imessage_profile' || appId === 'imessage_memory') ? 'imessage' : appId);
   if (!isAiUserScope) {
     await refreshHostWorldbooks(context, { silentRender: true });
   }
@@ -609,7 +641,8 @@ async function prepareAppPromptContext(
     worldbookText: combinedWbText,
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
-    contactsSummary,
+    contactsSummary: (wbAppId === 'imessage') ? '' : contactsSummary,
+    imessageContext,
     maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
@@ -900,6 +933,7 @@ function processChatMessageAt(messageIndex) {
       const imResult = mergeIMessageUpdate(runtimeState.chatState, extractedIMsg.blocks, fingerprint, {
         isOpen: runtimeState.isOpen,
         activeScreen: runtimeState.activeScreen,
+        maxStoredMessages: runtimeState.prefs.imessageConfig?.maxStoredMessages,
       });
       if (imResult.applied) {
         runtimeState.chatState = imResult.state;
@@ -1112,13 +1146,13 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
     recordPromptTrace({
       appId: 'weibo',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'weibo'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'weibo'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1169,7 +1203,236 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
   }
 }
 
+function buildIsolatedIMessageSnapshotContext(
+  context,
+  {
+    contactId = '',
+    contactName = '',
+    forProfileGen = false,
+    revisionPrompt = '',
+    includePreviousProfile = true,
+    summaryFocus = '',
+    fullResummarize = false,
+    excludePendingForChat = false,
+  } = {}
+) {
+  const imState = runtimeState.chatState.apps.imessage || {};
+  const charName = getCharName(context);
+  const userName = getUserName(context);
+  const imCfg = sanitizeIMessageConfig(runtimeState.prefs.imessageConfig);
+  const targetContact = findIMessageContact(imState, {
+    contactId: contactId || imState.activeContactId || '',
+    contactName: contactName || imState.activeContact || charName,
+  });
+  const resolvedName = targetContact?.name || String(contactName || imState.activeContact || charName).trim() || charName;
+  const dirItems = Array.isArray(runtimeState.chatState.apps.contacts?.items)
+    ? runtimeState.chatState.apps.contacts.items
+    : [];
+  const matchedDir = dirItems.find(
+    (it) => it && (
+      (targetContact?.directoryContactId && it.id === targetContact.directoryContactId)
+      || String(it.name || '').trim().toLowerCase() === resolvedName.toLowerCase()
+    )
+  ) || null;
+  const directoryCardText = formatIMessageDirectoryCard(matchedDir);
+
+  const allMsgs = Array.isArray(targetContact?.messages) ? targetContact.messages : [];
+  const chatSliceMsgs = excludePendingForChat ? allMsgs.filter((m) => m && !m.pending) : allMsgs;
+  const unsummarizedInfo = getIMessageUnsummarizedMessages(targetContact, { fullResummarize });
+  const rawPrevProfile = String(targetContact?.profile?.content || '').trim();
+
+  const imessageContext = {
+    contactId: targetContact?.id || contactId || '',
+    contactName: resolvedName,
+    directoryCardText,
+    profileText: forProfileGen
+      ? (includePreviousProfile ? rawPrevProfile : '')
+      : formatIMessageContactProfileForPrompt(targetContact?.profile, resolvedName),
+    profileRevisionText: String(revisionPrompt || '').trim(),
+    memoryFullText: formatIMessageContactMemoryForPrompt(targetContact?.memory, resolvedName),
+    relationshipText: formatIMessageRelationshipForPrompt(targetContact?.memory),
+    openMattersText: formatIMessageOpenMattersForPrompt(targetContact?.memory),
+    longTermMemoryText: formatIMessageLongTermMemoryForPrompt(targetContact?.memory),
+    recentMessagesText: formatIMessageMessagesSlice(chatSliceMsgs, {
+      userName,
+      contactName: resolvedName,
+      limit: imCfg.contextMessageCount,
+    }),
+    getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(chatSliceMsgs, {
+      userName,
+      contactName: resolvedName,
+      limit: overrideLimit || imCfg.contextMessageCount,
+    }),
+    unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
+      userName,
+      contactName: resolvedName,
+      limit: 300,
+    }),
+    summaryFocusText: String(summaryFocus || '').trim(),
+  };
+
+  return {
+    targetContact,
+    resolvedName,
+    directoryCardText,
+    unsummarizedInfo,
+    imCfg,
+    imessageContext,
+  };
+}
+
+async function generateIMessageContactProfileInternal({
+  context = getHostContext(),
+  contactId = '',
+  contactName = '',
+  revisionPrompt = '',
+  includePreviousProfile = true,
+} = {}) {
+  const iso = buildIsolatedIMessageSnapshotContext(context, {
+    contactId,
+    contactName,
+    forProfileGen: true,
+    revisionPrompt,
+    includePreviousProfile,
+    excludePendingForChat: true,
+  });
+
+  const ctxPack = await prepareAppPromptContext('imessage_profile', context, {
+    includeContactsByDefault: false,
+    extraActionText: iso.resolvedName,
+    imessageContext: iso.imessageContext,
+  });
+
+  const basePrompts = buildStandaloneIMessageProfilePrompt({
+    charName: ctxPack.charName,
+    userName: ctxPack.userName,
+    contactName: iso.resolvedName,
+    directoryCardText: iso.directoryCardText,
+    previousProfileText: iso.imessageContext.profileText,
+    revisionPrompt: iso.imessageContext.profileRevisionText,
+    recentChatText: iso.imessageContext.recentMessagesText,
+    suppressDirectoryInBase: Boolean(ctxPack.slotInfo.usesImDirectoryCardSlot),
+    suppressPreviousInBase: Boolean(ctxPack.slotInfo.usesImContactProfileSlot),
+    suppressRevisionInBase: Boolean(ctxPack.slotInfo.usesImProfileRevisionSlot),
+    suppressRecentInBase: Boolean(ctxPack.slotInfo.usesImRecentMessagesSlot),
+  });
+
+  const presetApplied = ctxPack.finalizePrompts(basePrompts);
+  recordPromptTrace({
+    appId: 'imessage_profile',
+    label: runtimeState.generatingLabel || `生成 ${iso.resolvedName} 线上人物档案`,
+    routeSummary: describePresetApiConfig(runtimeState.prefs, 'imessage_profile'),
+    orderedPrompts: presetApplied.orderedPrompts,
+  });
+
+  const sampling = presetApplied.sampling?.maxTokens
+    ? presetApplied.sampling
+    : { temperature: 0.65, topP: 0.92, maxTokens: 8192 };
+
+  const rawText = await runBackgroundGeneration({
+    orderedPrompts: presetApplied.orderedPrompts,
+    apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage_profile'),
+    sampling,
+    context,
+    tavernHelper: globalThis.TavernHelper,
+  });
+
+  const extracted = extractIMessageContactProfilePayload(rawText);
+  if (!extracted.ok || !extracted.content) {
+    throw new Error(extracted.error || '未能从模型回复中提取有效的线上人物档案');
+  }
+
+  const saved = saveIMessageContactProfile(runtimeState.chatState, {
+    contactId: iso.targetContact?.id || contactId,
+    contactName: iso.resolvedName,
+    content: extracted.content,
+    revisionPrompt,
+  });
+  runtimeState.chatState = saved.state;
+  saveChatState(context, runtimeState.chatState);
+  return saved;
+}
+
+async function summarizeIMessageContactMemoryInternal({
+  context = getHostContext(),
+  contactId = '',
+  contactName = '',
+  summaryFocus = '',
+  fullResummarize = false,
+} = {}) {
+  const iso = buildIsolatedIMessageSnapshotContext(context, {
+    contactId,
+    contactName,
+    summaryFocus,
+    fullResummarize,
+    excludePendingForChat: true,
+  });
+
+  if (!iso.targetContact) {
+    throw new Error('尚未找到该联系人的会话记录');
+  }
+  if (iso.unsummarizedInfo.unsummarizedMessages.length === 0 && !summaryFocus) {
+    return { applied: false, reason: 'no_unsummarized' };
+  }
+
+  const ctxPack = await prepareAppPromptContext('imessage_memory', context, {
+    includeContactsByDefault: false,
+    extraActionText: iso.resolvedName,
+    imessageContext: iso.imessageContext,
+  });
+
+  const basePrompts = buildStandaloneIMessageMemoryPrompt({
+    userName: ctxPack.userName,
+    contactName: iso.resolvedName,
+    unsummarizedText: iso.imessageContext.unsummarizedMessagesText,
+    existingMemoryText: fullResummarize ? '' : iso.imessageContext.memoryFullText,
+    summaryFocus: iso.imessageContext.summaryFocusText,
+    isFullResummarize: fullResummarize,
+    suppressExistingInBase: Boolean(ctxPack.slotInfo.usesImContactMemorySlot),
+    suppressUnsummarizedInBase: Boolean(ctxPack.slotInfo.usesImUnsummarizedSlot),
+    suppressFocusInBase: Boolean(ctxPack.slotInfo.usesImSummaryFocusSlot),
+  });
+
+  const presetApplied = ctxPack.finalizePrompts(basePrompts);
+  recordPromptTrace({
+    appId: 'imessage_memory',
+    label: runtimeState.generatingLabel || `总结 ${iso.resolvedName} 私聊记忆`,
+    routeSummary: describePresetApiConfig(runtimeState.prefs, 'imessage_memory'),
+    orderedPrompts: presetApplied.orderedPrompts,
+  });
+
+  const sampling = presetApplied.sampling?.maxTokens
+    ? presetApplied.sampling
+    : { temperature: 0.35, topP: 0.9, maxTokens: 8192 };
+
+  const rawText = await runBackgroundGeneration({
+    orderedPrompts: presetApplied.orderedPrompts,
+    apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage_memory'),
+    sampling,
+    context,
+    tavernHelper: globalThis.TavernHelper,
+  });
+
+  const extracted = extractIMessageMemoryUpdatePayload(rawText);
+  if (!extracted.found || !extracted.ok) {
+    throw new Error(extracted.error || '未能从模型回复中解析 <imessage_memory_update> 记忆总结块');
+  }
+
+  const applied = applyIMessageMemorySummaryUpdate(runtimeState.chatState, {
+    contactId: iso.targetContact.id,
+    contactName: iso.resolvedName,
+    parsedUpdate: extracted.data,
+    summarizedThroughMsgId: iso.unsummarizedInfo.lastMsgId,
+    summarizedCount: iso.unsummarizedInfo.committedMessages.length,
+    replaceAll: fullResummarize,
+  });
+  runtimeState.chatState = applied.state;
+  saveChatState(context, runtimeState.chatState);
+  return applied;
+}
+
 async function runSilentIMessageUpdate({
+  contactId = '',
   contactName = '',
   playerParts = [],
   isFaceTime = false,
@@ -1187,18 +1450,63 @@ async function runSilentIMessageUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('imessage', context, { includeContactsByDefault: true });
+    const preIso = buildIsolatedIMessageSnapshotContext(context, {
+      contactId,
+      contactName,
+      excludePendingForChat: playerParts.length > 0,
+    });
+
+    // 首次实际私聊通讯时自动生成该联系人的《线上人物档案》，之后持久化复用
+    if (
+      preIso.imCfg.autoGenerateProfileOnFirstChat !== false
+      && !String(preIso.targetContact?.profile?.content || '').trim()
+    ) {
+      runtimeState.generatingLabel = `首次私聊：正在为 ${preIso.resolvedName} 建立线上人物档案…`;
+      renderAll();
+      try {
+        await generateIMessageContactProfileInternal({
+          context,
+          contactId: preIso.targetContact?.id || contactId,
+          contactName: preIso.resolvedName,
+          includePreviousProfile: false,
+        });
+      } catch {
+        // Non-fatal: continue sending the chat message even if background profile init fails
+      }
+      runtimeState.generatingLabel = label;
+      renderAll();
+    }
+
+    const iso = buildIsolatedIMessageSnapshotContext(context, {
+      contactId: preIso.targetContact?.id || contactId,
+      contactName: preIso.resolvedName,
+      excludePendingForChat: playerParts.length > 0,
+    });
+
+    const ctxPack = await prepareAppPromptContext('imessage', context, {
+      includeContactsByDefault: false,
+      extraActionText: iso.resolvedName,
+      imessageContext: iso.imessageContext,
+    });
     const { charName, userName } = ctxPack;
 
+    // 严格只传入当前联系人的隔离数据，绝不传整个 imessageState 或其他联系人摘要
     const baseOrderedPrompts = buildStandaloneIMessagePrompt({
       charName,
       userName,
       userPersona: ctxPack.userPersona,
       recentMessages: [],
-      imessageState: runtimeState.chatState.apps.imessage,
-      contactName,
+      contactRecord: iso.targetContact,
+      contactId: iso.targetContact?.id || contactId,
+      contactName: iso.resolvedName,
+      directoryCardText: iso.directoryCardText,
       playerParts,
       isFaceTime,
+      contextMessageCount: iso.imCfg.contextMessageCount,
+      suppressProfileInBase: Boolean(ctxPack.slotInfo.usesImContactProfileSlot),
+      suppressMemoryInBase: Boolean(ctxPack.slotInfo.usesImContactMemorySlot),
+      suppressRecentInBase: Boolean(ctxPack.slotInfo.usesImRecentMessagesSlot),
+      suppressDirectoryInBase: Boolean(ctxPack.slotInfo.usesImDirectoryCardSlot),
       worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
@@ -1206,13 +1514,13 @@ async function runSilentIMessageUpdate({
     recordPromptTrace({
       appId: 'imessage',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'imessage'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1233,14 +1541,39 @@ async function runSilentIMessageUpdate({
       isOpen: runtimeState.isOpen,
       activeScreen: runtimeState.activeScreen,
       commitPending: true,
+      targetContactId: iso.targetContact?.id || contactId,
+      maxStoredMessages: iso.imCfg.maxStoredMessages,
     });
 
     runtimeState.chatState = merged.state;
     saveChatState(context, runtimeState.chatState);
     syncExtensionPrompt();
 
+    // 检查是否达到自动增量总结阈值
+    const afterContact = findIMessageContact(runtimeState.chatState.apps.imessage, {
+      contactId: iso.targetContact?.id || contactId,
+      contactName: iso.resolvedName,
+    });
+    if (afterContact && iso.imCfg.autoSummaryEnabled !== false) {
+      const unsummarized = getIMessageUnsummarizedMessages(afterContact);
+      if (unsummarized.unsummarizedMessages.length >= iso.imCfg.autoSummaryThreshold) {
+        runtimeState.generatingLabel = `正在自动总结与 ${afterContact.name} 的私聊记忆…`;
+        renderAll();
+        try {
+          await summarizeIMessageContactMemoryInternal({
+            context,
+            contactId: afterContact.id,
+            contactName: afterContact.name,
+            fullResummarize: false,
+          });
+        } catch {
+          // Non-fatal: keep new chat messages intact even if auto-summary fails
+        }
+      }
+    }
+
     const okMsg = merged.addedMessages > 0
-      ? `收到 ${contactName || '对方'} 的新回复`
+      ? `收到 ${iso.resolvedName || '对方'} 的新回复`
       : 'iMessage 已刷新';
     setStatusBanner(okMsg, 'success', 3000);
     notifyIsland(okMsg, 'success');
@@ -1291,13 +1624,13 @@ async function runSilentRedditUpdate({
     recordPromptTrace({
       appId: 'forum',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'forum'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'forum'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1377,13 +1710,13 @@ async function runSilentFacebookUpdate({
     recordPromptTrace({
       appId: 'facebook',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'facebook'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'facebook'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1479,13 +1812,13 @@ async function runSilentLiveUpdate({
     recordPromptTrace({
       appId: 'live',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'live'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'live'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1578,13 +1911,13 @@ async function runSilentXUpdate({
     recordPromptTrace({
       appId: 'x',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'x'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'x'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1662,13 +1995,13 @@ async function runSilentWeChatUpdate({
     recordPromptTrace({
       appId: 'wechat',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'wechat'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'wechat'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1751,13 +2084,13 @@ async function runSilentContactsSync({
     recordPromptTrace({
       appId: 'contacts',
       label: label,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'contacts'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'contacts'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -1861,7 +2194,7 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
   recordPromptTrace({
     appId: 'ai_dossier',
     label: runtimeState.generatingLabel || '蒸馏 AI 公共常识档案',
-    routeSummary: describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig),
+    routeSummary: describePresetApiConfig(runtimeState.prefs, 'ai_dossier'),
     orderedPrompts: presetApplied.orderedPrompts,
   });
 
@@ -1871,7 +2204,7 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
 
   const rawDossier = await runBackgroundGeneration({
     orderedPrompts: presetApplied.orderedPrompts,
-    apiConfig: resolveAiApiConfig(runtimeState.prefs),
+    apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'ai_dossier'),
     sampling,
     context,
     tavernHelper: globalThis.TavernHelper,
@@ -2010,13 +2343,13 @@ async function runSilentAiChat({
     recordPromptTrace({
       appId: 'ai',
       label: runtimeState.generatingLabel,
-      routeSummary: describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, presetScopeId),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: resolveAiApiConfig(runtimeState.prefs),
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, presetScopeId),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -2079,13 +2412,13 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     recordPromptTrace({
       appId: 'live',
       label: runtimeState.generatingLabel,
-      routeSummary: describeApiConfig(runtimeState.prefs.apiConfig),
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'live'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: runtimeState.prefs.apiConfig,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'live'),
       sampling: presetApplied.sampling,
       context,
       tavernHelper: globalThis.TavernHelper,
@@ -2596,6 +2929,7 @@ function createUICallbacks() {
         parts: structuredParts,
         isFaceTime: false,
         fallbackUserName: getUserName(context),
+        maxStoredMessages: runtimeState.prefs.imessageConfig?.maxStoredMessages,
       });
       runtimeState.chatState = appended.state;
       saveChatState(context, runtimeState.chatState);
@@ -2650,6 +2984,7 @@ function createUICallbacks() {
         parts: structuredParts,
         isFaceTime: true,
         fallbackUserName: getUserName(context),
+        maxStoredMessages: runtimeState.prefs.imessageConfig?.maxStoredMessages,
       });
       runtimeState.chatState = appended.state;
       saveChatState(context, runtimeState.chatState);
@@ -2857,6 +3192,251 @@ function createUICallbacks() {
         setPresetEntryEnabled(runtimeState.presets, { scopeId, entryUid, enabled })
       );
       renderAll();
+    },
+
+    onUpdateOnlinePresetEntry: ({ scopeId, entryUid, name, role, position, content, enabled } = {}) => {
+      const res = updatePresetEntry(runtimeState.presets, { scopeId, entryUid, name, role, position, content, enabled });
+      if (res.ok) {
+        runtimeState.presets = saveOnlinePresets(getHostContext(), res.state);
+        notifyIsland(res.message || '预设条目已保存', 'success');
+        renderAll();
+      } else {
+        notifyIsland(res.message || '保存预设条目失败', 'error');
+      }
+      return { ok: res.ok, message: res.message };
+    },
+
+    onCreateOnlinePresetEntry: ({ scopeId, name, role, position, content } = {}) => {
+      const res = createPresetEntry(runtimeState.presets, { scopeId, name, role, position, content });
+      if (res.ok) {
+        runtimeState.presets = saveOnlinePresets(getHostContext(), res.state);
+        notifyIsland(res.message || '已新增预设条目', 'success');
+        renderAll();
+      } else {
+        notifyIsland(res.message || '新增预设条目失败', 'error');
+      }
+      return { ok: res.ok, message: res.message, entry: res.entry };
+    },
+
+    onDeleteOnlinePresetEntry: ({ scopeId, entryUid } = {}) => {
+      const res = deletePresetEntry(runtimeState.presets, { scopeId, entryUid });
+      if (res.ok) {
+        runtimeState.presets = saveOnlinePresets(getHostContext(), res.state);
+        notifyIsland(res.message || '已删除预设条目', 'info');
+        renderAll();
+      } else {
+        notifyIsland(res.message || '删除预设条目失败', 'error');
+      }
+      return { ok: res.ok, message: res.message };
+    },
+
+    onSavePresetApiOverride: ({ scopeId, override } = {}) => {
+      const cleanScope = String(scopeId || '').trim();
+      if (!cleanScope) return;
+      const nextOverrides = { ...(runtimeState.prefs.presetApiOverrides || {}) };
+      if (!override || override.clear === true) {
+        delete nextOverrides[cleanScope];
+      } else {
+        nextOverrides[cleanScope] = {
+          enabled: override.enabled !== false,
+          mode: override.mode || 'custom_model',
+          customModel: String(override.customModel || '').trim(),
+          reasoningEffort: String(override.reasoningEffort || 'follow').trim(),
+        };
+      }
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        presetApiOverrides: nextOverrides,
+      });
+      notifyIsland(
+        nextOverrides[cleanScope]?.enabled
+          ? `已保存预设「${cleanScope}」专属模型路由`
+          : `已恢复预设「${cleanScope}」跟随默认路由`,
+        'success'
+      );
+      renderAll();
+    },
+
+    onSaveIMessageConfig: (patch = {}) => {
+      const nextImCfg = sanitizeIMessageConfig({
+        ...(runtimeState.prefs.imessageConfig || {}),
+        ...(patch && typeof patch === 'object' ? patch : {}),
+      });
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        imessageConfig: nextImCfg,
+      });
+      notifyIsland('iMessage 记忆与消息注入设置已保存', 'success');
+      renderAll();
+    },
+
+    onSaveIMessageContactProfile: ({ contactId = '', contactName = '', content = '' } = {}) => {
+      const context = getHostContext();
+      const res = saveIMessageContactProfile(runtimeState.chatState, { contactId, contactName, content });
+      if (res.saved) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        notifyIsland('线上人物档案已保存', 'success');
+        renderAll();
+      }
+      return { ok: res.saved, profile: res.profile };
+    },
+
+    onRegenerateIMessageContactProfile: async ({
+      contactId = '',
+      contactName = '',
+      revisionPrompt = '',
+      includePreviousProfile = true,
+    } = {}) => {
+      const context = getHostContext();
+      if (runtimeState.isGenerating) {
+        notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+        return { ok: false };
+      }
+      const targetLabel = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '联系人').trim();
+      runtimeState.isGenerating = true;
+      runtimeState.generatingLabel = `正在生成 ${targetLabel} 的线上人物档案…`;
+      runtimeState.chatState.apps.imessage.lastError = null;
+      renderAll();
+      try {
+        const saved = await generateIMessageContactProfileInternal({
+          context,
+          contactId,
+          contactName: targetLabel,
+          revisionPrompt,
+          includePreviousProfile: includePreviousProfile !== false,
+        });
+        notifyIsland(`已更新 ${targetLabel} 的线上人物档案（v${saved.profile?.version || 1}）`, 'success');
+        return { ok: true, profile: saved.profile };
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        runtimeState.chatState.apps.imessage.lastError = errMsg;
+        saveChatState(context, runtimeState.chatState);
+        setStatusBanner(errMsg, 'error', 6500);
+        notifyIsland('生成线上人物档案失败', 'error');
+        return { ok: false, message: errMsg };
+      } finally {
+        runtimeState.isGenerating = false;
+        runtimeState.generatingLabel = '';
+        renderAll();
+      }
+    },
+
+    onSummarizeIMessageContactMemory: async ({
+      contactId = '',
+      contactName = '',
+      summaryFocus = '',
+      fullResummarize = false,
+    } = {}) => {
+      const context = getHostContext();
+      if (runtimeState.isGenerating) {
+        notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+        return { ok: false };
+      }
+      const targetLabel = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '联系人').trim();
+      runtimeState.isGenerating = true;
+      runtimeState.generatingLabel = `正在总结与 ${targetLabel} 的私聊记忆…`;
+      runtimeState.chatState.apps.imessage.lastError = null;
+      renderAll();
+      try {
+        const res = await summarizeIMessageContactMemoryInternal({
+          context,
+          contactId,
+          contactName: targetLabel,
+          summaryFocus,
+          fullResummarize: Boolean(fullResummarize),
+        });
+        if (!res.applied && res.reason === 'no_unsummarized') {
+          notifyIsland('当前没有新增未总结的私聊消息', 'info');
+          return { ok: false, reason: 'no_unsummarized' };
+        }
+        notifyIsland(
+          `记忆归档完成（新增 ${res.addedEntries || 0} 条记忆 · ${res.addedMatters || 0} 项待办）`,
+          'success'
+        );
+        return { ok: true, memory: res.memory };
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        runtimeState.chatState.apps.imessage.lastError = errMsg;
+        saveChatState(context, runtimeState.chatState);
+        setStatusBanner(errMsg, 'error', 6500);
+        notifyIsland('私聊记忆总结失败', 'error');
+        return { ok: false, message: errMsg };
+      } finally {
+        runtimeState.isGenerating = false;
+        runtimeState.generatingLabel = '';
+        renderAll();
+      }
+    },
+
+    onSaveIMessageRelationship: ({ contactId = '', contactName = '', relationshipStatus = '' } = {}) => {
+      const context = getHostContext();
+      const res = saveIMessageRelationshipStatus(runtimeState.chatState, { contactId, contactName, relationshipStatus });
+      if (res.saved) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        notifyIsland('当前关系状态已保存', 'success');
+        renderAll();
+      }
+    },
+
+    onUpsertIMessageMemoryEntry: ({ contactId = '', contactName = '', entryId = '', tag = '', content = '' } = {}) => {
+      const context = getHostContext();
+      const res = upsertIMessageMemoryEntry(runtimeState.chatState, { contactId, contactName, entryId, tag, content });
+      if (res.saved) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        notifyIsland(entryId ? '长期记忆已修改' : '已新增长期记忆', 'success');
+        renderAll();
+      }
+      return { ok: res.saved, entry: res.entry };
+    },
+
+    onDeleteIMessageMemoryEntry: ({ contactId = '', contactName = '', entryId = '' } = {}) => {
+      const context = getHostContext();
+      const res = deleteIMessageMemoryEntry(runtimeState.chatState, { contactId, contactName, entryId });
+      if (res.deleted) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        notifyIsland('已删除该条长期记忆', 'info');
+        renderAll();
+      }
+    },
+
+    onUpsertIMessageOpenMatter: ({ contactId = '', contactName = '', matterId = '', text = '', done } = {}) => {
+      const context = getHostContext();
+      const res = upsertIMessageOpenMatter(runtimeState.chatState, { contactId, contactName, matterId, text, done });
+      if (res.saved) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        renderAll();
+      }
+      return { ok: res.saved, matter: res.matter };
+    },
+
+    onDeleteIMessageOpenMatter: ({ contactId = '', contactName = '', matterId = '' } = {}) => {
+      const context = getHostContext();
+      const res = deleteIMessageOpenMatter(runtimeState.chatState, { contactId, contactName, matterId });
+      if (res.deleted) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        renderAll();
+      }
+    },
+
+    onRenameIMessageContact: ({ contactId = '', oldName = '', newName = '' } = {}) => {
+      const context = getHostContext();
+      const res = renameIMessageContact(runtimeState.chatState, { contactId, oldName, newName });
+      if (res.updated) {
+        runtimeState.chatState = res.state;
+        saveChatState(context, runtimeState.chatState);
+        syncExtensionPrompt();
+        notifyIsland(`联系人已改名为「${res.contact?.name || newName}」（历史与记忆完整保留）`, 'success');
+        renderAll();
+      } else if (res.error) {
+        notifyIsland(res.error, 'error');
+      }
+      return { ok: res.updated, contact: res.contact, message: res.error };
     },
 
     onSelectForumPost: async ({ postId = '', deliveryMode = 'open_cached_or_silent' } = {}) => {
@@ -3924,9 +4504,21 @@ function createUICallbacks() {
     onSaveContactEntry: (entry = {}) => {
       const context = getHostContext();
       const userName = getUserName(context);
+      const prevDirItem = entry?.id
+        ? (runtimeState.chatState.apps.contacts?.items || []).find((it) => it && it.id === entry.id)
+        : null;
       const res = saveManualContactEntry(runtimeState.chatState, entry, { userName });
       if (!res.item) return;
-      runtimeState.chatState = res.state;
+      let nextState = res.state;
+      if (prevDirItem && prevDirItem.name && prevDirItem.name !== res.item.name) {
+        const synced = renameIMessageContact(nextState, {
+          directoryContactId: res.item.id,
+          oldName: prevDirItem.name,
+          newName: res.item.name,
+        });
+        if (synced.updated) nextState = synced.state;
+      }
+      runtimeState.chatState = nextState;
       saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
       notifyIsland(res.created ? `已保存联系人「${res.item.name}」` : `已更新「${res.item.name}」的名片`, 'success');

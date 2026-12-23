@@ -110,8 +110,28 @@ const MAX_FINGERPRINTS = 200;
 const MAX_POSTS = 80;
 const MAX_HOT_SEARCHES = 15;
 const MAX_CONTACTS = 80;
-const MAX_IMESSAGE_CONTACTS = 50;
-const MAX_IMESSAGE_PER_CONTACT = 80;
+export const MAX_IMESSAGE_CONTACTS = 500;
+export const DEFAULT_IMESSAGE_CONTEXT_MESSAGES = 20;
+export const DEFAULT_IMESSAGE_STORED_MESSAGES = 2000;
+export const HARD_MAX_IMESSAGE_PER_CONTACT = 10000;
+export const DEFAULT_IMESSAGE_SUMMARY_THRESHOLD = 24;
+const MAX_IMESSAGE_MEMORY_ENTRIES = 500;
+const MAX_IMESSAGE_OPEN_MATTERS = 200;
+const VALID_PRESET_OVERRIDE_SCOPES = new Set([
+  'weibo',
+  'wechat',
+  'imessage',
+  'imessage_profile',
+  'imessage_memory',
+  'facebook',
+  'forum',
+  'live',
+  'x',
+  'contacts',
+  'ai_user',
+  'ai_meta',
+  'ai_dossier',
+]);
 const MAX_FORUM_POSTS = 60;
 const MAX_FORUM_COMMENTS_PER_POST = 120;
 
@@ -160,8 +180,49 @@ export function createDefaultPrefs() {
       customModel: '',
       reasoningEffort: 'follow',
     },
+    presetApiOverrides: {},
+    imessageConfig: {
+      contextMessageCount: DEFAULT_IMESSAGE_CONTEXT_MESSAGES,
+      maxStoredMessages: DEFAULT_IMESSAGE_STORED_MESSAGES,
+      autoSummaryEnabled: true,
+      autoSummaryThreshold: DEFAULT_IMESSAGE_SUMMARY_THRESHOLD,
+      autoGenerateProfileOnFirstChat: true,
+    },
     aiSkills: createDefaultAiSkills(),
     memoryConfig: createDefaultMemoryConfig(),
+  };
+}
+
+function sanitizePresetApiOverrides(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  for (const [scopeId, val] of Object.entries(raw)) {
+    if (!VALID_PRESET_OVERRIDE_SCOPES.has(scopeId) || !isPlainObject(val)) continue;
+    const customModel = clampString(val.customModel, 120, '');
+    const mode = val.mode === 'proxy_preset'
+      ? (customModel ? 'custom_model' : 'main')
+      : (VALID_API_MODES.has(val.mode) ? val.mode : (customModel ? 'custom_model' : 'main'));
+    const reasoningEffort = VALID_REASONING_EFFORTS.has(val.reasoningEffort)
+      ? val.reasoningEffort
+      : 'follow';
+    out[scopeId] = {
+      enabled: val.enabled === true,
+      mode,
+      customModel,
+      reasoningEffort,
+    };
+  }
+  return out;
+}
+
+export function sanitizeIMessageConfig(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  return {
+    contextMessageCount: clampInt(src.contextMessageCount, 1, 200, DEFAULT_IMESSAGE_CONTEXT_MESSAGES),
+    maxStoredMessages: clampInt(src.maxStoredMessages, 80, HARD_MAX_IMESSAGE_PER_CONTACT, DEFAULT_IMESSAGE_STORED_MESSAGES),
+    autoSummaryEnabled: src.autoSummaryEnabled !== false,
+    autoSummaryThreshold: clampInt(src.autoSummaryThreshold, 4, 200, DEFAULT_IMESSAGE_SUMMARY_THRESHOLD),
+    autoGenerateProfileOnFirstChat: src.autoGenerateProfileOnFirstChat !== false,
   };
 }
 
@@ -225,6 +286,8 @@ export function sanitizePrefs(raw) {
       customModel: aiCustomModel,
       reasoningEffort: aiReasoningEffort,
     },
+    presetApiOverrides: sanitizePresetApiOverrides(raw.presetApiOverrides),
+    imessageConfig: sanitizeIMessageConfig(raw.imessageConfig),
     aiSkills: normalizeAiSkillsList(raw.aiSkills),
     memoryConfig: sanitizeMemoryConfig(raw.memoryConfig),
   };
@@ -323,10 +386,162 @@ function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   };
 }
 
-function normalizeIMessageContact(raw) {
+function stableContactHash(input) {
+  let h = 2166136261;
+  const s = String(input || '').trim().toLowerCase();
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function createFreshIMessageProfile() {
+  return {
+    status: 'empty',
+    content: '',
+    revisionPrompt: '',
+    version: 0,
+    updatedAt: 0,
+  };
+}
+
+function normalizeIMessageProfile(raw) {
+  if (!isPlainObject(raw)) return createFreshIMessageProfile();
+  const content = typeof raw.content === 'string' ? raw.content.trim().slice(0, 8000) : '';
+  const revisionPrompt = clampString(raw.revisionPrompt, 600, '');
+  const version = content ? clampInt(raw.version, 1, 99999, 1) : 0;
+  const updatedAt = content && Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0
+    ? Math.floor(Number(raw.updatedAt))
+    : 0;
+  return {
+    status: content ? 'ready' : 'empty',
+    content,
+    revisionPrompt,
+    version,
+    updatedAt,
+  };
+}
+
+function createFreshIMessageMemory() {
+  return {
+    relationshipStatus: '',
+    openMatters: [],
+    longTermEntries: [],
+    lastSummarizedMsgId: '',
+    lastSummarizedCount: 0,
+    updatedAt: 0,
+  };
+}
+
+function normalizeIMessageMemory(raw) {
+  if (!isPlainObject(raw)) return createFreshIMessageMemory();
+  const relationshipStatus = clampString(raw.relationshipStatus, 500, '');
+  const rawMatters = Array.isArray(raw.openMatters) ? raw.openMatters : [];
+  const openMatters = [];
+  const seenMatterIds = new Set();
+  for (let i = 0; i < rawMatters.length && openMatters.length < MAX_IMESSAGE_OPEN_MATTERS; i += 1) {
+    const item = rawMatters[i];
+    const text = isPlainObject(item)
+      ? clampString(item.text ?? item.content, 400, '')
+      : clampString(item, 400, '');
+    if (!text) continue;
+    const id = (isPlainObject(item) && clampString(item.id, 64, ''))
+      || `imm_todo_${stableContactHash(`${i}_${text}`)}`;
+    if (seenMatterIds.has(id)) continue;
+    seenMatterIds.add(id);
+    openMatters.push({
+      id,
+      text,
+      done: isPlainObject(item) && item.done === true,
+      updatedAt: isPlainObject(item) && Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0
+        ? Math.floor(Number(item.updatedAt))
+        : 0,
+    });
+  }
+
+  const rawEntries = Array.isArray(raw.longTermEntries) ? raw.longTermEntries : [];
+  const longTermEntries = [];
+  const seenEntryIds = new Set();
+  for (let i = 0; i < rawEntries.length && longTermEntries.length < MAX_IMESSAGE_MEMORY_ENTRIES; i += 1) {
+    const item = rawEntries[i];
+    const content = isPlainObject(item)
+      ? clampString(item.content ?? item.text, 800, '')
+      : clampString(item, 800, '');
+    if (!content) continue;
+    const tag = isPlainObject(item) ? clampString(item.tag, 40, '') : '';
+    const id = (isPlainObject(item) && clampString(item.id, 64, ''))
+      || `imm_ltm_${stableContactHash(`${i}_${tag}_${content}`)}`;
+    if (seenEntryIds.has(id)) continue;
+    seenEntryIds.add(id);
+    const createdAt = isPlainObject(item) && Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0
+      ? Math.floor(Number(item.createdAt))
+      : 0;
+    const updatedAt = isPlainObject(item) && Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0
+      ? Math.floor(Number(item.updatedAt))
+      : createdAt;
+    longTermEntries.push({
+      id,
+      tag,
+      content,
+      createdAt,
+      updatedAt,
+    });
+  }
+
+  return {
+    relationshipStatus,
+    openMatters,
+    longTermEntries,
+    lastSummarizedMsgId: clampString(raw.lastSummarizedMsgId, 96, ''),
+    lastSummarizedCount: clampInt(raw.lastSummarizedCount, 0, HARD_MAX_IMESSAGE_PER_CONTACT, 0),
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0
+      ? Math.floor(Number(raw.updatedAt))
+      : 0,
+  };
+}
+
+function matchDirectoryContactItem(directoryContacts, { directoryContactId = '', name = '', aliases = [] } = {}) {
+  if (!Array.isArray(directoryContacts) || directoryContacts.length === 0) return null;
+  const dirId = clampString(directoryContactId, 80, '');
+  if (dirId) {
+    const byId = directoryContacts.find((it) => it && it.id === dirId);
+    if (byId) return byId;
+  }
+  const nameKeys = new Set(
+    [name, ...(Array.isArray(aliases) ? aliases : [])]
+      .map((n) => String(n || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (nameKeys.size === 0) return null;
+  return directoryContacts.find((it) => it && nameKeys.has(String(it.name || '').trim().toLowerCase())) || null;
+}
+
+function normalizeIMessageContact(raw, { directoryContacts = [], maxStoredMessages = HARD_MAX_IMESSAGE_PER_CONTACT } = {}) {
   if (!isPlainObject(raw)) return null;
   const name = clampString(raw.name, 48, '');
   if (!name) return null;
+  const rawAliases = Array.isArray(raw.aliases) ? raw.aliases : [];
+  const aliases = [];
+  const seenAliases = new Set([name.toLowerCase()]);
+  for (const a of rawAliases) {
+    const cleanAlias = clampString(a, 48, '');
+    if (!cleanAlias || seenAliases.has(cleanAlias.toLowerCase())) continue;
+    seenAliases.add(cleanAlias.toLowerCase());
+    aliases.push(cleanAlias);
+    if (aliases.length >= 16) break;
+  }
+
+  const matchedDir = matchDirectoryContactItem(directoryContacts, {
+    directoryContactId: raw.directoryContactId,
+    name,
+    aliases,
+  });
+  const directoryContactId = clampString(raw.directoryContactId, 80, '') || (matchedDir?.id || '');
+  const id = clampString(raw.id, 80, '')
+    || (directoryContactId ? `imc_dir_${directoryContactId}` : `imc_${stableContactHash(name)}`);
+
+  const safeCap = clampInt(maxStoredMessages, 80, HARD_MAX_IMESSAGE_PER_CONTACT, HARD_MAX_IMESSAGE_PER_CONTACT);
   const rawMsgs = Array.isArray(raw.messages) ? raw.messages : [];
   const messages = [];
   const seenMsgIds = new Set();
@@ -336,38 +551,73 @@ function normalizeIMessageContact(raw) {
     seenMsgIds.add(item.id);
     messages.push(item);
   }
-  const cappedMessages = messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  const cappedMessages = messages.length > safeCap ? messages.slice(-safeCap) : messages;
   const lastMsg = cappedMessages.length > 0 ? cappedMessages[cappedMessages.length - 1] : null;
   const translatedMessageIds = Array.isArray(raw.translatedMessageIds)
-    ? [...new Set(raw.translatedMessageIds.filter((id) => typeof id === 'string' && id))].slice(-MAX_IMESSAGE_PER_CONTACT)
+    ? [...new Set(raw.translatedMessageIds.filter((tid) => typeof tid === 'string' && tid))].slice(-safeCap)
     : [];
 
   return {
+    id,
+    directoryContactId,
     name,
+    aliases,
     time: clampString(raw.time, 48, lastMsg?.time || 'Today') || lastMsg?.time || 'Today',
     original: clampString(raw.original, 600, lastMsg?.original || ''),
     translation: clampString(raw.translation, 600, lastMsg?.translation || ''),
     unread: raw.unread === true,
     translatedMessageIds,
+    profile: normalizeIMessageProfile(raw.profile),
+    memory: normalizeIMessageMemory(raw.memory),
     messages: cappedMessages,
   };
 }
 
-function normalizeIMessageState(raw) {
+export function findIMessageContact(imState, { contactId = '', contactName = '', directoryContactId = '' } = {}) {
+  const list = Array.isArray(imState?.contacts) ? imState.contacts : [];
+  if (list.length === 0) return null;
+  const cleanId = clampString(contactId, 80, '');
+  if (cleanId) {
+    const byId = list.find((c) => c && c.id === cleanId);
+    if (byId) return byId;
+  }
+  const cleanDirId = clampString(directoryContactId, 80, '');
+  if (cleanDirId) {
+    const byDir = list.find((c) => c && c.directoryContactId === cleanDirId);
+    if (byDir) return byDir;
+  }
+  const cleanName = clampString(contactName, 48, '');
+  if (!cleanName) return null;
+  const lower = cleanName.toLowerCase();
+  return list.find((c) => c && String(c.name || '').toLowerCase() === lower)
+    || list.find((c) => c && Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').toLowerCase() === lower))
+    || null;
+}
+
+function normalizeIMessageState(raw, { directoryContacts = [], maxStoredMessages = HARD_MAX_IMESSAGE_PER_CONTACT } = {}) {
   const src = isPlainObject(raw) ? raw : {};
   const rawContacts = Array.isArray(src.contacts) ? src.contacts : [];
   const contacts = [];
+  const seenIds = new Set();
   const seenNames = new Set();
   for (let i = 0; i < rawContacts.length && contacts.length < MAX_IMESSAGE_CONTACTS; i += 1) {
-    const contact = normalizeIMessageContact(rawContacts[i]);
-    if (!contact || seenNames.has(contact.name)) continue;
-    seenNames.add(contact.name);
+    const contact = normalizeIMessageContact(rawContacts[i], { directoryContacts, maxStoredMessages });
+    if (!contact) continue;
+    const nameKey = contact.name.toLowerCase();
+    if (seenIds.has(contact.id) || seenNames.has(nameKey)) continue;
+    seenIds.add(contact.id);
+    seenNames.add(nameKey);
     contacts.push(contact);
   }
-  const activeContact = clampString(src.activeContact, 48, '');
+  const rawActiveId = clampString(src.activeContactId, 80, '');
+  const rawActiveName = clampString(src.activeContact, 48, '');
+  const matchedActive = findIMessageContact({ contacts }, { contactId: rawActiveId, contactName: rawActiveName });
+  const activeContact = matchedActive ? matchedActive.name : rawActiveName;
+  const activeContactId = matchedActive ? matchedActive.id : (activeContact ? rawActiveId : '');
   const unreadCount = contacts.filter((c) => c.unread).length;
   return {
-    activeContact: activeContact && seenNames.has(activeContact) ? activeContact : activeContact,
+    activeContact,
+    activeContactId,
     filter: VALID_IMESSAGE_FILTERS.has(src.filter) ? src.filter : 'all',
     unreadCount,
     lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : null,
@@ -496,6 +746,7 @@ export function createDefaultChatState() {
       },
       imessage: {
         activeContact: '',
+        activeContactId: '',
         filter: 'all',
         unreadCount: 0,
         lastError: null,
@@ -644,6 +895,8 @@ export function normalizeChatState(raw) {
     ? raw.processedFingerprints.filter((item) => typeof item === 'string' && item).slice(-MAX_FINGERPRINTS)
     : [];
 
+  const normalizedContactsApp = normalizeContactsState(raw.apps?.contacts);
+
   return {
     schemaVersion: SCHEMA_VERSION,
     processedFingerprints: fingerprints,
@@ -685,13 +938,13 @@ export function normalizeChatState(raw) {
         lastSummary: clampString(rawWeibo.lastSummary, 400, ''),
         lastError: typeof rawWeibo.lastError === 'string' ? rawWeibo.lastError.slice(0, 300) : null,
       },
-      imessage: normalizeIMessageState(raw.apps?.imessage),
+      imessage: normalizeIMessageState(raw.apps?.imessage, { directoryContacts: normalizedContactsApp.items }),
       forum: normalizeForumState(raw.apps?.forum),
       facebook: normalizeFacebookState(raw.apps?.facebook),
       live: normalizeLiveState(raw.apps?.live),
       x: normalizeXState(raw.apps?.x),
       wechat: normalizeWeChatState(raw.apps?.wechat),
-      contacts: normalizeContactsState(raw.apps?.contacts),
+      contacts: normalizedContactsApp,
       ai: normalizeAiState(raw.apps?.ai),
     },
   };
@@ -743,6 +996,14 @@ export function loadPrefs(context, storageImpl = globalThis.localStorage) {
     apiConfig: {
       ...(isPlainObject(localData?.apiConfig) ? localData.apiConfig : {}),
       ...(isPlainObject(extData?.apiConfig) ? extData.apiConfig : {}),
+    },
+    presetApiOverrides: {
+      ...(isPlainObject(localData?.presetApiOverrides) ? localData.presetApiOverrides : {}),
+      ...(isPlainObject(extData?.presetApiOverrides) ? extData.presetApiOverrides : {}),
+    },
+    imessageConfig: {
+      ...(isPlainObject(localData?.imessageConfig) ? localData.imessageConfig : {}),
+      ...(isPlainObject(extData?.imessageConfig) ? extData.imessageConfig : {}),
     },
     enabledCharacters: {
       ...(isPlainObject(localData?.enabledCharacters) ? localData.enabledCharacters : {}),
@@ -1278,16 +1539,25 @@ export function addManualContact(
   return { state: next, contact: deepClone(contact), duplicated: false };
 }
 
-function ensureIMessageContactRecord(imState, name) {
-  let contact = imState.contacts.find((c) => c.name === name);
+function ensureIMessageContactRecord(imState, name, { contactId = '', directoryContacts = [] } = {}) {
+  let contact = findIMessageContact(imState, { contactId, contactName: name });
   if (!contact) {
+    const matchedDir = matchDirectoryContactItem(directoryContacts, { name });
+    const directoryContactId = matchedDir?.id || '';
+    const resolvedId = clampString(contactId, 80, '')
+      || (directoryContactId ? `imc_dir_${directoryContactId}` : `imc_${stableContactHash(name)}_${Date.now().toString(36).slice(-4)}`);
     contact = {
+      id: resolvedId,
+      directoryContactId,
       name,
+      aliases: [],
       time: 'Today',
       original: '',
       translation: '',
       unread: false,
       translatedMessageIds: [],
+      profile: createFreshIMessageProfile(),
+      memory: createFreshIMessageMemory(),
       messages: [],
     };
     imState.contacts.unshift(contact);
@@ -1295,8 +1565,8 @@ function ensureIMessageContactRecord(imState, name) {
   return contact;
 }
 
-function moveIMessageContactToFront(imState, name) {
-  const idx = imState.contacts.findIndex((c) => c.name === name);
+function moveIMessageContactToFront(imState, nameOrId) {
+  const idx = imState.contacts.findIndex((c) => c && (c.id === nameOrId || c.name === nameOrId));
   if (idx > 0) {
     const [item] = imState.contacts.splice(idx, 1);
     imState.contacts.unshift(item);
@@ -1313,7 +1583,8 @@ function normalizeIMessageCompareText(text) {
     .trim();
 }
 
-function mergeSingleIMessageChat(contact, incomingMessages, { commitPending = false } = {}) {
+function mergeSingleIMessageChat(contact, incomingMessages, options = {}) {
+  const commitPending = Boolean(options?.commitPending);
   const adoptedByCachedId = new Map();
   const absorbedIncomingIndices = new Set();
   const enrichedIncoming = incomingMessages.map((m) => ({ ...m }));
@@ -1412,7 +1683,13 @@ function mergeSingleIMessageChat(contact, incomingMessages, { commitPending = fa
     }
   }
 
-  contact.messages = merged.slice(-MAX_IMESSAGE_PER_CONTACT);
+  const safeCap = clampInt(
+    options?.maxStoredMessages,
+    80,
+    HARD_MAX_IMESSAGE_PER_CONTACT,
+    HARD_MAX_IMESSAGE_PER_CONTACT
+  );
+  contact.messages = merged.length > safeCap ? merged.slice(-safeCap) : merged;
   if (contact.messages.length > 0) {
     const last = contact.messages[contact.messages.length - 1];
     contact.time = last.time;
@@ -1438,6 +1715,13 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
   }
 
   const im = next.apps.imessage;
+  const dirContacts = next.apps.contacts?.items || [];
+  const maxStoredMessages = clampInt(
+    options?.maxStoredMessages,
+    80,
+    HARD_MAX_IMESSAGE_PER_CONTACT,
+    HARD_MAX_IMESSAGE_PER_CONTACT
+  );
   let addedMessages = 0;
   let updatedContacts = 0;
 
@@ -1446,8 +1730,8 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
       const incomingOrder = [];
       for (const item of block.items) {
         if (!item?.name) continue;
-        const contact = ensureIMessageContactRecord(im, item.name);
-        incomingOrder.push(item.name);
+        const contact = ensureIMessageContactRecord(im, item.name, { directoryContacts: dirContacts });
+        incomingOrder.push(contact.id);
 
         const changed = contact.original !== item.original
           || contact.time !== item.time
@@ -1460,24 +1744,28 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
         }
 
         if (item.original && (changed || contact.messages.length === 0)) {
-          const added = mergeSingleIMessageChat(contact, [
-            {
-              id: `preview_${item.name}_${item.time}_${item.original.slice(0, 24)}`,
-              sender: item.name,
-              side: 'other',
-              time: item.time,
-              original: item.original,
-              translation: item.translation || '',
-              pending: false,
-            },
-          ]);
+          const added = mergeSingleIMessageChat(
+            contact,
+            [
+              {
+                id: `preview_${contact.id}_${item.time}_${item.original.slice(0, 24)}`,
+                sender: contact.name,
+                side: 'other',
+                time: item.time,
+                original: item.original,
+                translation: item.translation || '',
+                pending: false,
+              },
+            ],
+            { maxStoredMessages }
+          );
           addedMessages += added;
         }
         contact.time = item.time || contact.time;
         contact.original = item.original || contact.original;
         contact.translation = item.translation ?? contact.translation;
         const viewingThisContact = Boolean(
-          options.isOpen && options.activeScreen === 'imessage' && im.activeContact === contact.name
+          options.isOpen && options.activeScreen === 'imessage' && (im.activeContactId === contact.id || im.activeContact === contact.name)
         );
         contact.unread = viewingThisContact ? false : Boolean(item.unread);
         updatedContacts += 1;
@@ -1485,8 +1773,8 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
 
       if (incomingOrder.length > 0) {
         const ordered = [];
-        for (const name of incomingOrder) {
-          const found = im.contacts.find((c) => c.name === name);
+        for (const cid of incomingOrder) {
+          const found = im.contacts.find((c) => c.id === cid);
           if (found && !ordered.includes(found)) ordered.push(found);
         }
         for (const c of im.contacts) {
@@ -1495,17 +1783,21 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
         im.contacts = ordered.slice(0, MAX_IMESSAGE_CONTACTS);
       }
     } else if (block.page === 'chat' && block.contact) {
-      const contact = ensureIMessageContactRecord(im, block.contact);
+      const contact = ensureIMessageContactRecord(im, block.contact, {
+        contactId: options?.targetContactId || '',
+        directoryContacts: dirContacts,
+      });
       const incoming = Array.isArray(block.messages) ? block.messages : [];
       const added = mergeSingleIMessageChat(contact, incoming, {
         commitPending: Boolean(options.commitPending),
+        maxStoredMessages,
       });
       addedMessages += added;
       updatedContacts += 1;
-      moveIMessageContactToFront(im, contact.name);
+      moveIMessageContactToFront(im, contact.id);
 
       const viewingThisContact = Boolean(
-        options.isOpen && options.activeScreen === 'imessage' && im.activeContact === contact.name
+        options.isOpen && options.activeScreen === 'imessage' && (im.activeContactId === contact.id || im.activeContact === contact.name)
       );
       const hasIncomingOther = incoming.some((m) => m.side !== 'me');
       if (viewingThisContact) {
@@ -1534,13 +1826,25 @@ export function mergeIMessageUpdate(chatState, parsedOrBlocks, fingerprint = '',
   };
 }
 
-export function selectIMessageContact(chatState, contactName) {
+export function selectIMessageContact(chatState, contactNameOrPayload) {
   const next = normalizeChatState(chatState);
-  const cleanName = clampString(contactName, 48, '');
-  next.apps.imessage.activeContact = cleanName;
-  if (cleanName) {
-    const contact = next.apps.imessage.contacts.find((c) => c.name === cleanName);
-    if (contact) contact.unread = false;
+  const contactId = isPlainObject(contactNameOrPayload) ? clampString(contactNameOrPayload.contactId, 80, '') : '';
+  const rawName = isPlainObject(contactNameOrPayload)
+    ? clampString(contactNameOrPayload.contactName ?? contactNameOrPayload.name, 48, '')
+    : clampString(contactNameOrPayload, 48, '');
+  if (!contactId && !rawName) {
+    next.apps.imessage.activeContact = '';
+    next.apps.imessage.activeContactId = '';
+  } else {
+    const contact = findIMessageContact(next.apps.imessage, { contactId, contactName: rawName });
+    if (contact) {
+      contact.unread = false;
+      next.apps.imessage.activeContact = contact.name;
+      next.apps.imessage.activeContactId = contact.id;
+    } else {
+      next.apps.imessage.activeContact = rawName;
+      next.apps.imessage.activeContactId = contactId;
+    }
   }
   next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
   return next;
@@ -1577,7 +1881,7 @@ export function resolveIMessageMoney(
     return { state: next, updated: false, status: '' };
   }
 
-  const contact = next.apps.imessage.contacts.find((c) => c.name === cleanContact);
+  const contact = findIMessageContact(next.apps.imessage, { contactName: cleanContact });
   if (!contact || !Array.isArray(contact.messages)) {
     return { state: next, updated: false, status: '' };
   }
@@ -1617,8 +1921,8 @@ export function resolveIMessageMoney(
   };
 
   contact.messages.push(receiptMsg);
-  if (contact.messages.length > MAX_IMESSAGE_PER_CONTACT) {
-    contact.messages = contact.messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  if (contact.messages.length > HARD_MAX_IMESSAGE_PER_CONTACT) {
+    contact.messages = contact.messages.slice(-HARD_MAX_IMESSAGE_PER_CONTACT);
   }
   contact.time = 'Now';
   contact.original = receiptText;
@@ -1629,30 +1933,34 @@ export function resolveIMessageMoney(
   return { state: next, updated: true, status: resolvedAction };
 }
 
-export function createIMessageContact(chatState, { name } = {}) {
+export function createIMessageContact(chatState, { name, contactId = '' } = {}) {
   const next = normalizeChatState(chatState);
   const cleanName = clampString(name, 48, '');
   if (!cleanName) return { state: next, contact: null, created: false };
 
-  let existing = next.apps.imessage.contacts.find((c) => c.name === cleanName);
+  let existing = findIMessageContact(next.apps.imessage, { contactId, contactName: cleanName });
   const created = !existing;
   if (!existing) {
-    existing = ensureIMessageContactRecord(next.apps.imessage, cleanName);
+    existing = ensureIMessageContactRecord(next.apps.imessage, cleanName, {
+      contactId,
+      directoryContacts: next.apps.contacts?.items || [],
+    });
   }
   existing.unread = false;
-  moveIMessageContactToFront(next.apps.imessage, cleanName);
-  next.apps.imessage.activeContact = cleanName;
+  moveIMessageContactToFront(next.apps.imessage, existing.id);
+  next.apps.imessage.activeContact = existing.name;
+  next.apps.imessage.activeContactId = existing.id;
   next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
   return { state: next, contact: deepClone(existing), created };
 }
 
-export function toggleIMessageTranslation(chatState, { contactName, messageId } = {}) {
+export function toggleIMessageTranslation(chatState, { contactId = '', contactName, messageId } = {}) {
   const next = normalizeChatState(chatState);
   const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
   const cleanId = clampString(messageId, 80, '');
-  if (!cleanContact || !cleanId) return next;
+  if ((!contactId && !cleanContact) || !cleanId) return next;
 
-  const contact = next.apps.imessage.contacts.find((c) => c.name === cleanContact);
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName: cleanContact });
   if (!contact) return next;
 
   const idx = contact.translatedMessageIds.indexOf(cleanId);
@@ -1674,11 +1982,11 @@ export function resetAllIMessageTranslations(chatState) {
 
 export function appendPendingIMessage(
   chatState,
-  { contactName, parts = [], isFaceTime = false, fallbackUserName = '我' } = {}
+  { contactId = '', contactName, parts = [], isFaceTime = false, fallbackUserName = '我', maxStoredMessages = HARD_MAX_IMESSAGE_PER_CONTACT } = {}
 ) {
   const next = normalizeChatState(chatState);
   const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
-  if (!cleanContact) return { state: next, messages: [] };
+  if (!contactId && !cleanContact) return { state: next, messages: [], contact: null };
 
   const normalizedParts = (Array.isArray(parts) ? parts : [])
     .map((p) => {
@@ -1696,10 +2004,13 @@ export function appendPendingIMessage(
     .filter(Boolean);
 
   if (normalizedParts.length === 0 && !isFaceTime) {
-    return { state: next, messages: [] };
+    return { state: next, messages: [], contact: null };
   }
 
-  const contact = ensureIMessageContactRecord(next.apps.imessage, cleanContact);
+  const contact = ensureIMessageContactRecord(next.apps.imessage, cleanContact, {
+    contactId,
+    directoryContacts: next.apps.contacts?.items || [],
+  });
   const nowLabel = 'Now';
   const appended = [];
 
@@ -1726,7 +2037,7 @@ export function appendPendingIMessage(
       sender: fallbackUserName || '我',
       side: 'me',
       time: nowLabel,
-      original: `发起了对 ${cleanContact} 的 FaceTime`,
+      original: `发起了对 ${contact.name} 的 FaceTime`,
       translation: '',
       imageUrl: '',
       pending: true,
@@ -1735,7 +2046,10 @@ export function appendPendingIMessage(
     appended.push(ftMsg);
   }
 
-  contact.messages = contact.messages.slice(-MAX_IMESSAGE_PER_CONTACT);
+  const safeCap = clampInt(maxStoredMessages, 80, HARD_MAX_IMESSAGE_PER_CONTACT, HARD_MAX_IMESSAGE_PER_CONTACT);
+  if (contact.messages.length > safeCap) {
+    contact.messages = contact.messages.slice(-safeCap);
+  }
   const last = contact.messages[contact.messages.length - 1];
   if (last) {
     contact.time = last.time;
@@ -1743,11 +2057,404 @@ export function appendPendingIMessage(
     contact.translation = last.translation;
   }
   contact.unread = false;
-  moveIMessageContactToFront(next.apps.imessage, cleanContact);
-  next.apps.imessage.activeContact = cleanContact;
+  moveIMessageContactToFront(next.apps.imessage, contact.id);
+  next.apps.imessage.activeContact = contact.name;
+  next.apps.imessage.activeContactId = contact.id;
   next.apps.imessage.unreadCount = next.apps.imessage.contacts.filter((c) => c.unread).length;
 
-  return { state: next, messages: deepClone(appended) };
+  return { state: next, messages: deepClone(appended), contact: deepClone(contact) };
+}
+
+/**
+ * Returns committed (`!m.pending`) messages since the last memory summary anchor.
+ */
+export function getIMessageUnsummarizedMessages(contact, { fullResummarize = false } = {}) {
+  const committed = (Array.isArray(contact?.messages) ? contact.messages : []).filter((m) => m && !m.pending);
+  if (committed.length === 0) {
+    return { committedMessages: [], unsummarizedMessages: [], lastMsgId: '' };
+  }
+  const lastMsgId = committed[committed.length - 1].id;
+  if (fullResummarize) {
+    return { committedMessages: committed, unsummarizedMessages: committed, lastMsgId };
+  }
+  const anchorId = String(contact?.memory?.lastSummarizedMsgId || '').trim();
+  if (anchorId) {
+    const idx = committed.findIndex((m) => m.id === anchorId);
+    if (idx >= 0) {
+      return {
+        committedMessages: committed,
+        unsummarizedMessages: committed.slice(idx + 1),
+        lastMsgId,
+      };
+    }
+  }
+  const prevCount = Number(contact?.memory?.lastSummarizedCount || 0);
+  if (Number.isFinite(prevCount) && prevCount > 0 && prevCount <= committed.length) {
+    return {
+      committedMessages: committed,
+      unsummarizedMessages: committed.slice(prevCount),
+      lastMsgId,
+    };
+  }
+  return { committedMessages: committed, unsummarizedMessages: committed, lastMsgId };
+}
+
+/**
+ * Renames an iMessage contact while keeping its stable `id`, full message history,
+ * online persona `profile`, and internal `memory` intact. Also records old name in `aliases`.
+ */
+export function renameIMessageContact(
+  chatState,
+  { contactId = '', oldName = '', newName = '', directoryContactId = '' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanNew = clampString(newName, 48, '');
+  if (!cleanNew) return { state: next, updated: false, contact: null };
+
+  const im = next.apps.imessage;
+  const target = findIMessageContact(im, { contactId, contactName: oldName, directoryContactId });
+  if (!target) return { state: next, updated: false, contact: null };
+
+  const duplicateOther = im.contacts.find(
+    (c) => c.id !== target.id && c.name.toLowerCase() === cleanNew.toLowerCase()
+  );
+  if (duplicateOther) {
+    return { state: next, updated: false, contact: deepClone(target), error: '已存在同名会话联系人' };
+  }
+
+  const prevName = target.name;
+  if (prevName && prevName.toLowerCase() !== cleanNew.toLowerCase()) {
+    const aliasSet = new Set(target.aliases.map((a) => a.toLowerCase()));
+    if (!aliasSet.has(prevName.toLowerCase())) {
+      target.aliases = [prevName, ...target.aliases].slice(0, 16);
+    }
+  }
+  target.aliases = target.aliases.filter((a) => a.toLowerCase() !== cleanNew.toLowerCase());
+  target.name = cleanNew;
+  if (directoryContactId && !target.directoryContactId) {
+    target.directoryContactId = clampString(directoryContactId, 80, '');
+  }
+  for (const msg of target.messages) {
+    if (msg.side === 'other' && (!msg.sender || msg.sender === prevName)) {
+      msg.sender = cleanNew;
+    }
+  }
+  if (im.activeContactId === target.id || im.activeContact === prevName) {
+    im.activeContact = cleanNew;
+    im.activeContactId = target.id;
+  }
+
+  // Also sync linked Contacts directory entry name if linked
+  if (target.directoryContactId && Array.isArray(next.apps.contacts?.items)) {
+    const dirItem = next.apps.contacts.items.find((it) => it.id === target.directoryContactId);
+    if (dirItem && dirItem.name !== cleanNew) {
+      dirItem.name = cleanNew;
+    }
+  }
+
+  return { state: next, updated: true, contact: deepClone(target) };
+}
+
+export function saveIMessageContactProfile(
+  chatState,
+  { contactId = '', contactName = '', content = '', revisionPrompt = '', now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const im = next.apps.imessage;
+  let contact = findIMessageContact(im, { contactId, contactName });
+  if (!contact && contactName) {
+    contact = ensureIMessageContactRecord(im, clampString(contactName, 48, ''), {
+      contactId,
+      directoryContacts: next.apps.contacts?.items || [],
+    });
+  }
+  if (!contact) return { state: next, saved: false, profile: null };
+
+  const cleanContent = typeof content === 'string' ? content.trim().slice(0, 8000) : '';
+  const prevVersion = Number(contact.profile?.version || 0);
+  contact.profile = {
+    status: cleanContent ? 'ready' : 'empty',
+    content: cleanContent,
+    revisionPrompt: clampString(revisionPrompt, 600, contact.profile?.revisionPrompt || ''),
+    version: cleanContent ? prevVersion + 1 : 0,
+    updatedAt: cleanContent ? Math.floor(Number(now) || Date.now()) : 0,
+  };
+  return { state: next, saved: true, profile: deepClone(contact.profile), contact: deepClone(contact) };
+}
+
+export function saveIMessageRelationshipStatus(
+  chatState,
+  { contactId = '', contactName = '', relationshipStatus = '', now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  if (!contact) return { state: next, saved: false };
+  contact.memory.relationshipStatus = clampString(relationshipStatus, 500, '');
+  contact.memory.updatedAt = Math.floor(Number(now) || Date.now());
+  return { state: next, saved: true, memory: deepClone(contact.memory) };
+}
+
+export function upsertIMessageMemoryEntry(
+  chatState,
+  { contactId = '', contactName = '', entryId = '', tag = '', content = '', now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  let contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  if (!contact && contactName) {
+    contact = ensureIMessageContactRecord(next.apps.imessage, clampString(contactName, 48, ''), {
+      contactId,
+      directoryContacts: next.apps.contacts?.items || [],
+    });
+  }
+  if (!contact) return { state: next, saved: false, entry: null };
+
+  const cleanContent = clampString(content, 800, '');
+  if (!cleanContent) return { state: next, saved: false, entry: null };
+  const cleanTag = clampString(tag, 40, '');
+  const ts = Math.floor(Number(now) || Date.now());
+  const cleanId = clampString(entryId, 64, '');
+
+  let target = cleanId ? contact.memory.longTermEntries.find((e) => e.id === cleanId) : null;
+  if (target) {
+    target.tag = cleanTag;
+    target.content = cleanContent;
+    target.updatedAt = ts;
+  } else {
+    target = {
+      id: cleanId || `imm_ltm_${ts.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      tag: cleanTag,
+      content: cleanContent,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    contact.memory.longTermEntries.push(target);
+    if (contact.memory.longTermEntries.length > MAX_IMESSAGE_MEMORY_ENTRIES) {
+      contact.memory.longTermEntries = contact.memory.longTermEntries.slice(-MAX_IMESSAGE_MEMORY_ENTRIES);
+    }
+  }
+  contact.memory.updatedAt = ts;
+  return { state: next, saved: true, entry: deepClone(target), memory: deepClone(contact.memory) };
+}
+
+export function deleteIMessageMemoryEntry(
+  chatState,
+  { contactId = '', contactName = '', entryId = '', now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  const cleanId = clampString(entryId, 64, '');
+  if (!contact || !cleanId) return { state: next, deleted: false };
+  const before = contact.memory.longTermEntries.length;
+  contact.memory.longTermEntries = contact.memory.longTermEntries.filter((e) => e.id !== cleanId);
+  const deleted = contact.memory.longTermEntries.length < before;
+  if (deleted) contact.memory.updatedAt = Math.floor(Number(now) || Date.now());
+  return { state: next, deleted, memory: deepClone(contact.memory) };
+}
+
+export function upsertIMessageOpenMatter(
+  chatState,
+  { contactId = '', contactName = '', matterId = '', text = '', done = undefined, now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  let contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  if (!contact && contactName) {
+    contact = ensureIMessageContactRecord(next.apps.imessage, clampString(contactName, 48, ''), {
+      contactId,
+      directoryContacts: next.apps.contacts?.items || [],
+    });
+  }
+  if (!contact) return { state: next, saved: false, matter: null };
+
+  const ts = Math.floor(Number(now) || Date.now());
+  const cleanId = clampString(matterId, 64, '');
+  let target = cleanId ? contact.memory.openMatters.find((m) => m.id === cleanId) : null;
+
+  if (target) {
+    const cleanText = clampString(text, 400, '');
+    if (cleanText) target.text = cleanText;
+    if (typeof done === 'boolean') target.done = done;
+    target.updatedAt = ts;
+  } else {
+    const cleanText = clampString(text, 400, '');
+    if (!cleanText) return { state: next, saved: false, matter: null };
+    target = {
+      id: cleanId || `imm_todo_${ts.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      text: cleanText,
+      done: done === true,
+      updatedAt: ts,
+    };
+    contact.memory.openMatters.push(target);
+    if (contact.memory.openMatters.length > MAX_IMESSAGE_OPEN_MATTERS) {
+      contact.memory.openMatters = contact.memory.openMatters.slice(-MAX_IMESSAGE_OPEN_MATTERS);
+    }
+  }
+  contact.memory.updatedAt = ts;
+  return { state: next, saved: true, matter: deepClone(target), memory: deepClone(contact.memory) };
+}
+
+export function deleteIMessageOpenMatter(
+  chatState,
+  { contactId = '', contactName = '', matterId = '', now = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  const cleanId = clampString(matterId, 64, '');
+  if (!contact || !cleanId) return { state: next, deleted: false };
+  const before = contact.memory.openMatters.length;
+  contact.memory.openMatters = contact.memory.openMatters.filter((m) => m.id !== cleanId);
+  const deleted = contact.memory.openMatters.length < before;
+  if (deleted) contact.memory.updatedAt = Math.floor(Number(now) || Date.now());
+  return { state: next, deleted, memory: deepClone(contact.memory) };
+}
+
+function matchIndexedTarget(items, rawTarget, textField = 'content', prefixChar = 'M') {
+  const target = String(rawTarget || '').trim();
+  if (!target || !Array.isArray(items) || items.length === 0) return -1;
+  // Match `id=...` or direct id
+  const idClean = target.replace(/^id=/i, '').trim();
+  const byId = items.findIndex((it) => it && it.id === idClean);
+  if (byId >= 0) return byId;
+  // Match `[M1]` / `M1` / `1`
+  const idxRe = new RegExp(`^\\[?${prefixChar}?(\\d{1,4})(?:\\|[^\\]]*)?\\]?$`, 'i');
+  const m = idxRe.exec(target);
+  if (m) {
+    const oneBased = Number(m[1]);
+    if (oneBased >= 1 && oneBased <= items.length) return oneBased - 1;
+  }
+  // Substring match fallback (for resolving open matters by keyword)
+  const lower = target.toLowerCase();
+  return items.findIndex((it) => it && String(it[textField] || '').toLowerCase().includes(lower));
+}
+
+export function applyIMessageMemorySummaryUpdate(
+  chatState,
+  {
+    contactId = '',
+    contactName = '',
+    parsedUpdate = null,
+    summarizedThroughMsgId = '',
+    summarizedCount = 0,
+    replaceAll = false,
+    now = Date.now(),
+  } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName });
+  if (!contact || !isPlainObject(parsedUpdate)) {
+    return { state: next, applied: false, addedEntries: 0, addedMatters: 0 };
+  }
+
+  const ts = Math.floor(Number(now) || Date.now());
+  const mem = contact.memory;
+
+  if (replaceAll) {
+    mem.longTermEntries = [];
+    mem.openMatters = [];
+  }
+
+  if (parsedUpdate.relationshipStatus) {
+    mem.relationshipStatus = clampString(parsedUpdate.relationshipStatus, 500, mem.relationshipStatus);
+  }
+
+  // Deletions & updates on existing longTermEntries (resolve indices before mutating array length)
+  if (Array.isArray(parsedUpdate.updatedMemories)) {
+    for (const upd of parsedUpdate.updatedMemories) {
+      const idx = matchIndexedTarget(mem.longTermEntries, upd?.target, 'content', 'M');
+      if (idx >= 0 && upd?.content) {
+        mem.longTermEntries[idx].content = clampString(upd.content, 800, mem.longTermEntries[idx].content);
+        mem.longTermEntries[idx].updatedAt = ts;
+      } else if (upd?.content) {
+        mem.longTermEntries.push({
+          id: `imm_ltm_${ts.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          tag: '',
+          content: clampString(upd.content, 800, ''),
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(parsedUpdate.deletedMemories) && parsedUpdate.deletedMemories.length > 0) {
+    const idsToDelete = new Set();
+    for (const delTarget of parsedUpdate.deletedMemories) {
+      const idx = matchIndexedTarget(mem.longTermEntries, delTarget, 'content', 'M');
+      if (idx >= 0 && mem.longTermEntries[idx]?.id) idsToDelete.add(mem.longTermEntries[idx].id);
+    }
+    if (idsToDelete.size > 0) {
+      mem.longTermEntries = mem.longTermEntries.filter((e) => !idsToDelete.has(e.id));
+    }
+  }
+
+  let addedEntries = 0;
+  const existingContentSet = new Set(mem.longTermEntries.map((e) => e.content.toLowerCase()));
+  if (Array.isArray(parsedUpdate.addedMemories)) {
+    for (let i = 0; i < parsedUpdate.addedMemories.length; i += 1) {
+      const item = parsedUpdate.addedMemories[i];
+      const content = clampString(item?.content, 800, '');
+      if (!content || existingContentSet.has(content.toLowerCase())) continue;
+      existingContentSet.add(content.toLowerCase());
+      mem.longTermEntries.push({
+        id: `imm_ltm_${ts.toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        tag: clampString(item?.tag, 40, ''),
+        content,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      addedEntries += 1;
+    }
+  }
+  if (mem.longTermEntries.length > MAX_IMESSAGE_MEMORY_ENTRIES) {
+    mem.longTermEntries = mem.longTermEntries.slice(-MAX_IMESSAGE_MEMORY_ENTRIES);
+  }
+
+  if (Array.isArray(parsedUpdate.resolvedMatters)) {
+    for (const resTarget of parsedUpdate.resolvedMatters) {
+      const idx = matchIndexedTarget(mem.openMatters, resTarget, 'text', 'O');
+      if (idx >= 0) {
+        mem.openMatters[idx].done = true;
+        mem.openMatters[idx].updatedAt = ts;
+      }
+    }
+  }
+
+  let addedMatters = 0;
+  const existingMatterSet = new Set(
+    mem.openMatters.filter((m) => !m.done).map((m) => m.text.toLowerCase())
+  );
+  if (Array.isArray(parsedUpdate.addedMatters)) {
+    for (let i = 0; i < parsedUpdate.addedMatters.length; i += 1) {
+      const text = clampString(parsedUpdate.addedMatters[i], 400, '');
+      if (!text || existingMatterSet.has(text.toLowerCase())) continue;
+      existingMatterSet.add(text.toLowerCase());
+      mem.openMatters.push({
+        id: `imm_todo_${ts.toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        text,
+        done: false,
+        updatedAt: ts,
+      });
+      addedMatters += 1;
+    }
+  }
+  if (mem.openMatters.length > MAX_IMESSAGE_OPEN_MATTERS) {
+    mem.openMatters = mem.openMatters.slice(-MAX_IMESSAGE_OPEN_MATTERS);
+  }
+
+  if (summarizedThroughMsgId) {
+    mem.lastSummarizedMsgId = clampString(summarizedThroughMsgId, 96, mem.lastSummarizedMsgId);
+  }
+  if (Number.isFinite(Number(summarizedCount)) && Number(summarizedCount) >= 0) {
+    mem.lastSummarizedCount = Math.round(Number(summarizedCount));
+  }
+  mem.updatedAt = ts;
+
+  return {
+    state: next,
+    applied: true,
+    addedEntries,
+    addedMatters,
+    memory: deepClone(mem),
+  };
 }
 
 function adjustVoteString(votesStr, delta) {
@@ -2797,6 +3504,7 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
 
   fresh.apps.imessage.contacts = [];
   fresh.apps.imessage.activeContact = '';
+  fresh.apps.imessage.activeContactId = '';
   fresh.apps.imessage.unreadCount = 0;
 
   fresh.apps.forum.posts = [];

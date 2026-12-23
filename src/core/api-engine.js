@@ -98,6 +98,57 @@ export function describeApiConfig(apiConfig) {
   return `完全跟随主 API 与主模型${effortSuffix}`;
 }
 
+const AI_FAMILY_PRESET_SCOPES = new Set(['ai', 'ai_user', 'ai_meta', 'ai_dossier']);
+
+/**
+ * Resolves the effective API routing config for a specific preset `scopeId`.
+ * Priority:
+ *   1. Explicit per-preset override in `prefs.presetApiOverrides[scopeId]` when `enabled === true`
+ *   2. AI family card (`resolveAiApiConfig(prefs)`) for `ai_user` / `ai_meta` / `ai_dossier`
+ *   3. Default social phone card (`prefs.apiConfig`) for all other scopes
+ */
+export function resolvePresetApiConfig(prefs, scopeId = '') {
+  const key = String(scopeId || '').trim();
+  const fallback = AI_FAMILY_PRESET_SCOPES.has(key)
+    ? resolveAiApiConfig(prefs)
+    : {
+        mode: normalizePhoneApiMode(prefs?.apiConfig?.mode, prefs?.apiConfig?.customModel),
+        customModel: String(prefs?.apiConfig?.customModel || ''),
+        reasoningEffort: normalizeReasoningEffort(prefs?.apiConfig?.reasoningEffort),
+      };
+
+  const ov = key && prefs?.presetApiOverrides && typeof prefs.presetApiOverrides === 'object'
+    ? prefs.presetApiOverrides[key]
+    : null;
+  if (!ov || ov.enabled !== true) {
+    return fallback;
+  }
+
+  const ovModel = String(ov.customModel || '').trim();
+  const ovMode = normalizePhoneApiMode(ov.mode, ovModel);
+  const ovEffort = normalizeReasoningEffort(ov.reasoningEffort);
+  return {
+    mode: ovMode,
+    customModel: ovMode === 'custom_model' ? ovModel : '',
+    reasoningEffort: ovEffort !== 'follow' ? ovEffort : fallback.reasoningEffort,
+  };
+}
+
+export function describePresetApiConfig(prefs, scopeId = '', scopeLabel = '') {
+  const key = String(scopeId || '').trim();
+  const ov = key && prefs?.presetApiOverrides && typeof prefs.presetApiOverrides === 'object'
+    ? prefs.presetApiOverrides[key]
+    : null;
+  if (ov && ov.enabled === true) {
+    const tag = scopeLabel ? `预设专属路由（${scopeLabel}）` : `预设专属路由（${key}）`;
+    return `${tag}：${describeApiConfig(ov)}`;
+  }
+  if (AI_FAMILY_PRESET_SCOPES.has(key)) {
+    return describeAiApiConfig(prefs?.aiApiConfig, prefs?.apiConfig);
+  }
+  return describeApiConfig(prefs?.apiConfig);
+}
+
 function flattenPromptsForHost(orderedPrompts) {
   const list = Array.isArray(orderedPrompts) ? orderedPrompts : [];
   const hasAssistantTurn = list.some((item) => item && item.role === 'assistant' && typeof item.content === 'string');

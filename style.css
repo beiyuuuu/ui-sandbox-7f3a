@@ -5985,3 +5985,240 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   font-size: 12px;
   line-height: 1.38;
 }
+
+/* ---------- 预设条目展开查看与内联编辑器 ---------- */
+#st-cyber-phone-root .st-cp-wb-entry--preset {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-wb-entry__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-preset-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+#st-cyber-phone-root .st-cp-chip--xs {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  min-height: 23px;
+}
+
+#st-cyber-phone-root .st-cp-preset-fullview {
+  width: 100%;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 0.5px solid var(--st-cp-line);
+  background: var(--st-cp-fill2);
+  color: var(--st-cp-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-preset-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 11px;
+  border: 0.5px solid var(--st-cp-line);
+  background: var(--st-cp-fill2);
+}
+
+#st-cyber-phone-root .st-cp-preset-editor__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-preset-editor__ta {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.48;
+  min-height: 136px;
+}
+
+#st-cyber-phone-root .st-cp-preset-editor__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ---------- iMessage 顶部点击进入联系人档案与内部记忆详情页 ---------- */
+#st-cyber-phone-root .st-cp-imapp-chat-center--btn {
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: background 0.16s ease, transform 0.1s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-chat-center--btn:hover {
+  background: var(--st-cp-fill2);
+}
+
+#st-cyber-phone-root .st-cp-imapp-chat-center--btn:active {
+  transform: scale(0.97);
+}
+
+#st-cyber-phone-root .st-cp-imapp-detail-navtitle {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--st-cp-text);
+}
+
+#st-cyber-phone-root .st-cp-imapp-back-txt {
+  font-size: 14px;
+  margin-left: 2px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-detail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 12px;
+  border-radius: 16px;
+  background: var(--st-cp-card);
+  border: 0.5px solid var(--st-cp-line);
+  text-align: center;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 700;
+  color: #fff;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--st-cp-text);
+}
+
+#st-cyber-phone-root .st-cp-im-detail-sub {
+  font-size: 12px;
+  color: var(--st-cp-text2);
+}
+
+#st-cyber-phone-root .st-cp-im-detail-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-cardhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-pre {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--st-cp-fill2);
+  border: 0.5px solid var(--st-cp-line);
+  color: var(--st-cp-text);
+  font-size: 13px;
+  line-height: 1.54;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-im-detail-textarea {
+  min-height: 170px;
+  line-height: 1.5;
+}
+
+#st-cyber-phone-root .st-cp-im-inline-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-im-inline-add .st-cp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-im-matter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-im-matter-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--st-cp-text);
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-im-matter-row.is-done .st-cp-im-matter-text {
+  text-decoration: line-through;
+  color: var(--st-cp-text2);
+}
+
+#st-cyber-phone-root .st-cp-im-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-im-ltm-body {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--st-cp-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-im-editbox {
+  background: var(--st-cp-fill2);
+}

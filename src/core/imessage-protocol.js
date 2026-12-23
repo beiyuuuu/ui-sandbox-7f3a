@@ -702,20 +702,30 @@ export function buildIMessageFaceTimeText(contactName, parts = []) {
   return `${prefix}发起了对${cleanContact}的FaceTime\n请继续使用<imessage-app>输出该联系人的完整聊天记录。`;
 }
 
-export function buildIMessageMemorySummary(imessageState) {
+export function buildIMessageMemorySummary(imessageState, { onlyContactName = '' } = {}) {
   const im = isPlainObject(imessageState) ? imessageState : {};
-  const contacts = Array.isArray(im.contacts) ? im.contacts : [];
+  const allContacts = Array.isArray(im.contacts) ? im.contacts : [];
+  const filterKey = clampString(onlyContactName, 48, '').toLowerCase();
+  const contacts = filterKey
+    ? allContacts.filter((c) => {
+        if (!c) return false;
+        if (String(c.name || '').trim().toLowerCase() === filterKey) return true;
+        return Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().toLowerCase() === filterKey);
+      })
+    : allContacts;
   if (contacts.length === 0) {
     return '- iMessage 暂无已记录会话。';
   }
 
   const lines = [];
-  const unreadNames = contacts.filter((c) => c.unread).map((c) => c.name);
-  lines.push(
-    `- iMessage 最近联系人：${contacts.slice(0, 5).map((c) => c.name).join('、')}${unreadNames.length > 0 ? `（未读：${unreadNames.join('、')}）` : ''}`
-  );
+  if (!filterKey) {
+    const unreadNames = contacts.filter((c) => c.unread).map((c) => c.name);
+    lines.push(
+      `- iMessage 最近联系人：${contacts.slice(0, 5).map((c) => c.name).join('、')}${unreadNames.length > 0 ? `（未读：${unreadNames.join('、')}）` : ''}`
+    );
+  }
 
-  for (const contact of contacts.slice(0, 3)) {
+  for (const contact of contacts.slice(0, filterKey ? 1 : 3)) {
     const msgs = Array.isArray(contact.messages) ? contact.messages : [];
     const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
     if (last) {
@@ -727,6 +737,387 @@ export function buildIMessageMemorySummary(imessageState) {
   }
 
   return lines.slice(0, 4).join('\n');
+}
+
+export const IMESSAGE_PROFILE_TAG_OPEN = '<imessage_contact_profile>';
+export const IMESSAGE_PROFILE_TAG_CLOSE = '</imessage_contact_profile>';
+export const IMESSAGE_MEMORY_TAG_OPEN = '<imessage_memory_update>';
+export const IMESSAGE_MEMORY_TAG_CLOSE = '</imessage_memory_update>';
+
+const IMESSAGE_PROFILE_BLOCK_RE =
+  /<imessage[-_]?contact[-_]?profile\b[^>]*>([\s\S]*?)<\/imessage[-_]?contact[-_]?profile\s*>/i;
+const IMESSAGE_MEMORY_BLOCK_RE =
+  /<imessage[-_]?memory[-_]?update\b[^>]*>([\s\S]*?)<\/imessage[-_]?memory[-_]?update\s*>/i;
+
+/**
+ * Extracts `<imessage_contact_profile>...</imessage_contact_profile>` from model output.
+ * Strips `<analysis>/<think>` blocks first; falls back to clean Markdown body if custom preset omits XML tags.
+ */
+export function extractIMessageContactProfilePayload(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { found: false, ok: false, content: '', error: '模型返回了空内容，未生成线上人物档案。' };
+  }
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  let cleaned = rawText.replace(THINK_BLOCK_REGEX, '').trim();
+  const match = IMESSAGE_PROFILE_BLOCK_RE.exec(cleaned);
+  let body = match ? match[1] : cleaned;
+  body = body
+    .replace(/^```(?:markdown|md|xml|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (!body) {
+    return {
+      found: Boolean(match),
+      ok: false,
+      content: '',
+      error: '未解析到有效的 <imessage_contact_profile> 人物档案内容。',
+    };
+  }
+  return {
+    found: true,
+    ok: true,
+    content: body.slice(0, 8000),
+    error: null,
+  };
+}
+
+function stripMemoryBulletPrefix(line) {
+  let s = String(line || '').trim();
+  const bulletMatch = /^(?:[-*•●▪▸]+|\d{1,2}[.)、])\s*(.*)$/.exec(s);
+  if (bulletMatch && /^\[/.test(bulletMatch[1].trim())) {
+    s = bulletMatch[1].trim();
+  }
+  return s;
+}
+
+/**
+ * Extracts `<imessage_memory_update>...</imessage_memory_update>` incremental memory directives.
+ * Supported row directives (half-width `|` or full-width `｜`):
+ *   [关系状态|最新的双方线上线下关系状态]
+ *   [新增记忆|阶段或分类标签|具体长期记忆事实]  (or [新增记忆|具体长期记忆事实])
+ *   [更新记忆|旧条目ID或序号(如 M1)|修正后的记忆事实]
+ *   [删除记忆|旧条目ID或序号]
+ *   [未完事项|待兑现的约定/待办/悬念]
+ *   [已完事项|已兑现或作废的旧事项ID(如 O1)或关键词]
+ */
+export function extractIMessageMemoryUpdatePayload(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { found: false, ok: false, data: null, error: '模型返回了空内容，未能提取记忆总结。' };
+  }
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  const cleaned = rawText.replace(THINK_BLOCK_REGEX, '').trim();
+  const match = IMESSAGE_MEMORY_BLOCK_RE.exec(cleaned);
+  if (!match && !/\[(?:关系状态|关系|relationship|新增记忆|记忆|add_memory|更新记忆|修改记忆|update_memory|删除记忆|delete_memory|未完事项|待办|open_matter|已完事项|完成事项|已完成|resolve_matter)\s*[|｜\]]/i.test(cleaned)) {
+    return {
+      found: false,
+      ok: false,
+      data: null,
+      error: '模型未输出 <imessage_memory_update> 数据块。',
+    };
+  }
+
+  const body = (match ? match[1] : cleaned)
+    .replace(/^```(?:markdown|md|xml|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+
+  const data = {
+    relationshipStatus: '',
+    addedMemories: [],
+    updatedMemories: [],
+    deletedMemories: [],
+    addedMatters: [],
+    resolvedMatters: [],
+  };
+
+  const rawLines = body.split('\n');
+  let activeSection = '';
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = stripMemoryBulletPrefix(rawLines[i]);
+    if (!line) continue;
+
+    // Pure section header like `[关系状态]`
+    const secMatch = /^\[\s*([^\][|｜]+?)\s*\]$/.exec(line);
+    if (secMatch) {
+      activeSection = secMatch[1].trim().toLowerCase();
+      continue;
+    }
+
+    if (line.startsWith('[')) {
+      activeSection = '';
+      let inner = line.slice(1).trim();
+      if (inner.endsWith(']')) inner = inner.slice(0, -1).trim();
+      const parts = inner.split(/[|｜]/).map((p) => p.trim());
+      const head = (parts[0] || '').toLowerCase();
+      const rest = parts.slice(1).filter((p) => p !== '');
+      if (rest.length === 0) continue;
+
+      const isPlaceholder = (v) => /^(?:-|none|null|无|暂无|空)$/i.test(String(v || '').trim());
+
+      if (head === '关系状态' || head === '关系' || head === 'relationship' || head === 'status') {
+        const val = rest.join(' ｜ ').trim();
+        if (val && !isPlaceholder(val)) data.relationshipStatus = clampString(val, 500, '');
+      } else if (head === '新增记忆' || head === '记忆' || head === 'add_memory' || head === 'memory') {
+        if (rest.length >= 2) {
+          const tag = isPlaceholder(rest[0]) ? '' : clampString(rest[0], 40, '');
+          const content = clampString(rest.slice(1).join(' ｜ '), 800, '');
+          if (content && !isPlaceholder(content)) data.addedMemories.push({ tag, content });
+        } else {
+          const content = clampString(rest[0], 800, '');
+          if (content && !isPlaceholder(content)) data.addedMemories.push({ tag: '', content });
+        }
+      } else if (head === '更新记忆' || head === '修改记忆' || head === 'update_memory') {
+        if (rest.length >= 2) {
+          const target = clampString(rest[0], 64, '');
+          const content = clampString(rest.slice(1).join(' ｜ '), 800, '');
+          if (target && content && !isPlaceholder(content)) {
+            data.updatedMemories.push({ target, content });
+          }
+        }
+      } else if (head === '删除记忆' || head === 'delete_memory') {
+        const target = clampString(rest[0], 64, '');
+        if (target && !isPlaceholder(target)) data.deletedMemories.push(target);
+      } else if (head === '未完事项' || head === '未完成事项' || head === '待办' || head === '约定' || head === 'open_matter' || head === 'todo') {
+        const text = clampString(rest.join(' ｜ '), 400, '');
+        if (text && !isPlaceholder(text)) data.addedMatters.push(text);
+      } else if (head === '已完事项' || head === '已完成事项' || head === '完成事项' || head === '已完成' || head === '核销事项' || head === 'resolve_matter' || head === 'done') {
+        for (const item of rest) {
+          const target = clampString(item, 200, '');
+          if (target && !isPlaceholder(target)) data.resolvedMatters.push(target);
+        }
+      }
+      continue;
+    }
+
+    // Multi-line fallback under `[关系状态]` / `[新增记忆]` / `[未完事项]`
+    const cleanText = line.replace(/^[-*•]+\s*/, '').trim();
+    if (!cleanText || /^(?:-|none|无|暂无)$/i.test(cleanText)) continue;
+    if (activeSection === '关系状态' || activeSection === '关系' || activeSection === 'relationship') {
+      data.relationshipStatus = clampString(
+        data.relationshipStatus ? `${data.relationshipStatus} ${cleanText}` : cleanText,
+        500,
+        ''
+      );
+    } else if (activeSection === '新增记忆' || activeSection === '长期记忆' || activeSection === '记忆' || activeSection === 'memory') {
+      data.addedMemories.push({ tag: '', content: clampString(cleanText, 800, '') });
+    } else if (activeSection === '未完事项' || activeSection === '未完成事项' || activeSection === '待办') {
+      data.addedMatters.push(clampString(cleanText, 400, ''));
+    }
+  }
+
+  const hasAny = Boolean(
+    data.relationshipStatus
+    || data.addedMemories.length > 0
+    || data.updatedMemories.length > 0
+    || data.deletedMemories.length > 0
+    || data.addedMatters.length > 0
+    || data.resolvedMatters.length > 0
+  );
+
+  if (!hasAny && !match) {
+    return {
+      found: false,
+      ok: false,
+      data: null,
+      error: '未解析到有效的 <imessage_memory_update> 记忆更新指令。',
+    };
+  }
+  return {
+    found: true,
+    ok: true,
+    data,
+    error: null,
+  };
+}
+
+export function formatIMessageDirectoryCard(directoryContact) {
+  if (!isPlainObject(directoryContact) || !directoryContact.name) return '';
+  const lines = [`姓名：${directoryContact.name}`];
+  if (directoryContact.relation) lines.push(`与玩家关系：${directoryContact.relation}`);
+  if (directoryContact.company) lines.push(`所属机构/单位：${directoryContact.company}`);
+  if (directoryContact.phone) lines.push(`号码：${directoryContact.phone}`);
+  if (directoryContact.handle) lines.push(`社交账号：${directoryContact.handle}`);
+  if (directoryContact.note) lines.push(`玩家私密备注：${directoryContact.note}`);
+  return lines.join('\n');
+}
+
+export function formatIMessageContactProfileForPrompt(profile, contactName = '') {
+  const content = isPlainObject(profile)
+    ? String(profile.content || '').trim()
+    : (typeof profile === 'string' ? profile.trim() : '');
+  if (!content) return '';
+  const title = contactName ? `【${contactName} · iMessage 线上人物档案】` : '【当前联系人 · iMessage 线上人物档案】';
+  return `${title}\n${content}`;
+}
+
+export function formatIMessageRelationshipForPrompt(memory) {
+  const rel = isPlainObject(memory) ? String(memory.relationshipStatus || '').trim() : '';
+  return rel || '';
+}
+
+export function formatIMessageOpenMattersForPrompt(memory, { includeDone = false } = {}) {
+  const list = Array.isArray(memory?.openMatters) ? memory.openMatters : [];
+  const active = includeDone ? list : list.filter((item) => item && !item.done && String(item.text || '').trim());
+  if (active.length === 0) return '';
+  return active
+    .map((item, idx) => `- [O${idx + 1}${item.id ? `|id=${item.id}` : ''}] ${String(item.text || '').trim()}${item.done ? '（已完成）' : ''}`)
+    .join('\n');
+}
+
+export function formatIMessageLongTermMemoryForPrompt(memory) {
+  const entries = Array.isArray(memory?.longTermEntries) ? memory.longTermEntries : [];
+  const valid = entries.filter((e) => e && String(e.content || '').trim());
+  if (valid.length === 0) return '';
+  return valid
+    .map((e, idx) => {
+      const tagPart = e.tag ? `〔${e.tag}〕` : '';
+      return `- [M${idx + 1}${e.id ? `|id=${e.id}` : ''}] ${tagPart}${String(e.content || '').trim()}`;
+    })
+    .join('\n');
+}
+
+export function formatIMessageContactMemoryForPrompt(memory, contactName = '') {
+  if (!isPlainObject(memory)) return '';
+  const rel = formatIMessageRelationshipForPrompt(memory);
+  const matters = formatIMessageOpenMattersForPrompt(memory);
+  const ltm = formatIMessageLongTermMemoryForPrompt(memory);
+  if (!rel && !matters && !ltm) return '';
+
+  const label = contactName ? `与「${contactName}」` : '与当前联系人';
+  const sections = [];
+  if (rel) sections.push(`【${label}的当前关系状态】\n${rel}`);
+  if (matters) sections.push(`【${label}的未完成事项 / 约定】\n${matters}`);
+  if (ltm) sections.push(`【${label}的长期私聊记忆】\n${ltm}`);
+  return sections.join('\n\n');
+}
+
+export function formatIMessageMessagesSlice(
+  messages,
+  {
+    userName = '玩家',
+    contactName = '对方',
+    limit = 20,
+    excludePending = false,
+  } = {}
+) {
+  if (!Array.isArray(messages) || messages.length === 0) return '';
+  const filtered = excludePending ? messages.filter((m) => m && !m.pending) : messages.filter(Boolean);
+  const safeLimit = Number.isFinite(Number(limit)) && Number(limit) > 0
+    ? Math.min(500, Math.max(1, Math.round(Number(limit))))
+    : 20;
+  const sliced = filtered.slice(-safeLimit);
+  if (sliced.length === 0) return '';
+  return sliced
+    .map((m) => {
+      const cleanOrig = stripShareAnchorForPrompt(m.original);
+      let statusSuffix = '';
+      if (parseIMessageMoneyContent(m.original).isMoney) {
+        if (m.side !== 'me') {
+          if (m.moneyStatus === 'accepted') statusSuffix = '（玩家已收下）';
+          else if (m.moneyStatus === 'returned') statusSuffix = '（玩家已退回）';
+        } else {
+          if (m.moneyStatus === 'accepted') statusSuffix = '（对方已收下）';
+          else if (m.moneyStatus === 'returned') statusSuffix = '（对方已退回）';
+        }
+      }
+      return `[${m.time || 'Today'}] ${m.side === 'me' ? userName : contactName}：${cleanOrig}${statusSuffix}`;
+    })
+    .join('\n');
+}
+
+/**
+ * Builds the standalone `role: 'user'` trigger prompt for `imessage_profile` preset scope
+ * (generating or regenerating a single contact's persistent online persona/texting profile).
+ */
+export function buildStandaloneIMessageProfilePrompt({
+  charName = '角色',
+  userName = '玩家',
+  contactName = '',
+  directoryCardText = '',
+  previousProfileText = '',
+  revisionPrompt = '',
+  recentChatText = '',
+  suppressDirectoryInBase = false,
+  suppressPreviousInBase = false,
+  suppressRevisionInBase = false,
+  suppressRecentInBase = false,
+} = {}) {
+  const target = clampString(contactName, 48, charName) || charName;
+  const isRegen = Boolean(previousProfileText && String(previousProfileText).trim());
+  const parts = [
+    `当前建档目标联系人：${target}（对话另一方玩家：${userName}）`,
+  ];
+  if (!suppressDirectoryInBase && directoryCardText) {
+    parts.push(`【通讯录已知卡片信息】\n${directoryCardText}`);
+  }
+  if (!suppressPreviousInBase && previousProfileText) {
+    parts.push(`【上一版已保存的线上人物档案（修订底稿）】\n${previousProfileText}`);
+  }
+  if (!suppressRevisionInBase && revisionPrompt) {
+    parts.push(`【玩家本次额外修改要求（最高优先级）】\n${revisionPrompt}`);
+  }
+  if (!suppressRecentInBase && recentChatText) {
+    parts.push(`【与该联系人的既有私聊片段参考】\n${recentChatText}`);
+  }
+  parts.push(
+    isRegen
+      ? `【本次触发：重新生成/修订「${target}」的 iMessage 线上人物档案】\n请结合设定、上一版档案与额外修改要求，输出完整更新后的 <imessage_contact_profile>...</imessage_contact_profile> 线上人物档案。`
+      : `【本次触发：首次通讯自动建立「${target}」的 iMessage 线上人物档案】\n请基于角色设定、世界书与当下关系，为「${target}」建立持久化的 <imessage_contact_profile>...</imessage_contact_profile> 线上私聊人物档案（涵盖线上打字指纹、消息习惯、对 ${userName} 的线上态度边界与当前私聊基调；严禁混入与其他无关联系人的隐私）。`
+  );
+  return [
+    {
+      role: 'user',
+      content: parts.filter(Boolean).join('\n\n'),
+    },
+  ];
+}
+
+/**
+ * Builds the standalone `role: 'user'` trigger prompt for `imessage_memory` preset scope
+ * (incremental or full summarization of 1-on-1 private iMessage history).
+ */
+export function buildStandaloneIMessageMemoryPrompt({
+  userName = '玩家',
+  contactName = '对方',
+  unsummarizedText = '',
+  existingMemoryText = '',
+  summaryFocus = '',
+  isFullResummarize = false,
+  suppressExistingInBase = false,
+  suppressUnsummarizedInBase = false,
+  suppressFocusInBase = false,
+} = {}) {
+  const target = clampString(contactName, 48, '对方') || '对方';
+  const parts = [
+    `当前记忆归档联系人：${target}（玩家：${userName}）`,
+    `总结模式：${isFullResummarize ? '全量重新梳理归档' : '增量记忆归档（在既有记忆基础上合并新增事实、更新关系状态与核销待办）'}`,
+  ];
+  if (!suppressExistingInBase && existingMemoryText) {
+    parts.push(`【当前已归档的内部记忆库】\n${existingMemoryText}`);
+  }
+  if (!suppressUnsummarizedInBase) {
+    parts.push(
+      unsummarizedText
+        ? `【待总结的私聊对话原文】\n${unsummarizedText}`
+        : '【待总结的私聊对话原文】\n（当前无新增未总结对话，请基于既有记忆与侧重提示整理）'
+    );
+  }
+  if (!suppressFocusInBase && summaryFocus) {
+    parts.push(`【本次总结侧重提示】\n${summaryFocus}`);
+  }
+  parts.push(
+    `【本次触发：执行「${target}」与「${userName}」的一对一 iMessage 内部记忆总结】\n请严格提炼双方关系状态变化、值得长期记住的关键事实以及未完成约定/已兑现事项，并输出 <imessage_memory_update>...</imessage_memory_update> 数据块。`
+  );
+  return [
+    {
+      role: 'user',
+      content: parts.filter(Boolean).join('\n\n'),
+    },
+  ];
 }
 
 export function buildIMessageTurnPrompt({
@@ -767,46 +1158,74 @@ export function buildIMessageTurnPrompt({
   ].join('\n');
 }
 
+function resolveSingleTargetIMessageContact(imessageState, contactRecord, contactId, targetContact) {
+  if (isPlainObject(contactRecord)) return contactRecord;
+  const existingContacts = Array.isArray(imessageState?.contacts) ? imessageState.contacts : [];
+  const cleanId = clampString(contactId, 80, '');
+  if (cleanId) {
+    const byId = existingContacts.find((c) => c && c.id === cleanId);
+    if (byId) return byId;
+  }
+  const lower = String(targetContact || '').trim().toLowerCase();
+  if (!lower) return null;
+  return existingContacts.find((c) => {
+    if (!c) return false;
+    if (String(c.name || '').trim().toLowerCase() === lower) return true;
+    return Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().toLowerCase() === lower);
+  }) || null;
+}
+
 export function buildStandaloneIMessagePrompt({
   charName = '角色',
   userName = '玩家',
   userPersona = '',
   recentMessages = [],
   imessageState = null,
+  contactRecord = null,
+  contactId = '',
   contactName = '',
+  directoryCardText = '',
   playerParts = [],
   isFaceTime = false,
+  contextMessageCount = 20,
+  suppressProfileInBase = false,
+  suppressMemoryInBase = false,
+  suppressRecentInBase = false,
+  suppressDirectoryInBase = false,
   worldbookText = '',
   includeBuiltinFormat = true,
 } = {}) {
-  const targetContact = clampString(contactName, 48, charName) || charName;
+  const targetRecord = resolveSingleTargetIMessageContact(imessageState, contactRecord, contactId, contactName || charName);
+  const targetContact = clampString(targetRecord?.name || contactName, 48, charName) || charName;
   const personaSnippet = clampString(userPersona, 320, '');
-  const summaryLines = buildIMessageMemorySummary(imessageState);
-  const existingContacts = Array.isArray(imessageState?.contacts) ? imessageState.contacts : [];
-  const targetRecord = existingContacts.find((c) => c.name === targetContact);
   const cleanParts = (Array.isArray(playerParts) ? playerParts : [])
     .map(extractIMessagePartText)
     .filter(Boolean);
 
-  const recentHistory = Array.isArray(targetRecord?.messages)
-    ? targetRecord.messages
-        .filter((m) => !(cleanParts.length > 0 && m?.pending))
-        .slice(-12)
-        .map((m) => {
-          const cleanOrig = stripShareAnchorForPrompt(m.original);
-          let statusSuffix = '';
-          if (parseIMessageMoneyContent(m.original).isMoney) {
-            if (m.side !== 'me') {
-              if (m.moneyStatus === 'accepted') statusSuffix = '（玩家已收下）';
-              else if (m.moneyStatus === 'returned') statusSuffix = '（玩家已退回）';
-            } else {
-              if (m.moneyStatus === 'accepted') statusSuffix = '（对方已收下）';
-              else if (m.moneyStatus === 'returned') statusSuffix = '（对方已退回）';
-            }
-          }
-          return `[${m.time}] ${m.side === 'me' ? userName : targetContact}：${cleanOrig}${statusSuffix}`;
-        })
-        .join('\n')
+  const safeMsgLimit = Number.isFinite(Number(contextMessageCount)) && Number(contextMessageCount) > 0
+    ? Math.min(200, Math.max(1, Math.round(Number(contextMessageCount))))
+    : 20;
+
+  const filteredMsgs = Array.isArray(targetRecord?.messages)
+    ? targetRecord.messages.filter((m) => !(cleanParts.length > 0 && m?.pending))
+    : [];
+  const recentHistory = suppressRecentInBase
+    ? ''
+    : formatIMessageMessagesSlice(filteredMsgs, {
+        userName,
+        contactName: targetContact,
+        limit: safeMsgLimit,
+        excludePending: false,
+      });
+
+  const profileBlock = suppressProfileInBase
+    ? ''
+    : formatIMessageContactProfileForPrompt(targetRecord?.profile, targetContact);
+  const memoryBlock = suppressMemoryInBase
+    ? ''
+    : formatIMessageContactMemoryForPrompt(targetRecord?.memory, targetContact);
+  const dirBlock = (!suppressDirectoryInBase && directoryCardText)
+    ? `【${targetContact} · 通讯录名片】\n${String(directoryCardText).trim()}`
     : '';
 
   const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
@@ -862,11 +1281,14 @@ export function buildStandaloneIMessagePrompt({
     );
   }
 
+  // Strictly isolated 1-on-1 context: NEVER includes other contacts' messages or unread summaries!
   const userContent = [
-    `核心角色：${charName}；玩家：${userName}；当前联系人：${targetContact}`,
+    `玩家：${userName}；当前一对一私聊对象：${targetContact}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
-    `当前 iMessage 摘要：\n${summaryLines}`,
-    recentHistory ? `与 ${targetContact} 的已有聊天记录：\n${recentHistory}` : '',
+    dirBlock,
+    profileBlock,
+    memoryBlock,
+    recentHistory ? `与「${targetContact}」的最近聊天记录（共保存 ${filteredMsgs.length} 条，本次注入最近 ${Math.min(filteredMsgs.length, safeMsgLimit)} 条）：\n${recentHistory}` : '',
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     actionLines.filter(Boolean).join('\n'),
   ]

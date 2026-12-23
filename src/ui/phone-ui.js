@@ -55,7 +55,9 @@ export function createCyberPhoneUI(callbacks) {
   const PRESET_SCOPES = [
     ['weibo', '微博'],
     ['wechat', '微信'],
-    ['imessage', '信息'],
+    ['imessage', '信息·聊天'],
+    ['imessage_profile', '信息·档案'],
+    ['imessage_memory', '信息·总结'],
     ['facebook', 'Facebook'],
     ['forum', 'Reddit'],
     ['live', 'TikTok'],
@@ -321,6 +323,7 @@ export function createCyberPhoneUI(callbacks) {
     };
     const imessageNorm = {
       activeContact: str(imRaw.activeContact).trim(),
+      activeContactId: str(imRaw.activeContactId).trim(),
       filter: oneOf(imRaw.filter, ['all', 'unread'], 'all'),
       unreadCount: imUnreadNum !== null
         ? Math.max(0, Math.floor(imUnreadNum))
@@ -371,6 +374,32 @@ export function createCyberPhoneUI(callbacks) {
           customModel: str(aiApi.customModel),
           reasoningEffort: oneOf(aiApi.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
         },
+        presetApiOverrides: (() => {
+          const rawOv = isObj(prefs.presetApiOverrides) ? prefs.presetApiOverrides : {};
+          const outOv = {};
+          for (const sid of PRESET_SCOPE_IDS) {
+            const v = rawOv[sid];
+            if (!isObj(v)) continue;
+            const cm = str(v.customModel).trim();
+            outOv[sid] = {
+              enabled: v.enabled === true,
+              mode: v.mode === 'proxy_preset' ? (cm ? 'custom_model' : 'main') : oneOf(v.mode, ['main', 'custom_model'], cm ? 'custom_model' : 'main'),
+              customModel: cm,
+              reasoningEffort: oneOf(v.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
+            };
+          }
+          return outOv;
+        })(),
+        imessageConfig: (() => {
+          const ic = isObj(prefs.imessageConfig) ? prefs.imessageConfig : {};
+          return {
+            contextMessageCount: clamp(Math.round(num(ic.contextMessageCount) === null ? 20 : num(ic.contextMessageCount)), 1, 200),
+            maxStoredMessages: clamp(Math.round(num(ic.maxStoredMessages) === null ? 2000 : num(ic.maxStoredMessages)), 80, 10000),
+            autoSummaryEnabled: ic.autoSummaryEnabled !== false,
+            autoSummaryThreshold: clamp(Math.round(num(ic.autoSummaryThreshold) === null ? 24 : num(ic.autoSummaryThreshold)), 4, 200),
+            autoGenerateProfileOnFirstChat: ic.autoGenerateProfileOnFirstChat !== false,
+          };
+        })(),
         aiSkills: Array.isArray(prefs.aiSkills) ? prefs.aiSkills : undefined,
         memoryConfig: {
           historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 200),
@@ -601,6 +630,7 @@ export function createCyberPhoneUI(callbacks) {
   function normPresetEntry(e, i) {
     if (!isObj(e)) return null;
     const uid = e.uid !== undefined && e.uid !== null ? e.uid : (str(e.identifier) || i);
+    const fullContent = str(e.fullContent !== undefined ? e.fullContent : e.contentPreview);
     return {
       uid,
       identifier: str(e.identifier),
@@ -609,8 +639,9 @@ export function createCyberPhoneUI(callbacks) {
       position: e.position === 'after' ? 'after' : 'before',
       enabled: e.enabled !== false,
       contentPreview: str(e.contentPreview),
-      charCount: Math.max(0, Math.floor(num(e.charCount) || 0)),
-      hasDynamicSlots: e.hasDynamicSlots === true || /\{\{\s*cp_[a-z0-9_]+/i.test(str(e.contentPreview)),
+      fullContent,
+      charCount: Math.max(0, Math.floor(num(e.charCount) || fullContent.length)),
+      hasDynamicSlots: e.hasDynamicSlots === true || /\{\{\s*cp_[a-z0-9_]+/i.test(fullContent),
     };
   }
   function normPresetSampling(raw) {
@@ -763,13 +794,45 @@ export function createCyberPhoneUI(callbacks) {
     if (!name) return null;
     const messages = arr(c.messages).map((m, mi) => normIMessageMessage(m, mi, name)).filter(Boolean);
     const last = messages.length ? messages[messages.length - 1] : null;
+    const profRaw = isObj(c.profile) ? c.profile : {};
+    const profContent = str(profRaw.content).trim();
+    const memRaw = isObj(c.memory) ? c.memory : {};
     return {
+      id: str(c.id).trim() || `imc_${i}`,
+      directoryContactId: str(c.directoryContactId).trim(),
       name,
+      aliases: arr(c.aliases).map((a) => str(a).trim()).filter(Boolean),
       time: str(c.time) || (last ? last.time : '刚刚'),
       original: str(c.original) || (last ? last.original : ''),
       translation: str(c.translation) || (last ? last.translation : ''),
       unread: c.unread === true,
       translatedMessageIds: arr(c.translatedMessageIds).map((id) => str(id)).filter(Boolean),
+      profile: {
+        status: profContent ? 'ready' : 'empty',
+        content: profContent,
+        revisionPrompt: str(profRaw.revisionPrompt),
+        version: profContent ? Math.max(1, Math.floor(num(profRaw.version) || 1)) : 0,
+        updatedAt: Math.max(0, Math.floor(num(profRaw.updatedAt) || 0)),
+      },
+      memory: {
+        relationshipStatus: str(memRaw.relationshipStatus),
+        openMatters: arr(memRaw.openMatters).filter(isObj).map((m, mi) => ({
+          id: str(m.id) || `om_${mi}`,
+          text: str(m.text).trim(),
+          done: m.done === true,
+          updatedAt: Math.max(0, Math.floor(num(m.updatedAt) || 0)),
+        })).filter((m) => m.text),
+        longTermEntries: arr(memRaw.longTermEntries).filter(isObj).map((e, ei) => ({
+          id: str(e.id) || `ltm_${ei}`,
+          tag: str(e.tag).trim(),
+          content: str(e.content).trim(),
+          createdAt: Math.max(0, Math.floor(num(e.createdAt) || 0)),
+          updatedAt: Math.max(0, Math.floor(num(e.updatedAt) || 0)),
+        })).filter((e) => e.content),
+        lastSummarizedMsgId: str(memRaw.lastSummarizedMsgId).trim(),
+        lastSummarizedCount: Math.max(0, Math.floor(num(memRaw.lastSummarizedCount) || 0)),
+        updatedAt: Math.max(0, Math.floor(num(memRaw.updatedAt) || 0)),
+      },
       messages,
     };
   }
@@ -890,7 +953,27 @@ export function createCyberPhoneUI(callbacks) {
     hostWbLightFilter: {},
     presetScopeId: 'weibo',
     presetExpanded: new Set(),
+    presetViewedEntries: new Set(),
+    presetEditingEntry: null,
+    presetCreatingForScope: '',
+    presetCreateDraft: null,
     presetStatus: null,
+    walletPresetScopeId: 'ai_dossier',
+    walletPresetDrafts: {},
+    imDetailOpen: false,
+    imDetailTab: 'profile',
+    imProfileEditing: false,
+    imProfileDraft: '',
+    imProfileRevision: '',
+    imProfileKeepPrev: true,
+    imMemorySearch: '',
+    imMemorySummaryFocus: '',
+    imRelationshipEditing: false,
+    imRelationshipDraft: '',
+    imMemoryEntryForm: null,
+    imMatterDraft: '',
+    imMatterEditing: null,
+    imRenameDraft: '',
     scroll: {},
     editingProfile: false,
     profileDraft: null,
@@ -4459,6 +4542,11 @@ export function createCyberPhoneUI(callbacks) {
     ui.imFilterMenu = false;
     ui.imMoreMenu = false;
     ui.imComposeOpen = false;
+    ui.imDetailOpen = false;
+    ui.imProfileEditing = false;
+    ui.imRelationshipEditing = false;
+    ui.imMemoryEntryForm = null;
+    ui.imMatterEditing = null;
     vm.imessage.activeContact = name;
     if (name) {
       const c = vm.imessage.contacts.find((x) => x.name === name);
@@ -4598,8 +4686,558 @@ export function createCyberPhoneUI(callbacks) {
     }
   }
 
+  function countUnsummarizedIMessages(contact) {
+    const committed = arr(contact && contact.messages).filter((m) => m && !m.pending);
+    if (!committed.length) return { committedCount: 0, unsummarizedCount: 0 };
+    const anchorId = str(contact && contact.memory && contact.memory.lastSummarizedMsgId).trim();
+    if (anchorId) {
+      const idx = committed.findIndex((m) => m.id === anchorId);
+      if (idx >= 0) return { committedCount: committed.length, unsummarizedCount: committed.length - idx - 1 };
+    }
+    const prevCount = num(contact && contact.memory && contact.memory.lastSummarizedCount) || 0;
+    if (prevCount > 0 && prevCount <= committed.length) {
+      return { committedCount: committed.length, unsummarizedCount: committed.length - prevCount };
+    }
+    return { committedCount: committed.length, unsummarizedCount: committed.length };
+  }
+
+  function buildIMessageContactDetail() {
+    const im = vm.imessage;
+    const contactName = im.activeContact;
+    const contact = im.contacts.find((c) => (im.activeContactId && c.id === im.activeContactId) || c.name === contactName)
+      || {
+        id: im.activeContactId || '',
+        directoryContactId: '',
+        name: contactName,
+        aliases: [],
+        profile: { status: 'empty', content: '', revisionPrompt: '', version: 0, updatedAt: 0 },
+        memory: { relationshipStatus: '', openMatters: [], longTermEntries: [], lastSummarizedMsgId: '', lastSummarizedCount: 0, updatedAt: 0 },
+        messages: [],
+      };
+    const tone = imAvatarTone(contact.name);
+    const busy = ui.pending.imessage || vm.isGenerating;
+    const tab = oneOf(ui.imDetailTab, ['profile', 'memory', 'settings'], 'profile');
+    const imCfg = vm.prefs.imessageConfig;
+    const { committedCount, unsummarizedCount } = countUnsummarizedIMessages(contact);
+    const activeMattersCount = contact.memory.openMatters.filter((m) => !m.done).length;
+
+    const header = h('header', { class: 'st-cp-imapp-chat-header st-cp-glass' },
+      h('button', {
+        type: 'button',
+        class: 'st-cp-imapp-chat-back',
+        'aria-label': '返回私聊对话',
+        'data-cp-focus': 'im-detail-back',
+        onclick: () => { ui.imDetailOpen = false; paint(true); },
+      }, icon('back'), h('span', { class: 'st-cp-imapp-back-txt', text: '聊天' })),
+      h('div', { class: 'st-cp-imapp-detail-navtitle', text: '联系人档案与记忆' }),
+      h('div', { class: 'st-cp-imapp-chat-right' }, closeBtn()));
+
+    const hero = h('section', { class: 'st-cp-im-detail-hero' },
+      h('div', { class: `st-cp-im-detail-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
+        h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contact.name) })),
+      h('div', { class: 'st-cp-im-detail-name', text: contact.name }),
+      contact.aliases.length
+        ? h('div', { class: 'st-cp-im-detail-sub', text: `曾用名：${contact.aliases.join('、')}` })
+        : null,
+      h('div', { class: 'st-cp-im-detail-pills' },
+        h('span', { class: `st-cp-wb-pill ${contact.profile.content ? 'st-cp-wb-pill--const' : 'st-cp-wb-pill--muted'}`, text: contact.profile.content ? `已建档 v${contact.profile.version}` : '待首次私聊建档' }),
+        h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--scope', text: `长期记忆 ${contact.memory.longTermEntries.length} 条` }),
+        activeMattersCount > 0 ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: `待办 ${activeMattersCount} 项` }) : null,
+        h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--muted', text: `已存 ${committedCount} 条 · 注入近 ${imCfg.contextMessageCount} 条` })));
+
+    const tabBar = h('div', { class: 'st-cp-im-detail-tabs' },
+      segmented([
+        { value: 'profile', label: '线上人物档案' },
+        { value: 'memory', label: `内部记忆 (${contact.memory.longTermEntries.length})` },
+        { value: 'settings', label: '会话与设置' },
+      ], tab, (v) => { ui.imDetailTab = v; paint(true); }, '切换联系人详情页签', 'im-detail-tab', 'st-cp-seg--block'));
+
+    const bodySections = [hero, tabBar];
+    const banners = bannerEls(false);
+    if (banners.length) bodySections.unshift(h('div', { class: 'st-cp-imapp-banners' }, banners));
+
+    if (tab === 'profile') {
+      const hasProfile = Boolean(contact.profile.content);
+      const profileCardRows = [];
+
+      if (ui.imProfileEditing) {
+        const ta = h('textarea', {
+          class: 'st-cp-textarea st-cp-im-detail-textarea',
+          rows: '10',
+          placeholder: '在此编写或修改该联系人的 iMessage 线上人物档案（身份基调、打字习惯、话题边界等）…',
+          'aria-label': '编辑线上人物档案',
+          'data-cp-focus': 'im-profile-editor',
+        });
+        ta.value = ui.imProfileDraft;
+        ta.addEventListener('input', () => { ui.imProfileDraft = ta.value; });
+        profileCardRows.push(
+          h('div', { class: 'st-cp-row st-cp-row--stack' },
+            h('span', { class: 'st-cp-row__label', text: '手动编辑线上人物档案' }),
+            ta,
+            h('div', { class: 'st-cp-row__btns' },
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                onclick: () => { ui.imProfileEditing = false; paint(true); },
+              }, '取消'),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                onclick: () => {
+                  emit('onSaveIMessageContactProfile', {
+                    contactId: contact.id,
+                    contactName: contact.name,
+                    content: ui.imProfileDraft,
+                  });
+                  ui.imProfileEditing = false;
+                  paint(true);
+                },
+              }, '保存档案'))));
+      } else {
+        profileCardRows.push(
+          h('div', { class: 'st-cp-row st-cp-row--stack' },
+            h('div', { class: 'st-cp-im-detail-cardhead' },
+              h('span', { class: 'st-cp-row__label', text: hasProfile ? `当前生效的人物档案（v${contact.profile.version}）` : '尚未生成线上人物档案' }),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                'data-cp-focus': 'im-profile-edit-btn',
+                onclick: () => {
+                  ui.imProfileDraft = contact.profile.content || '';
+                  ui.imProfileEditing = true;
+                  paint(true);
+                },
+              }, hasProfile ? '手动编辑' : '手动填写')),
+            hasProfile
+              ? h('div', { class: 'st-cp-im-detail-pre', text: contact.profile.content })
+              : h('div', { class: 'st-cp-row__desc', text: '首次与该联系人实际发送 iMessage 时会自动根据「信息·档案」预设生成并持久化复用；你也可以直接在下方点击生成或手动填写。' })));
+      }
+
+      const revInput = h('textarea', {
+        class: 'st-cp-textarea',
+        rows: '3',
+        placeholder: '额外修改要求（选填）：例如“补充他刚接手海外分部”、“线上打字更惜字如金、不用表情符号”…',
+        'aria-label': '重新生成档案的额外修改要求',
+        'data-cp-focus': 'im-profile-revision',
+      });
+      revInput.value = ui.imProfileRevision;
+      revInput.addEventListener('input', () => { ui.imProfileRevision = revInput.value; });
+
+      const regenRows = [
+        h('div', { class: 'st-cp-row st-cp-row--stack' },
+          h('span', { class: 'st-cp-row__label', text: hasProfile ? '按预设重新生成 / 迭代档案' : '按「信息·档案」预设立即生成档案' }),
+          revInput),
+        hasProfile ? h('div', { class: 'st-cp-row' },
+          h('div', { class: 'st-cp-row__text' },
+            h('span', { class: 'st-cp-row__label', text: '携带上一版档案作为修订底稿' }),
+            h('span', { class: 'st-cp-row__desc', text: '开启后将上一版档案放入 {{cp_im_contact_profile}} 供模型增量修订；关闭则完全从零重写的。' })),
+          switchEl(ui.imProfileKeepPrev !== false, '携带上一版档案', (next) => {
+            ui.imProfileKeepPrev = next;
+            paint(true);
+          }, 'im-profile-keep-prev')) : null,
+        h('div', { class: 'st-cp-row st-cp-row--actions' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
+            onclick: () => {
+              ui.walletPresetScopeId = 'imessage_profile';
+              switchScreen('wallet');
+            },
+          }, '去钱包指定档案专属模型'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+            disabled: busy ? true : null,
+            'data-cp-focus': 'im-profile-regen-btn',
+            onclick: () => {
+              callAsync('onRegenerateIMessageContactProfile', {
+                contactId: contact.id,
+                contactName: contact.name,
+                revisionPrompt: ui.imProfileRevision,
+                includePreviousProfile: hasProfile && ui.imProfileKeepPrev !== false,
+              });
+            },
+          }, busy ? '生成中…' : (hasProfile ? '重新生成档案' : '立即生成档案'))),
+      ].filter(Boolean);
+
+      bodySections.push(
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '线上人物档案（每次私聊自动注入）' }),
+          h('div', { class: 'st-cp-group__body' }, profileCardRows)),
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: 'AI 建档与修订' }),
+          h('div', { class: 'st-cp-group__body' }, regenRows)));
+    } else if (tab === 'memory') {
+      // 1. Incremental Summary Console
+      const focusInp = h('input', {
+        class: 'st-cp-input',
+        type: 'text',
+        placeholder: '本次总结侧重提示（选填，如：重点记录昨晚关于并购案的承诺）',
+        value: ui.imMemorySummaryFocus,
+        'data-cp-focus': 'im-mem-focus',
+      });
+      focusInp.addEventListener('input', () => { ui.imMemorySummaryFocus = focusInp.value; });
+
+      const summaryGroup = h('section', { class: 'st-cp-group' },
+        h('div', { class: 'st-cp-group__title', text: '增量记忆总结（走「信息·总结」预设）' }),
+        h('div', { class: 'st-cp-group__body' }, [
+          h('div', { class: 'st-cp-row st-cp-row--stack' },
+            h('span', {
+              class: 'st-cp-row__desc',
+              text: `当前共保存 ${committedCount} 条私聊消息，其中新增待总结 ${unsummarizedCount} 条（${imCfg.autoSummaryEnabled ? `满 ${imCfg.autoSummaryThreshold} 条自动触发增量总结` : '自动总结已关闭'}）。`,
+            }),
+            focusInp,
+            h('div', { class: 'st-cp-row__btns' },
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                disabled: (busy || !committedCount) ? true : null,
+                onclick: () => callAsync('onSummarizeIMessageContactMemory', {
+                  contactId: contact.id,
+                  contactName: contact.name,
+                  summaryFocus: ui.imMemorySummaryFocus,
+                  fullResummarize: true,
+                }),
+              }, '全量重总结'),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                disabled: (busy || (!unsummarizedCount && !str(ui.imMemorySummaryFocus).trim())) ? true : null,
+                'data-cp-focus': 'im-mem-summarize-btn',
+                onclick: () => callAsync('onSummarizeIMessageContactMemory', {
+                  contactId: contact.id,
+                  contactName: contact.name,
+                  summaryFocus: ui.imMemorySummaryFocus,
+                  fullResummarize: false,
+                }),
+              }, busy ? '总结中…' : `立即增量总结 (${unsummarizedCount})`))),
+        ]));
+
+      // 2. Relationship Status
+      const relRows = [];
+      if (ui.imRelationshipEditing) {
+        const relTa = h('textarea', {
+          class: 'st-cp-textarea',
+          rows: '3',
+          placeholder: '描述双方当前的线上线下关系温度、默契或张力…',
+          'data-cp-focus': 'im-rel-input',
+        });
+        relTa.value = ui.imRelationshipDraft;
+        relTa.addEventListener('input', () => { ui.imRelationshipDraft = relTa.value; });
+        relRows.push(h('div', { class: 'st-cp-row st-cp-row--stack' },
+          relTa,
+          h('div', { class: 'st-cp-row__btns' },
+            h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', onclick: () => { ui.imRelationshipEditing = false; paint(true); } }, '取消'),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              onclick: () => {
+                emit('onSaveIMessageRelationship', {
+                  contactId: contact.id,
+                  contactName: contact.name,
+                  relationshipStatus: ui.imRelationshipDraft,
+                });
+                ui.imRelationshipEditing = false;
+                paint(true);
+              },
+            }, '保存状态'))));
+      } else {
+        relRows.push(h('div', { class: 'st-cp-row st-cp-row--stack' },
+          h('div', { class: 'st-cp-im-detail-cardhead' },
+            h('span', { class: 'st-cp-row__label', text: '双方当前关系状态' }),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              onclick: () => {
+                ui.imRelationshipDraft = contact.memory.relationshipStatus || '';
+                ui.imRelationshipEditing = true;
+                paint(true);
+              },
+            }, '编辑')),
+          h('div', {
+            class: contact.memory.relationshipStatus ? 'st-cp-im-detail-pre' : 'st-cp-row__desc',
+            text: contact.memory.relationshipStatus || '暂无记录（总结时会自动提炼，也可手动填写）',
+          })));
+      }
+
+      // 3. Open Matters / Promises
+      const matterAddInp = h('input', {
+        class: 'st-cp-input',
+        type: 'text',
+        placeholder: '新增未完成约定或待办事项…',
+        value: ui.imMatterDraft,
+        'data-cp-focus': 'im-matter-add-input',
+      });
+      matterAddInp.addEventListener('input', () => { ui.imMatterDraft = matterAddInp.value; });
+      const addMatter = () => {
+        const text = str(ui.imMatterDraft).trim();
+        if (!text) return;
+        ui.imMatterDraft = '';
+        emit('onUpsertIMessageOpenMatter', { contactId: contact.id, contactName: contact.name, text, done: false });
+      };
+      matterAddInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addMatter(); } });
+
+      const matterRows = [
+        h('div', { class: 'st-cp-row st-cp-im-inline-add' },
+          matterAddInp,
+          h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm', onclick: addMatter }, '添加')),
+        ...contact.memory.openMatters.map((m, idx) => {
+          const isEditingThis = ui.imMatterEditing && ui.imMatterEditing.id === m.id;
+          if (isEditingThis) {
+            const editInp = h('input', { class: 'st-cp-input', type: 'text', value: ui.imMatterEditing.text });
+            editInp.addEventListener('input', () => { ui.imMatterEditing.text = editInp.value; });
+            return h('div', { class: 'st-cp-row st-cp-im-inline-add' },
+              editInp,
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                onclick: () => {
+                  emit('onUpsertIMessageOpenMatter', { contactId: contact.id, contactName: contact.name, matterId: m.id, text: ui.imMatterEditing.text, done: m.done });
+                  ui.imMatterEditing = null;
+                  paint(true);
+                },
+              }, '保存'),
+              h('button', { type: 'button', class: 'st-cp-chip', onclick: () => { ui.imMatterEditing = null; paint(true); } }, '取消'));
+          }
+          return h('div', { class: `st-cp-row st-cp-im-matter-row${m.done ? ' is-done' : ''}` },
+            h('button', {
+              type: 'button',
+              class: `st-cp-chip${m.done ? ' is-active' : ''}`,
+              title: m.done ? '标为未完成' : '标为已完成',
+              onclick: () => emit('onUpsertIMessageOpenMatter', { contactId: contact.id, contactName: contact.name, matterId: m.id, text: m.text, done: !m.done }),
+            }, m.done ? '✓ 已完成' : `O${idx + 1} 待办`),
+            h('span', { class: 'st-cp-im-matter-text', text: m.text }),
+            h('div', { class: 'st-cp-im-item-actions' },
+              h('button', { type: 'button', class: 'st-cp-chip', onclick: () => { ui.imMatterEditing = { id: m.id, text: m.text }; paint(true); } }, '改'),
+              h('button', { type: 'button', class: 'st-cp-chip', onclick: () => emit('onDeleteIMessageOpenMatter', { contactId: contact.id, contactName: contact.name, matterId: m.id }) }, '删')));
+        }),
+      ];
+      if (!contact.memory.openMatters.length) {
+        matterRows.push(h('div', { class: 'st-cp-wb-empty', text: '暂无未完成事项或约定' }));
+      }
+
+      // 4. Long-Term Memory CRUD (Search + Add + Edit + Delete)
+      const searchQ = str(ui.imMemorySearch).trim().toLowerCase();
+      const searchInp = h('input', {
+        class: 'st-cp-input',
+        type: 'search',
+        placeholder: '检索长期记忆关键词或标签…',
+        value: ui.imMemorySearch,
+        'data-cp-focus': 'im-ltm-search',
+      });
+      searchInp.addEventListener('input', () => { ui.imMemorySearch = searchInp.value; paint(true); });
+
+      const ltmRows = [
+        h('div', { class: 'st-cp-row st-cp-im-inline-add' },
+          searchInp,
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+            onclick: () => {
+              ui.imMemoryEntryForm = { entryId: '', tag: '', content: '' };
+              paint(true);
+            },
+          }, '+ 新增记忆')),
+      ];
+
+      if (ui.imMemoryEntryForm) {
+        const tagInp = h('input', {
+          class: 'st-cp-input',
+          type: 'text',
+          placeholder: '分类或阶段标签（选填，如：喜好 / 秘密 / 深夜通话）',
+          value: ui.imMemoryEntryForm.tag,
+        });
+        tagInp.addEventListener('input', () => { ui.imMemoryEntryForm.tag = tagInp.value; });
+        const contentTa = h('textarea', {
+          class: 'st-cp-textarea',
+          rows: '3',
+          placeholder: '填写需要该联系人长期记住的事实…',
+        });
+        contentTa.value = ui.imMemoryEntryForm.content;
+        contentTa.addEventListener('input', () => { ui.imMemoryEntryForm.content = contentTa.value; });
+
+        ltmRows.push(h('div', { class: 'st-cp-row st-cp-row--stack st-cp-im-editbox' },
+          h('span', { class: 'st-cp-row__label', text: ui.imMemoryEntryForm.entryId ? '编辑长期记忆条目' : '新增长期记忆条目' }),
+          tagInp,
+          contentTa,
+          h('div', { class: 'st-cp-row__btns' },
+            h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', onclick: () => { ui.imMemoryEntryForm = null; paint(true); } }, '取消'),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              onclick: () => {
+                if (!str(ui.imMemoryEntryForm.content).trim()) return;
+                emit('onUpsertIMessageMemoryEntry', {
+                  contactId: contact.id,
+                  contactName: contact.name,
+                  entryId: ui.imMemoryEntryForm.entryId,
+                  tag: ui.imMemoryEntryForm.tag,
+                  content: ui.imMemoryEntryForm.content,
+                });
+                ui.imMemoryEntryForm = null;
+                paint(true);
+              },
+            }, '保存记忆'))));
+      }
+
+      const filteredLtm = contact.memory.longTermEntries
+        .map((e, idx) => ({ ...e, seqIdx: idx + 1 }))
+        .filter((e) => !searchQ || e.content.toLowerCase().includes(searchQ) || e.tag.toLowerCase().includes(searchQ));
+
+      if (filteredLtm.length) {
+        for (const item of filteredLtm) {
+          ltmRows.push(h('div', { class: 'st-cp-row st-cp-row--stack st-cp-im-ltm-card' },
+            h('div', { class: 'st-cp-im-detail-cardhead' },
+              h('div', { class: 'st-cp-wb-entry__top' },
+                h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: `M${item.seqIdx}` }),
+                item.tag ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: item.tag }) : null),
+              h('div', { class: 'st-cp-im-item-actions' },
+                h('button', {
+                  type: 'button',
+                  class: 'st-cp-chip',
+                  onclick: () => {
+                    ui.imMemoryEntryForm = { entryId: item.id, tag: item.tag, content: item.content };
+                    paint(true);
+                  },
+                }, '编辑'),
+                h('button', {
+                  type: 'button',
+                  class: 'st-cp-chip',
+                  onclick: () => emit('onDeleteIMessageMemoryEntry', { contactId: contact.id, contactName: contact.name, entryId: item.id }),
+                }, '删除'))),
+            h('div', { class: 'st-cp-im-ltm-body', text: item.content })));
+        }
+      } else {
+        ltmRows.push(h('div', { class: 'st-cp-wb-empty', text: searchQ ? '未搜到匹配的记忆条目' : '暂无长期记忆条目，可点上方增量总结或手动新增' }));
+      }
+
+      bodySections.push(
+        summaryGroup,
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '当前关系状态' }),
+          h('div', { class: 'st-cp-group__body' }, relRows)),
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '未完成事项与约定' }),
+          h('div', { class: 'st-cp-group__body' }, matterRows)),
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: `长期记忆库（共 ${contact.memory.longTermEntries.length} 条）` }),
+          h('div', { class: 'st-cp-group__body' }, ltmRows)));
+    } else {
+      // Settings Tab: Rename (preserving stable ID) + Separate Storage vs Injection Counts + Auto Summary Threshold
+      if (!ui.imRenameDraft) ui.imRenameDraft = contact.name;
+      const renameInp = h('input', {
+        class: 'st-cp-input',
+        type: 'text',
+        placeholder: '输入新的联系人显示名称…',
+        value: ui.imRenameDraft,
+        'data-cp-focus': 'im-rename-input',
+      });
+      renameInp.addEventListener('input', () => { ui.imRenameDraft = renameInp.value; });
+
+      const saveImCfgPatch = (patch) => {
+        Object.assign(vm.prefs.imessageConfig, patch);
+        paint(true);
+        emit('onSaveIMessageConfig', { ...vm.prefs.imessageConfig, ...patch });
+      };
+
+      const ctxChoices = [8, 12, 20, 35, 50, 80];
+      const storedChoices = [200, 500, 2000, 5000, 10000];
+      const threshChoices = [10, 16, 24, 40, 60];
+
+      bodySections.push(
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '联系人改名（稳定 ID 绑定 · 不丢历史与记忆）' }),
+          h('div', { class: 'st-cp-group__body' }, [
+            h('div', { class: 'st-cp-row st-cp-im-inline-add' },
+              renameInp,
+              h('button', {
+                type: 'button',
+                class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                onclick: () => {
+                  const nextName = str(ui.imRenameDraft).trim();
+                  if (!nextName || nextName === contact.name) return;
+                  emit('onRenameIMessageContact', {
+                    contactId: contact.id,
+                    oldName: contact.name,
+                    newName: nextName,
+                  });
+                  ui.imRenameDraft = '';
+                },
+              }, '保存改名')),
+            h('div', { class: 'st-cp-row' },
+              h('span', { class: 'st-cp-row__desc', text: `稳定关联 ID：${contact.id || '自动分配'}（不同酒馆聊天存档物理隔离，改名后档案、长期记忆与全部历史聊天自动延续）` })),
+          ])),
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '消息存储上限 vs 注入模型条数（分开管理）' }),
+          h('div', { class: 'st-cp-group__body' }, [
+            h('div', { class: 'st-cp-row st-cp-row--stack' },
+              h('span', { class: 'st-cp-row__label', text: `下一次回答注入模型的近期消息数：最近 ${imCfg.contextMessageCount} 条` }),
+              h('div', { class: 'st-cp-mem-depths' },
+                ctxChoices.map((n) => h('button', {
+                  type: 'button',
+                  class: `st-cp-chip${imCfg.contextMessageCount === n ? ' is-active' : ''}`,
+                  onclick: () => saveImCfgPatch({ contextMessageCount: n }),
+                }, `${n} 条`))),
+              h('span', { class: 'st-cp-row__desc', text: '仅把最近 N 条私聊原文塞给模型省 Token；更早的对话由上方「长期记忆」接力，不会失忆。' })),
+            h('div', { class: 'st-cp-row st-cp-row--stack' },
+              h('span', { class: 'st-cp-row__label', text: `单联系人本地保存消息上限：${imCfg.maxStoredMessages} 条` }),
+              h('div', { class: 'st-cp-mem-depths' },
+                storedChoices.map((n) => h('button', {
+                  type: 'button',
+                  class: `st-cp-chip${imCfg.maxStoredMessages === n ? ' is-active' : ''}`,
+                  onclick: () => saveImCfgPatch({ maxStoredMessages: n }),
+                }, `${n} 条`))),
+              h('span', { class: 'st-cp-row__desc', text: '彻底取消旧版 50 人 / 80 条硬截断，聊天界面可随时往上翻阅完整历史记录。' })),
+          ])),
+        h('section', { class: 'st-cp-group' },
+          h('div', { class: 'st-cp-group__title', text: '自动建档与自动增量总结策略' }),
+          h('div', { class: 'st-cp-group__body' }, [
+            h('div', { class: 'st-cp-row' },
+              h('div', { class: 'st-cp-row__text' },
+                h('span', { class: 'st-cp-row__label', text: '首次实际通讯时自动生成线上人物档案' }),
+                h('span', { class: 'st-cp-row__desc', text: '开启后，第一次给某位联系人发消息时自动建档并持久化复用；通讯录生成时不耗费算力。' })),
+              switchEl(imCfg.autoGenerateProfileOnFirstChat, '首次私聊自动建档', (next) => saveImCfgPatch({ autoGenerateProfileOnFirstChat: next }), 'im-cfg-autoprofile')),
+            h('div', { class: 'st-cp-row' },
+              h('div', { class: 'st-cp-row__text' },
+                h('span', { class: 'st-cp-row__label', text: '未总结消息达到阈值时自动增量总结' }),
+                h('span', { class: 'st-cp-row__desc', text: '收到新回复后若未归档消息达到下方条数，自动调用「信息·总结」预设归档。' })),
+              switchEl(imCfg.autoSummaryEnabled, '自动增量总结', (next) => saveImCfgPatch({ autoSummaryEnabled: next }), 'im-cfg-autosummary')),
+            h('div', { class: 'st-cp-row st-cp-row--stack' },
+              h('span', { class: 'st-cp-row__label', text: `自动增量总结阈值：每满 ${imCfg.autoSummaryThreshold} 条新消息` }),
+              h('div', { class: 'st-cp-mem-depths' },
+                threshChoices.map((n) => h('button', {
+                  type: 'button',
+                  class: `st-cp-chip${imCfg.autoSummaryThreshold === n ? ' is-active' : ''}`,
+                  onclick: () => saveImCfgPatch({ autoSummaryThreshold: n }),
+                }, `${n} 条`)))),
+            h('div', { class: 'st-cp-row st-cp-row--actions' },
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                onclick: () => {
+                  ui.presetScopeId = 'imessage_profile';
+                  switchScreen('settings');
+                },
+              }, '编辑 3 套 iMessage 预设'),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                onclick: () => {
+                  ui.walletPresetScopeId = 'imessage_profile';
+                  switchScreen('wallet');
+                },
+              }, '钱包指定档案/总结模型')),
+          ])));
+    }
+
+    return h('div', { class: 'st-cp-app st-cp-imapp st-cp-imapp--detail' },
+      header,
+      scroller(`imessage:detail:${contact.id || contact.name}`, 'st-cp-imapp-detail-scroll', bodySections));
+  }
+
   function buildIMessage() {
-    return vm.imessage.activeContact ? buildIMessageChat() : buildIMessageHome();
+    if (!vm.imessage.activeContact) return buildIMessageHome();
+    return ui.imDetailOpen ? buildIMessageContactDetail() : buildIMessageChat();
   }
 
   function buildIMessageHome() {
@@ -4797,12 +5435,23 @@ export function createCyberPhoneUI(callbacks) {
       },
       icon('back'),
       otherUnread > 0 ? h('span', { class: 'st-cp-imapp-unread-badge', text: String(otherUnread) }) : null),
-      h('div', { class: 'st-cp-imapp-chat-center' },
-        h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
-          h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) })),
-        h('div', { class: 'st-cp-imapp-contact-name-row' },
-          h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
-          icon('chevron', 'st-cp-imapp-name-arrow'))),
+      h('button', {
+        type: 'button',
+        class: 'st-cp-imapp-chat-center st-cp-imapp-chat-center--btn',
+        title: '点击查看或编辑线上人物档案与内部记忆',
+        'aria-label': `查看 ${contactName} 的人物档案与长期记忆`,
+        'data-cp-focus': 'im-open-detail',
+        onclick: () => {
+          ui.imRenameDraft = contact.name || contactName;
+          ui.imDetailOpen = true;
+          paint(true);
+        },
+      },
+      h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
+        h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) })),
+      h('div', { class: 'st-cp-imapp-contact-name-row' },
+        h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
+        icon('chevron', 'st-cp-imapp-name-arrow'))),
       h('div', { class: 'st-cp-imapp-chat-right' },
         h('button', {
           type: 'button',
@@ -5630,6 +6279,22 @@ export function createCyberPhoneUI(callbacks) {
           h('button', {
             type: 'button',
             class: 'st-cp-chip',
+            'data-cp-focus': `preset-add-entry:${scopeId}`,
+            onclick: () => {
+              ui.presetExpanded.add(scopeId);
+              if (ui.presetCreatingForScope === scopeId) {
+                ui.presetCreatingForScope = '';
+                ui.presetCreateDraft = null;
+              } else {
+                ui.presetCreatingForScope = scopeId;
+                ui.presetCreateDraft = { name: '新增自定义条目', role: 'system', position: 'before', content: '' };
+              }
+              paint(true);
+            },
+          }, ui.presetCreatingForScope === scopeId ? '取消新增' : '+ 新增条目'),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
             'data-cp-focus': `preset-export:${scopeId}`,
             onclick: async () => {
               try {
@@ -5649,32 +6314,171 @@ export function createCyberPhoneUI(callbacks) {
             'data-cp-focus': `preset-restore:${scopeId}`,
             onclick: () => {
               ui.presetStatus = null;
+              ui.presetEditingEntry = null;
               emit('onRestoreBuiltinPreset', { scopeId });
             },
           }, '恢复内置默认') : null),
         expanded ? h('div', { class: 'st-cp-wb-entries' },
+          ui.presetCreatingForScope === scopeId && ui.presetCreateDraft ? (() => {
+            const cd = ui.presetCreateDraft;
+            const nameInp = h('input', { class: 'st-cp-input', type: 'text', placeholder: '条目名称', value: cd.name });
+            nameInp.addEventListener('input', () => { cd.name = nameInp.value; });
+            const contentTa = h('textarea', { class: 'st-cp-textarea st-cp-preset-editor__ta', rows: '6', placeholder: '输入提示词正文（支持 {{char}}、{{user}} 及所有 {{cp_*}} 插口宏）…' });
+            contentTa.value = cd.content;
+            contentTa.addEventListener('input', () => { cd.content = contentTa.value; });
+            return h('div', { class: 'st-cp-preset-editor' },
+              h('div', { class: 'st-cp-row__label', text: `新增「${scopeLabel}」提示词条目` }),
+              nameInp,
+              h('div', { class: 'st-cp-preset-editor__meta' },
+                segmented([{ value: 'before', label: '前置' }, { value: 'after', label: '后置' }], cd.position, (v) => { cd.position = v; paint(true); }, '条目位置', 'preset-new-pos'),
+                segmented([{ value: 'system', label: 'system' }, { value: 'user', label: 'user' }, { value: 'assistant', label: 'assistant' }], cd.role, (v) => { cd.role = v; paint(true); }, '条目角色', 'preset-new-role')),
+              contentTa,
+              h('div', { class: 'st-cp-row__btns' },
+                h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm', onclick: () => { ui.presetCreatingForScope = ''; ui.presetCreateDraft = null; paint(true); } }, '取消'),
+                h('button', {
+                  type: 'button',
+                  class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                  onclick: async () => {
+                    if (!str(cd.content).trim()) { notifyIsland('请先填写条目正文内容', 'info'); return; }
+                    await callAsync('onCreateOnlinePresetEntry', { scopeId, name: cd.name, role: cd.role, position: cd.position, content: cd.content });
+                    ui.presetCreatingForScope = '';
+                    ui.presetCreateDraft = null;
+                    paint(true);
+                  },
+                }, '保存新增')));
+          })() : null,
           p.entries.length
-            ? p.entries.map((entry) => h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },
-              h('div', { class: 'st-cp-wb-entry__main' },
-                h('div', { class: 'st-cp-wb-entry__top' },
-                  h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.position === 'after' ? 'after' : 'before'}`, text: entry.position === 'after' ? '后置' : '前置' }),
-                  h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: entry.role }),
-                  entry.hasDynamicSlots ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: '动态接口' }) : null,
-                  h('span', { class: 'st-cp-wb-entry__title', text: entry.name }),
-                  entry.charCount
-                    ? h('span', {
-                        class: 'st-cp-wb-entry__chars',
-                        text: entry.hasDynamicSlots ? `模板 ${entry.charCount} 字 · 实填见透视镜` : `${entry.charCount} 字`,
-                      })
-                    : null),
-                entry.contentPreview
-                  ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
-                  : null),
-              switchEl(entry.enabled, `开关预设条目 ${entry.name}`, (next) => {
-                entry.enabled = next;
-                paint(true);
-                emit('onToggleOnlinePresetEntry', { scopeId, entryUid: entry.uid, enabled: next });
-              }, `preset-entry:${scopeId}:${entry.uid}`)))
+            ? p.entries.map((entry) => {
+              const viewKey = `${scopeId}:${entry.uid}`;
+              const isViewing = ui.presetViewedEntries.has(viewKey);
+              const isEditing = ui.presetEditingEntry
+                && ui.presetEditingEntry.scopeId === scopeId
+                && String(ui.presetEditingEntry.entryUid) === String(entry.uid);
+              const fullText = str(entry.fullContent || entry.contentPreview);
+
+              let editorNode = null;
+              if (isEditing) {
+                const ed = ui.presetEditingEntry;
+                const nameInp = h('input', {
+                  class: 'st-cp-input',
+                  type: 'text',
+                  placeholder: '条目名称',
+                  value: ed.name,
+                  'data-cp-focus': `preset-edit-name:${viewKey}`,
+                });
+                nameInp.addEventListener('input', () => { ed.name = nameInp.value; });
+                const contentTa = h('textarea', {
+                  class: 'st-cp-textarea st-cp-preset-editor__ta',
+                  rows: '8',
+                  placeholder: '编辑条目完整内容…',
+                  'data-cp-focus': `preset-edit-content:${viewKey}`,
+                });
+                contentTa.value = ed.content;
+                contentTa.addEventListener('input', () => { ed.content = contentTa.value; });
+
+                editorNode = h('div', { class: 'st-cp-preset-editor' },
+                  nameInp,
+                  h('div', { class: 'st-cp-preset-editor__meta' },
+                    segmented([{ value: 'before', label: '前置' }, { value: 'after', label: '后置' }], ed.position, (v) => { ed.position = v; paint(true); }, '条目位置', `preset-pos:${viewKey}`),
+                    segmented([{ value: 'system', label: 'system' }, { value: 'user', label: 'user' }, { value: 'assistant', label: 'assistant' }], ed.role, (v) => { ed.role = v; paint(true); }, '条目角色', `preset-role:${viewKey}`)),
+                  contentTa,
+                  h('div', { class: 'st-cp-preset-editor__foot' },
+                    p.entries.length > 1 ? h('button', {
+                      type: 'button',
+                      class: 'st-cp-chip',
+                      onclick: async () => {
+                        await callAsync('onDeleteOnlinePresetEntry', { scopeId, entryUid: entry.uid });
+                        ui.presetEditingEntry = null;
+                        paint(true);
+                      },
+                    }, '删除此条') : h('span'),
+                    h('div', { class: 'st-cp-row__btns' },
+                      h('button', {
+                        type: 'button',
+                        class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                        onclick: () => { ui.presetEditingEntry = null; paint(true); },
+                      }, '取消'),
+                      h('button', {
+                        type: 'button',
+                        class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                        'data-cp-focus': `preset-save:${viewKey}`,
+                        onclick: async () => {
+                          if (!str(ed.content).trim()) {
+                            notifyIsland('预设条目内容不能为空', 'error');
+                            return;
+                          }
+                          await callAsync('onUpdateOnlinePresetEntry', {
+                            scopeId,
+                            entryUid: entry.uid,
+                            name: ed.name,
+                            role: ed.role,
+                            position: ed.position,
+                            content: ed.content,
+                          });
+                          ui.presetEditingEntry = null;
+                          paint(true);
+                        },
+                      }, '保存修改'))));
+              }
+
+              return h('div', { class: `st-cp-wb-entry st-cp-wb-entry--preset${entry.enabled ? '' : ' is-off'}` },
+                h('div', { class: 'st-cp-wb-entry__row' },
+                  h('div', { class: 'st-cp-wb-entry__main' },
+                    h('div', { class: 'st-cp-wb-entry__top' },
+                      h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.position === 'after' ? 'after' : 'before'}`, text: entry.position === 'after' ? '后置' : '前置' }),
+                      h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: entry.role }),
+                      entry.hasDynamicSlots ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: '动态接口' }) : null,
+                      h('span', { class: 'st-cp-wb-entry__title', text: entry.name }),
+                      entry.charCount
+                        ? h('span', {
+                            class: 'st-cp-wb-entry__chars',
+                            text: entry.hasDynamicSlots ? `模板 ${entry.charCount} 字 · 实填见透视镜` : `${entry.charCount} 字`,
+                          })
+                        : null),
+                    (!isViewing && !isEditing && entry.contentPreview)
+                      ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
+                      : null,
+                    h('div', { class: 'st-cp-preset-entry-actions' },
+                      h('button', {
+                        type: 'button',
+                        class: `st-cp-chip st-cp-chip--xs${isViewing ? ' is-active' : ''}`,
+                        'data-cp-focus': `preset-view:${viewKey}`,
+                        onclick: () => {
+                          if (isViewing) ui.presetViewedEntries.delete(viewKey);
+                          else ui.presetViewedEntries.add(viewKey);
+                          paint(true);
+                        },
+                      }, isViewing ? '收起全文' : '展开查看'),
+                      h('button', {
+                        type: 'button',
+                        class: `st-cp-chip st-cp-chip--xs${isEditing ? ' is-active' : ''}`,
+                        'data-cp-focus': `preset-edit:${viewKey}`,
+                        onclick: () => {
+                          if (isEditing) {
+                            ui.presetEditingEntry = null;
+                          } else {
+                            ui.presetEditingEntry = {
+                              scopeId,
+                              entryUid: entry.uid,
+                              name: entry.name,
+                              role: entry.role,
+                              position: entry.position,
+                              content: fullText,
+                            };
+                          }
+                          paint(true);
+                        },
+                      }, isEditing ? '收起编辑' : '编辑内容'))),
+                  switchEl(entry.enabled, `开关预设条目 ${entry.name}`, (next) => {
+                    entry.enabled = next;
+                    paint(true);
+                    emit('onToggleOnlinePresetEntry', { scopeId, entryUid: entry.uid, enabled: next });
+                  }, `preset-entry:${scopeId}:${entry.uid}`)),
+                (isViewing && !isEditing)
+                  ? h('div', { class: 'st-cp-preset-fullview', text: fullText || '（空条目）' })
+                  : null,
+                editorNode);
+            })
             : h('div', { class: 'st-cp-wb-empty', text: '这份预设里没有可用的提示词条目' })) : null));
     }
 
@@ -6640,6 +7444,126 @@ export function createCyberPhoneUI(callbacks) {
       h('span', { class: 'st-cp-navbar__title', text: '钱包' }),
       closeBtn());
 
+    // Per-preset dedicated model routing card (e.g. assigning a flagship model to ai_dossier / imessage_profile / imessage_memory)
+    const pScopeId = oneOf(ui.walletPresetScopeId, PRESET_SCOPE_IDS, 'ai_dossier');
+    const pScopeLabel = (PRESET_SCOPES.find(([id]) => id === pScopeId) || ['', pScopeId])[1];
+    const savedOverrides = vm.prefs.presetApiOverrides || {};
+    const activeOverrideScopes = PRESET_SCOPES.filter(([id]) => savedOverrides[id] && savedOverrides[id].enabled);
+    if (!ui.walletPresetDrafts[pScopeId]) {
+      const savedOv = savedOverrides[pScopeId];
+      ui.walletPresetDrafts[pScopeId] = savedOv
+        ? { enabled: savedOv.enabled === true, mode: savedOv.mode || 'custom_model', customModel: str(savedOv.customModel), reasoningEffort: savedOv.reasoningEffort || 'follow', dirty: false }
+        : { enabled: false, mode: 'custom_model', customModel: '', reasoningEffort: 'follow', dirty: false };
+    }
+    const pDraft = ui.walletPresetDrafts[pScopeId];
+    const markPresetOvDirty = () => { pDraft.dirty = true; };
+
+    const presetOverrideTabs = h('div', { class: 'st-cp-wb-apps', role: 'tablist', 'aria-label': '选择要单独指定模型的预设' },
+      PRESET_SCOPES.map(([id, label]) => {
+        const hasOv = !!(savedOverrides[id] && savedOverrides[id].enabled);
+        return h('button', {
+          type: 'button',
+          role: 'tab',
+          class: `st-cp-chip st-cp-wb-appbtn${pScopeId === id ? ' is-active' : ''}`,
+          'aria-selected': pScopeId === id ? 'true' : 'false',
+          'data-cp-focus': `wallet-preset-scope:${id}`,
+          onclick: () => {
+            if (ui.walletPresetScopeId !== id) {
+              ui.walletPresetScopeId = id;
+              paint(true);
+            }
+          },
+        },
+        label,
+        hasOv ? h('span', { class: 'st-cp-wb-count', text: '专' }) : null);
+      }));
+
+    const presetOverrideRows = [
+      h('div', { class: 'st-cp-row st-cp-row--wbapps' }, presetOverrideTabs),
+      h('div', { class: 'st-cp-row' },
+        h('div', { class: 'st-cp-row__text' },
+          h('span', { class: 'st-cp-row__label', text: `为「${pScopeLabel}」预设单独指定模型` }),
+          h('span', {
+            class: 'st-cp-row__desc',
+            text: pDraft.enabled
+              ? `当前已为「${pScopeLabel}」启用专属模型路由（优先级高于上方总卡）`
+              : `未开启时，「${pScopeLabel}」自动跟随上方默认算力卡`,
+          })),
+        switchEl(pDraft.enabled, `为${pScopeLabel}启用独立模型路由`, (next) => {
+          pDraft.enabled = next;
+          pDraft.dirty = true;
+          if (!next) {
+            emit('onSavePresetApiOverride', { scopeId: pScopeId, override: { clear: true } });
+            delete ui.walletPresetDrafts[pScopeId];
+          }
+          paint(true);
+        }, `wallet-preset-enable:${pScopeId}`)),
+    ];
+
+    if (pDraft.enabled) {
+      presetOverrideRows.push(
+        radioRow(`wp-mode:${pScopeId}:custom_model`, '跟随主 API，单独指定更强/特定模型', `例如给「${pScopeLabel}」单独挂更全面高级的大模型。`, pDraft.mode === 'custom_model', () => {
+          pDraft.mode = 'custom_model';
+          pDraft.dirty = true;
+          paint(true);
+        }),
+        radioRow(`wp-mode:${pScopeId}:main`, '直接使用酒馆当前主力正文模型', '无视轻量刷帖卡分流，直接调用酒馆主聊天当前模型。', pDraft.mode === 'main', () => {
+          pDraft.mode = 'main';
+          pDraft.dirty = true;
+          paint(true);
+        }),
+        ...buildCatalogPickers({
+          target: 'phone',
+          draftObj: pDraft,
+          setDirty: markPresetOvDirty,
+          describeFn: describeApiCard,
+          focusPrefix: `wp-${pScopeId}`,
+        }),
+        buildReasoningEffortRow({
+          target: 'phone',
+          draftObj: pDraft,
+          setDirty: markPresetOvDirty,
+          focusPrefix: `wp-${pScopeId}`,
+        }),
+        h('div', { class: 'st-cp-row st-cp-row--actions' },
+          h('span', { class: 'st-cp-row__desc', text: pDraft.dirty ? '有改动待保存' : '该预设专属路由已生效' }),
+          h('div', { class: 'st-cp-row__btns' },
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+              onclick: () => {
+                delete ui.walletPresetDrafts[pScopeId];
+                emit('onSavePresetApiOverride', { scopeId: pScopeId, override: { clear: true } });
+              },
+            }, '恢复跟随默认'),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              'data-cp-focus': `wp-save:${pScopeId}`,
+              onclick: () => {
+                pDraft.dirty = false;
+                emit('onSavePresetApiOverride', {
+                  scopeId: pScopeId,
+                  override: {
+                    enabled: true,
+                    mode: pDraft.mode,
+                    customModel: pDraft.customModel,
+                    reasoningEffort: pDraft.reasoningEffort,
+                  },
+                });
+              },
+            }, '保存此预设路由')))
+      );
+    }
+
+    const presetOverrideGroup = group(
+      activeOverrideScopes.length
+        ? `按预设单独指定模型（已启用 ${activeOverrideScopes.length} 项）`
+        : '按预设单独指定模型（高级分流）',
+      presetOverrideRows,
+      '可把「AI·蒸馏」「信息·档案」「信息·总结」等高要求预设单独指向更高级全面的模型，日常刷帖仍走轻量模型。'
+    );
+
     return h('div', { class: 'st-cp-app st-cp-wallet' },
       scroller('wallet', 'st-cp-wallet__scroll',
         header,
@@ -6653,6 +7577,7 @@ export function createCyberPhoneUI(callbacks) {
             ], walletTab, (v) => { ui.walletTab = v; paint(true); }, '切换算力卡', 'wallet-tab', 'st-cp-seg--block')),
           passCard,
           formGroup,
+          presetOverrideGroup,
           group('联动配置', linkRows),
           group('安全与隔离', [
             row('密钥管理', h('span', { class: 'st-cp-row__value', text: '零密钥保存' }), '所有鉴权完全交由酒馆主连接或酒馆代理预设完成。'),
@@ -6664,7 +7589,7 @@ export function createCyberPhoneUI(callbacks) {
   const FALLBACK_INSPECTOR_CATALOG = [
     { appId: 'weibo', appLabel: '微博', actions: [{ id: 'refresh', label: '刷新广场', desc: '生成热搜与广场微博' }, { id: 'post', label: '发微博反馈', desc: '玩家发博后生成评论' }] },
     { appId: 'wechat', appLabel: '微信', actions: [{ id: 'refresh', label: '刷新朋友圈', desc: '生成好友朋友圈动态' }, { id: 'publish', label: '发朋友圈反馈', desc: '发布动态后好友赞评' }] },
-    { appId: 'imessage', appLabel: '信息', actions: [{ id: 'send', label: '发送 iMessage', desc: '发送文字或照片卡片后对方回复' }] },
+    { appId: 'imessage', appLabel: '信息', actions: [{ id: 'send_message', label: '发送 iMessage', desc: '发送文字后对方回复' }, { id: 'generate_profile', label: '生成人物档案', desc: '生成联系人线上人物档案' }, { id: 'summarize_memory', label: '总结内部记忆', desc: '增量总结联系人长期记忆' }] },
     { appId: 'forum', appLabel: 'Reddit', actions: [{ id: 'refresh', label: '刷新论坛首页', desc: '生成双语社区热帖' }, { id: 'open_post', label: '展开帖子评论楼', desc: '生成楼中楼回复' }] },
     { appId: 'facebook', appLabel: 'Facebook', actions: [{ id: 'refresh', label: '刷新动态流', desc: '生成好友动态与通知' }] },
     { appId: 'live', appLabel: 'TikTok', actions: [{ id: 'lobby', label: '刷新直播大厅', desc: '按方向发现直播间' }, { id: 'room', label: '刷新直播间画面', desc: '推进直播画面与弹幕' }] },

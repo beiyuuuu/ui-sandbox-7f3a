@@ -5,6 +5,8 @@ export const PRESET_SCOPE_IDS = [
   'weibo',
   'wechat',
   'imessage',
+  'imessage_profile',
+  'imessage_memory',
   'facebook',
   'forum',
   'live',
@@ -26,6 +28,8 @@ const PROTOCOL_ANCHOR_TAGS = {
   weibo: '<weibo>...</weibo>（兼容旧版 CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END）',
   wechat: '<wechat-moments>...</wechat-moments>（微信朋友圈）',
   imessage: '<imessage-app>...</imessage-app>',
+  imessage_profile: '<imessage_contact_profile>...</imessage_contact_profile>',
+  imessage_memory: '<imessage_memory_update>...</imessage_memory_update>',
   forum: '<reddit_home>...</reddit_home> 或 <reddit_post>...</reddit_post>',
   facebook: '<facebook>...</facebook>',
   live: '<live-room>...</live-room>',
@@ -602,6 +606,155 @@ export function setPresetEntryEnabled(presetsState, { scopeId, entryUid, enabled
   return next;
 }
 
+function promotePresetToEditableCustom(scope, scopeId) {
+  if (!scope?.preset) return;
+  if (scope.preset.isBuiltin || isBuiltinPresetId(scope.preset.id)) {
+    scope.preset.isBuiltin = false;
+    scope.preset.id = `custom_edit_${scopeId}_${Date.now().toString(36)}`;
+    if (!scope.preset.importedAt) {
+      scope.preset.importedAt = Date.now();
+    }
+  }
+}
+
+/**
+ * Updates an existing preset entry's `name`, `role`, `position`, `content`, or `enabled` in place.
+ * If the scope was still on the factory built-in preset, automatically clones/promotes it to a
+ * user-editable preset while keeping "恢复内置默认" available.
+ */
+export function updatePresetEntry(
+  presetsState,
+  { scopeId, entryUid, name, role, position, content, enabled } = {}
+) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId]?.preset) {
+    return { ok: false, state: next, entry: null, message: '未找到对应的预设作用域' };
+  }
+  const scope = next[scopeId];
+  const entries = scope.preset.entries;
+  const targetKey = String(entryUid ?? '');
+  const entry = entries.find(
+    (e) => String(e.uid) === targetKey || String(e.identifier) === targetKey
+  );
+  if (!entry) {
+    return { ok: false, state: next, entry: null, message: '未找到要编辑的预设条目' };
+  }
+
+  if (content !== undefined) {
+    const cleanedContent = redactSecretStrings(String(content ?? '')).replace(/\r\n?/g, '\n').trim();
+    if (!cleanedContent) {
+      return { ok: false, state: next, entry: null, message: '预设条目正文不能为空' };
+    }
+    entry.content = cleanedContent.slice(0, 60000);
+  }
+  if (name !== undefined) {
+    const cleanedName = clampString(String(name ?? ''), 160, '');
+    if (cleanedName) entry.name = cleanedName;
+  }
+  if (role !== undefined && VALID_ROLES.has(String(role).toLowerCase())) {
+    entry.role = String(role).toLowerCase();
+  }
+  if (position !== undefined && VALID_POSITIONS.has(String(position).toLowerCase())) {
+    entry.position = String(position).toLowerCase();
+  }
+  if (typeof enabled === 'boolean') {
+    if (!enabled) {
+      const otherEnabled = entries.filter((e) => e !== entry && e.enabled !== false).length;
+      if (otherEnabled === 0) {
+        return { ok: false, state: next, entry: null, message: '至少需要保留 1 条启用的提示词条目' };
+      }
+    }
+    entry.enabled = enabled;
+  }
+
+  promotePresetToEditableCustom(scope, scopeId);
+  return {
+    ok: true,
+    state: next,
+    entry: deepClone(entry),
+    message: `已保存预设条目「${entry.name}」`,
+  };
+}
+
+export function createPresetEntry(
+  presetsState,
+  { scopeId, name = '新增自定义条目', role = 'system', position = 'before', content = '', enabled = true } = {}
+) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId]?.preset) {
+    return { ok: false, state: next, entry: null, message: '未找到对应的预设作用域' };
+  }
+  const scope = next[scopeId];
+  if (scope.preset.entries.length >= MAX_ENTRIES_PER_PRESET) {
+    return { ok: false, state: next, entry: null, message: '预设条目数量已达上限' };
+  }
+  const cleanedContent = redactSecretStrings(String(content ?? '')).replace(/\r\n?/g, '\n').trim();
+  if (!cleanedContent) {
+    return { ok: false, state: next, entry: null, message: '新增条目的正文不能为空' };
+  }
+  const cleanRole = VALID_ROLES.has(String(role).toLowerCase()) ? String(role).toLowerCase() : 'system';
+  const cleanPos = VALID_POSITIONS.has(String(position).toLowerCase()) ? String(position).toLowerCase() : 'before';
+  const uid = `cp_custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const newEntry = {
+    uid,
+    identifier: uid,
+    name: clampString(String(name || ''), 160, '新增自定义条目') || '新增自定义条目',
+    role: cleanRole,
+    position: cleanPos,
+    enabled: enabled !== false,
+    content: cleanedContent.slice(0, 60000),
+  };
+
+  if (cleanPos === 'before') {
+    const firstAfterIdx = scope.preset.entries.findIndex((e) => e.position === 'after');
+    if (firstAfterIdx >= 0) {
+      scope.preset.entries.splice(firstAfterIdx, 0, newEntry);
+    } else {
+      scope.preset.entries.push(newEntry);
+    }
+  } else {
+    scope.preset.entries.push(newEntry);
+  }
+
+  promotePresetToEditableCustom(scope, scopeId);
+  return {
+    ok: true,
+    state: next,
+    entry: deepClone(newEntry),
+    message: `已新增预设条目「${newEntry.name}」`,
+  };
+}
+
+export function deletePresetEntry(presetsState, { scopeId, entryUid } = {}) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId]?.preset) {
+    return { ok: false, state: next, message: '未找到对应的预设作用域' };
+  }
+  const scope = next[scopeId];
+  const entries = scope.preset.entries;
+  const targetKey = String(entryUid ?? '');
+  const idx = entries.findIndex(
+    (e) => String(e.uid) === targetKey || String(e.identifier) === targetKey
+  );
+  if (idx < 0) {
+    return { ok: false, state: next, message: '未找到要删除的预设条目' };
+  }
+  if (entries.length <= 1) {
+    return { ok: false, state: next, message: '预设至少需保留 1 条提示词条目' };
+  }
+  const remainingEnabled = entries.filter((e, i) => i !== idx && e.enabled !== false).length;
+  if (remainingEnabled === 0) {
+    return { ok: false, state: next, message: '不能删除最后一条处于启用状态的条目' };
+  }
+  const [removed] = entries.splice(idx, 1);
+  promotePresetToEditableCustom(scope, scopeId);
+  return {
+    ok: true,
+    state: next,
+    message: `已删除预设条目「${removed?.name || targetKey}」`,
+  };
+}
+
 export function exportPresetToStJson(presetsState, scopeId) {
   const resolved = resolveEffectiveOnlinePreset(presetsState, scopeId);
   const preset = resolved.preset || sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
@@ -714,6 +867,7 @@ export function buildPresetsViewModel(presetsState) {
             position: entry.position,
             enabled: Boolean(entry.enabled),
             contentPreview,
+            fullContent: rawStr,
             charCount: rawStr.length,
             hasDynamicSlots: ANY_CP_SLOT_RE.test(rawStr),
           };
@@ -742,6 +896,14 @@ const WORLDBOOK_SLOT_RE = /\{\{\s*cp_(?:(?:char|app)_)?worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
 const PUBLIC_DOSSIER_SLOT_RE = /\{\{\s*cp_ai_public_dossier\s*\}\}/gi;
+const IM_PROFILE_SLOT_RE = /\{\{\s*cp_im_contact_profile\s*\}\}/gi;
+const IM_PROFILE_REVISION_SLOT_RE = /\{\{\s*cp_im_profile_revision\s*\}\}/gi;
+const IM_MEMORY_SLOT_RE = /\{\{\s*cp_im_(?:contact_memory|relationship|open_matters|long_term_memory)\s*\}\}/gi;
+const IM_RECENT_MSGS_SLOT_RE = /\{\{\s*cp_im_recent_messages(?:::(\d{1,4}))?\s*\}\}/gi;
+const IM_UNSUMMARIZED_SLOT_RE = /\{\{\s*cp_im_unsummarized_messages\s*\}\}/gi;
+const IM_DIRECTORY_CARD_SLOT_RE = /\{\{\s*cp_im_directory_card\s*\}\}/gi;
+const IM_SUMMARY_FOCUS_SLOT_RE = /\{\{\s*cp_im_summary_focus\s*\}\}/gi;
+const IM_CONTACT_NAME_SLOT_RE = /\{\{\s*cp_im_contact_name\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
@@ -765,6 +927,13 @@ export function inspectPresetSlots(presetsState, appId) {
     usesContactsSlot: false,
     usesPersonaSlot: false,
     usesAiPublicDossierSlot: false,
+    usesImContactProfileSlot: false,
+    usesImProfileRevisionSlot: false,
+    usesImContactMemorySlot: false,
+    usesImRecentMessagesSlot: false,
+    usesImUnsummarizedSlot: false,
+    usesImDirectoryCardSlot: false,
+    usesImSummaryFocusSlot: false,
     activeSlotNames: [],
   };
   if (!info.hasPreset) return info;
@@ -828,6 +997,47 @@ export function inspectPresetSlots(presetsState, appId) {
     if (PUBLIC_DOSSIER_SLOT_RE.test(txt)) {
       info.usesAiPublicDossierSlot = true;
       slotSet.add('{{cp_ai_public_dossier}}');
+    }
+    IM_PROFILE_SLOT_RE.lastIndex = 0;
+    if (IM_PROFILE_SLOT_RE.test(txt)) {
+      info.usesImContactProfileSlot = true;
+      slotSet.add('{{cp_im_contact_profile}}');
+    }
+    IM_PROFILE_REVISION_SLOT_RE.lastIndex = 0;
+    if (IM_PROFILE_REVISION_SLOT_RE.test(txt)) {
+      info.usesImProfileRevisionSlot = true;
+      slotSet.add('{{cp_im_profile_revision}}');
+    }
+    IM_MEMORY_SLOT_RE.lastIndex = 0;
+    let imm;
+    while ((imm = IM_MEMORY_SLOT_RE.exec(txt)) !== null) {
+      info.usesImContactMemorySlot = true;
+      slotSet.add(imm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
+    }
+    IM_RECENT_MSGS_SLOT_RE.lastIndex = 0;
+    let irm;
+    while ((irm = IM_RECENT_MSGS_SLOT_RE.exec(txt)) !== null) {
+      info.usesImRecentMessagesSlot = true;
+      slotSet.add(irm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
+    }
+    IM_UNSUMMARIZED_SLOT_RE.lastIndex = 0;
+    if (IM_UNSUMMARIZED_SLOT_RE.test(txt)) {
+      info.usesImUnsummarizedSlot = true;
+      slotSet.add('{{cp_im_unsummarized_messages}}');
+    }
+    IM_DIRECTORY_CARD_SLOT_RE.lastIndex = 0;
+    if (IM_DIRECTORY_CARD_SLOT_RE.test(txt)) {
+      info.usesImDirectoryCardSlot = true;
+      slotSet.add('{{cp_im_directory_card}}');
+    }
+    IM_SUMMARY_FOCUS_SLOT_RE.lastIndex = 0;
+    if (IM_SUMMARY_FOCUS_SLOT_RE.test(txt)) {
+      info.usesImSummaryFocusSlot = true;
+      slotSet.add('{{cp_im_summary_focus}}');
+    }
+    IM_CONTACT_NAME_SLOT_RE.lastIndex = 0;
+    if (IM_CONTACT_NAME_SLOT_RE.test(txt)) {
+      slotSet.add('{{cp_im_contact_name}}');
     }
   }
   info.activeSlotNames = [...slotSet];
@@ -914,6 +1124,7 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
   if (!memorySnapshot) {
     return out
       .replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_im_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_history\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
   }
@@ -1092,6 +1303,66 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return val;
   });
 
+  const imSnap = memorySnapshot.imessage || {};
+  out = out.replace(/\{\{\s*cp_im_contact_name\s*\}\}/gi, (m) => {
+    const val = imSnap.contactName || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_directory_card\s*\}\}/gi, (m) => {
+    const val = imSnap.directoryCardText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_contact_profile\s*\}\}/gi, (m) => {
+    const val = imSnap.profileText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_profile_revision\s*\}\}/gi, (m) => {
+    const val = imSnap.profileRevisionText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_contact_memory\s*\}\}/gi, (m) => {
+    const val = imSnap.memoryFullText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_relationship\s*\}\}/gi, (m) => {
+    const val = imSnap.relationshipText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_open_matters\s*\}\}/gi, (m) => {
+    const val = imSnap.openMattersText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_long_term_memory\s*\}\}/gi, (m) => {
+    const val = imSnap.longTermMemoryText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_recent_messages(?:::(\d{1,4}))?\s*\}\}/gi, (m, limitStr) => {
+    const overrideLimit = limitStr !== undefined ? Number(limitStr) : undefined;
+    const val = overrideLimit !== undefined && typeof imSnap.getRecentMessages === 'function'
+      ? imSnap.getRecentMessages(overrideLimit)
+      : (imSnap.recentMessagesText || '');
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_unsummarized_messages\s*\}\}/gi, (m) => {
+    const val = imSnap.unsummarizedMessagesText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_im_summary_focus\s*\}\}/gi, (m) => {
+    const val = imSnap.summaryFocusText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+
   return out;
 }
 
@@ -1234,6 +1505,8 @@ export function applyOnlinePresetToOrderedPrompts(
     weibo: /<weibo(?:-app)?>/i,
     wechat: /<(?:wechat[-_]?moments|moments|pyq)>/i,
     imessage: /<imessage-app>/i,
+    imessage_profile: /<imessage[-_]?contact[-_]?profile>/i,
+    imessage_memory: /<imessage[-_]?memory[-_]?update>/i,
     forum: /<reddit_(?:home|post)>/i,
     facebook: /<facebook>/i,
     live: /<live[-_]?(?:room|lobby|stream)>/i,

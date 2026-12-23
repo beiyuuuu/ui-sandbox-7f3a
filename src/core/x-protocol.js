@@ -483,18 +483,32 @@ export function splitXTranslation(text) {
   }
   const end = value.indexOf('⟡', start + 1);
   if (end < 0) {
+    const before = value.slice(0, start);
+    const unclosedTranslation = value.slice(start + 1).trim();
+    if (before.trim() && unclosedTranslation) {
+      return {
+        original: before,
+        translation: unclosedTranslation,
+        hasTranslation: true,
+      };
+    }
     return { original: value, translation: '', hasTranslation: false };
   }
   const translation = value.slice(start + 1, end);
+  const before = value.slice(0, start);
+  const after = value.slice(end + 1);
   if (!translation.trim()) {
     return {
-      original: value.slice(0, start) + value.slice(end + 1),
+      original: before + after,
       translation: '',
       hasTranslation: false,
     };
   }
+  const mergedOriginal = after.trim()
+    ? (before ? `${before.trimEnd()} ${after.trimStart()}` : after.trimStart())
+    : before;
   return {
-    original: value.slice(0, start),
+    original: mergedOriginal,
     translation,
     hasTranslation: true,
   };
@@ -894,20 +908,112 @@ function resolveFieldAlias(kind, rawKey) {
   return Object.hasOwn(table, key) ? table[key] : '';
 }
 
+const FREE_TEXT_PIPE_KEYS = new Set([
+  'text',
+  'summary',
+  'bio',
+  'note',
+  'quote_text',
+  'alt',
+  'quote_alt',
+]);
+
+const X_PLACEHOLDER_VALUES = new Set([
+  '-',
+  '--',
+  '—',
+  'none',
+  'null',
+  'nil',
+  'false',
+  'n/a',
+  'na',
+  '无',
+  '暂无',
+]);
+
+function stripOptionalPlaceholder(raw) {
+  const val = String(raw ?? '').trim();
+  if (!val) return '';
+  return X_PLACEHOLDER_VALUES.has(val.toLowerCase()) ? '' : val;
+}
+
 function startsWithKnownPipeField(kind, fragment) {
   const match = /^[ \t]*([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[=:：]/.exec(fragment);
   if (!match) return false;
   return Boolean(resolveFieldAlias(kind, match[1]));
 }
 
-function parsePipeRow(rawLine) {
-  const trimmed = rawLine.trim();
-  if (!trimmed) return null;
+function findNextPipeIndex(str, fromIndex = 0) {
+  const half = str.indexOf('|', fromIndex);
+  const full = str.indexOf('｜', fromIndex);
+  if (half === -1) return full;
+  if (full === -1) return half;
+  return Math.min(half, full);
+}
 
-  const unwrapped =
-    trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2
-      ? trimmed.slice(1, -1).trim()
-      : trimmed;
+function stripXRecordListPrefix(rawLine) {
+  const trimmed = String(rawLine ?? '').trim();
+  const prefixMatch = /^(?:\d+[.)、]|[-*•‣⁃])[ \t]+([\s\S]+)$/.exec(trimmed);
+  if (!prefixMatch) return trimmed;
+  const rest = prefixMatch[1].trimStart();
+  if (rest.startsWith('[')) return rest;
+  const bareHead = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜]/.exec(rest);
+  if (bareHead && resolveKindAlias(bareHead[1])) return rest;
+  return trimmed;
+}
+
+function hasClosingOuterBracket(candidate) {
+  const trimmed = String(candidate ?? '').trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return false;
+  const inner = trimmed.slice(1);
+  let depth = 0;
+  for (let idx = 0; idx < inner.length - 1; idx += 1) {
+    const ch = inner[idx];
+    if (ch === '[') depth += 1;
+    else if (ch === ']' && depth > 0) depth -= 1;
+  }
+  return depth === 0;
+}
+
+function unwrapPipeRowCandidate(rawLine) {
+  const candidate = stripXRecordListPrefix(rawLine);
+  if (!candidate) return '';
+  if (candidate.startsWith('[')) {
+    const inner = candidate.slice(1).trim();
+    if (!inner) return '';
+    if (hasClosingOuterBracket(candidate)) {
+      return inner.slice(0, -1).trim();
+    }
+    return inner;
+  }
+  if (candidate.endsWith(']')) {
+    const bareHead = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜]/.exec(candidate);
+    if (bareHead && resolveKindAlias(bareHead[1])) {
+      return candidate.slice(0, -1).trim();
+    }
+  }
+  return candidate;
+}
+
+function isNewXRecordBoundary(rawLine) {
+  const c = stripXRecordListPrefix(rawLine);
+  if (!c) return false;
+  if (/^```/.test(c) || /^<\/(?:x-app|x_app|twitter)\b/i.test(c)) return true;
+  const multiOpen = /^\[([a-zA-Z_\u4e00-\u9fff]+)\]$/.exec(c);
+  if (multiOpen && resolveKindAlias(multiOpen[1])) return true;
+  const multiClose = /^\[\/([a-zA-Z_\u4e00-\u9fff]+)\]$/.exec(c);
+  if (multiClose && resolveKindAlias(multiClose[1])) return true;
+  const bracketPipe = /^\[[ \t]*([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜]/.exec(c);
+  if (bracketPipe && resolveKindAlias(bracketPipe[1])) return true;
+  const barePipe = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜]/.exec(c);
+  if (barePipe && resolveKindAlias(barePipe[1])) return true;
+  return false;
+}
+
+function parsePipeRow(rawLine) {
+  const unwrapped = unwrapPipeRowCandidate(rawLine);
+  if (!unwrapped) return null;
 
   const headMatch = /^([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜][ \t]*/.exec(unwrapped);
   if (!headMatch) return null;
@@ -936,12 +1042,12 @@ function parsePipeRow(rawLine) {
 
     remaining = remaining.slice(kvMatch[0].length);
 
-    if (canonicalKey === 'text' || (kind === 'trend' && canonicalKey === 'summary')) {
-      // Preserve literal `|` inside `text` unless followed by another known field `key=` of this kind
+    if (FREE_TEXT_PIPE_KEYS.has(canonicalKey)) {
+      // Preserve literal `|` or `｜` inside free-text fields unless followed by another known field `key=` of this kind
       let cursor = 0;
       let endIdx = -1;
       while (cursor < remaining.length) {
-        const pipeIdx = remaining.indexOf('|', cursor);
+        const pipeIdx = findNextPipeIndex(remaining, cursor);
         if (pipeIdx === -1) break;
         const afterPipe = remaining.slice(pipeIdx + 1);
         if (startsWithKnownPipeField(kind, afterPipe)) {
@@ -960,7 +1066,7 @@ function parsePipeRow(rawLine) {
       continue;
     }
 
-    const nextPipe = remaining.indexOf('|');
+    const nextPipe = findNextPipeIndex(remaining, 0);
     if (nextPipe === -1) {
       fields[canonicalKey] = decodePipeValue(remaining).trim();
       remaining = '';
@@ -990,7 +1096,7 @@ function parseXBlockBody(rawBody) {
 
   while (i < lines.length) {
     const rawLine = lines[i++];
-    const trimmed = rawLine.trim();
+    const trimmed = stripXRecordListPrefix(rawLine);
     if (!trimmed || /^```/.test(trimmed)) continue;
 
     // 1. Multi-line bracket block: `[post]` ... `[/post]` or `[推文]` ... `[/推文]`
@@ -1003,7 +1109,7 @@ function parseXBlockBody(rawBody) {
       const fields = Object.create(null);
 
       const isCloseLine = (candidate) => {
-        const lower = candidate.trim().toLowerCase();
+        const lower = stripXRecordListPrefix(candidate).toLowerCase();
         return lower === canonicalClose || lower === rawClose;
       };
 
@@ -1023,15 +1129,15 @@ function parseXBlockBody(rawBody) {
           const textLines = fieldMatch[2] ? [decodePipeValue(fieldMatch[2])] : [];
           while (i < lines.length && !isCloseLine(lines[i])) {
             const contentLine = lines[i];
-            const contentTrim = contentLine.trim();
+            const contentTrim = stripXRecordListPrefix(contentLine);
             // Stop if next line is an unclosed start of another valid block
             const nextOpen = /^\[([a-zA-Z_\u4e00-\u9fff]+)\]$/.exec(contentTrim);
             if (nextOpen && resolveKindAlias(nextOpen[1])) {
               break;
             }
             i += 1;
-            if (/^\\\[\/?[a-zA-Z_\u4e00-\u9fff]+\]$/.test(contentTrim)) {
-              textLines.push(contentTrim.slice(1));
+            if (/^\\\[\/?[a-zA-Z_\u4e00-\u9fff]+\]$/.test(contentLine.trim())) {
+              textLines.push(contentLine.trim().slice(1));
             } else {
               textLines.push(decodePipeValue(contentLine));
             }
@@ -1048,8 +1154,21 @@ function parseXBlockBody(rawBody) {
       continue;
     }
 
-    // 2. Single-line pipe row (bracketed `[post | ...]` or bare `post | ...`)
-    const pipeItem = parsePipeRow(trimmed);
+    // 2. Single-line pipe row (bracketed `[post | ...]` or bare `post | ...`),
+    //    automatically folding physical line breaks inside an unclosed `[kind | ...` row!
+    let mergedRow = trimmed;
+    const bracketPipeStart = /^\[[ \t]*([a-zA-Z_\u4e00-\u9fff]+)[ \t]*[|｜]/.exec(trimmed);
+    if (bracketPipeStart && resolveKindAlias(bracketPipeStart[1]) && !hasClosingOuterBracket(mergedRow)) {
+      while (i < lines.length && !isNewXRecordBoundary(lines[i])) {
+        const contLine = lines[i++];
+        mergedRow = `${mergedRow}\n${contLine}`;
+        if (hasClosingOuterBracket(mergedRow)) {
+          break;
+        }
+      }
+    }
+
+    const pipeItem = parsePipeRow(mergedRow);
     if (pipeItem) {
       items.push(pipeItem);
     }
@@ -1151,9 +1270,9 @@ function isViewerAccountMatch(accounts, handle, name) {
 
 function buildPostMediaFromFields(fields) {
   const media = [];
-  const rawImage = cleanText(fields.image, 2048, '');
-  const rawVideo = cleanText(fields.video, 2048, '');
-  const rawAlt = cleanText(fields.alt, 400, '');
+  const rawImage = cleanText(stripOptionalPlaceholder(fields.image), 2048, '');
+  const rawVideo = cleanText(stripOptionalPlaceholder(fields.video), 2048, '');
+  const rawAlt = cleanText(stripOptionalPlaceholder(fields.alt), 400, '');
 
   if (rawVideo) {
     const safeVid = safeXUrl(rawVideo);
@@ -1181,14 +1300,17 @@ function buildPostMediaFromFields(fields) {
 }
 
 function buildQuoteFromTargetOrFields(fields, lookupPost) {
-  const quoteId = cleanText(fields.quote_id, 80, '');
+  const quoteId = cleanText(stripOptionalPlaceholder(fields.quote_id), 80, '');
   const target = quoteId ? lookupPost(quoteId) : null;
-  const quoteName = cleanText(fields.quote_name, 60, '') || (target ? target.authorName : '');
+  const quoteName = cleanText(stripOptionalPlaceholder(fields.quote_name), 60, '') || (target ? target.authorName : '');
+  const rawQuoteHandle = stripOptionalPlaceholder(fields.quote_handle);
   const quoteHandle =
-    fields.quote_handle || (target ? target.authorHandle : quoteName ? normalizeXHandle('', quoteName) : '');
-  const quoteText = cleanMultiline(fields.quote_text, 2000, '') || (target ? target.text : '');
+    (rawQuoteHandle ? normalizeXHandle(rawQuoteHandle, quoteName) : '') ||
+    (target ? target.authorHandle : quoteName ? normalizeXHandle('', quoteName) : '');
+  const quoteText = cleanMultiline(stripOptionalPlaceholder(fields.quote_text), 2000, '') || (target ? target.text : '');
   const quoteAlt =
-    cleanText(fields.quote_alt, 320, '') || (target && target.media?.[0]?.alt ? target.media[0].alt : '');
+    cleanText(stripOptionalPlaceholder(fields.quote_alt), 320, '') ||
+    (target && target.media?.[0]?.alt ? target.media[0].alt : '');
 
   if (!target && !quoteText && !quoteName && !quoteHandle) {
     return null;
@@ -1480,13 +1602,24 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
         (viewerMode ? next.accounts[viewerMode].protected : linkedProfile?.protected || false);
 
       const media = buildPostMediaFromFields(fields);
+      const cleanQuoteId = cleanText(stripOptionalPlaceholder(fields.quote_id), 80, '');
       const quoteOf = buildQuoteFromTargetOrFields(fields, lookupPost);
       const text = cleanMultiline(fields.text, 4000, '');
-      if (!text && media.length === 0 && !quoteOf && !fields.quote_id) continue;
+      if (!text && media.length === 0 && !quoteOf && !cleanQuoteId) continue;
 
       const explicitId = cleanText(fields.id, 80, '');
       const postId = explicitId || makeRuntimeId('xpst', `${authorHandle}|${text}`);
       const existingPost = existingById.get(postId);
+      const cleanedThreadField = Object.hasOwn(fields, 'thread')
+        ? cleanText(stripOptionalPlaceholder(fields.thread), 80, '')
+        : undefined;
+      const resolvedThreadGroupId =
+        cleanedThreadField !== undefined
+          ? cleanedThreadField
+          : (existingPost?.threadGroupId || '');
+      const resolvedThreadIndex = resolvedThreadGroupId
+        ? parseNumericCount(fields.thread_index, existingPost?.threadIndex || 0, 0, 99)
+        : 0;
 
       const postObj = {
         id: postId,
@@ -1504,15 +1637,10 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
         text: text || existingPost?.text || '',
         media: media.length > 0 ? media : existingPost?.media || [],
         quoteOf: quoteOf || existingPost?.quoteOf || null,
-        threadGroupId: cleanText(fields.thread, 80, existingPost?.threadGroupId || ''),
-        threadIndex: parseNumericCount(
-          fields.thread_index,
-          existingPost?.threadIndex || 0,
-          0,
-          99
-        ),
+        threadGroupId: resolvedThreadGroupId,
+        threadIndex: resolvedThreadIndex,
         communityNote: Object.hasOwn(fields, 'note')
-          ? cleanMultiline(fields.note, 1600, '')
+          ? cleanMultiline(stripOptionalPlaceholder(fields.note), 1600, '')
           : existingPost?.communityNote || '',
         repliesCount: parseNumericCount(
           fields.replies,
@@ -1539,7 +1667,7 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
         replies: existingPost ? [...existingPost.replies] : [],
       };
 
-      if (fields.quote_id) {
+      if (cleanQuoteId) {
         deferredQuoteRefs.push({ post: postObj, fields });
       }
 
@@ -2340,14 +2468,14 @@ export function buildStandaloneXPrompt({
 
   if (includeBuiltinFormat) {
     systemLines.push(
-      '严格遵守 <x-app> 行协议格式（text 字段请放在每行末尾，内部换行写为 \\n）：',
+      '严格遵守 <x-app> 单行协议格式（严禁加 - 列表圆点前缀，不用的可选键直接省略，bio=/summary=/text= 放在各行最末尾，内部换行写为 \\n）：',
       '<x-app>',
       !state.accounts.main.initializedFromPersona && personaSnippet
-        ? `[profile | viewer_main=true | name=${player} | handle=${state.accounts.main.handle || '@player'} | verified=blue | bio=贴合玩家人设的 X 简介 | location=Shanghai]`
+        ? `[profile | viewer_main=true | name=${player} | handle=${state.accounts.main.handle || '@player'} | verified=blue | location=Shanghai | bio=贴合玩家人设的 X 简介]`
         : '',
-      '[trend | rank=1 | category=Entertainment · Trending | topic=#话题 | posts=95.4K posts | summary=简短热议背景]',
-      '[profile | handle=@user_id | name=显示名 | verified=blue | protected=false | bio=简介 | location=位置]',
-      '[post | id=x_new_1 | name=显示名 | handle=@user_id | verified=blue | protected=false | deleted=false | time=3m | thread= | thread_index=0 | quote_id= | alt=配图画面描述 | note= | replies=48 | reposts=210 | likes=3400 | views=82K | text=Tweet body⟡中文译文⟡]',
+      '[trend | rank=1 | category=Trending | topic=#话题 | posts=95.4K posts | summary=简短热议背景]',
+      '[profile | handle=@user_id | name=显示名 | verified=blue | protected=false | location=位置 | bio=简介]',
+      '[post | id=x_new_1 | name=显示名 | handle=@user_id | verified=blue | time=3m | alt=可选配图画面描述 | replies=48 | reposts=210 | likes=3400 | views=82K | text=Tweet body⟡中文译文⟡]',
       '[reply | id=xr_new_1 | post=x_new_1 | parent=- | name=评论者 | handle=@fan_1 | verified=none | time=1m | likes=29 | text=Reply body⟡中文译文⟡]',
       '[notif | kind=mention | name=显示名 | handle=@user_id | verified=blue | post=x_new_1 | time=now | text=互动通知文案]',
       '</x-app>'

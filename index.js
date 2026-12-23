@@ -140,6 +140,7 @@ import {
   selectForumPost,
   voteForum,
   toggleJoinForumCommunity,
+  setForumPlayerHandle,
   appendPlayerForumPost,
   appendPlayerForumReply,
   clearForumUnread,
@@ -156,6 +157,7 @@ import {
   likePlayerLiveRoom,
   sharePlayerLiveRoom,
   setPlayerLiveRoomStatus,
+  setPlayerLiveHandle,
   clearLiveUnread,
   mergeXUpdate,
   switchXAccount,
@@ -2842,6 +2844,16 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onSetForumPlayerHandle: ({ handle = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = setForumPlayerHandle(runtimeState.chatState, { handle });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      const effective = runtimeState.chatState.apps.forum.playerHandle;
+      notifyIsland(effective ? `Reddit 网名已设为 u/${effective}` : '已恢复使用默认网名', 'success');
+      renderAll();
+    },
+
     onRefreshFacebook: async ({
       kind = 'refresh',
       target = '',
@@ -3264,6 +3276,16 @@ function createUICallbacks() {
       });
       saveChatState(getHostContext(), runtimeState.chatState);
       syncExtensionPrompt();
+      renderAll();
+    },
+
+    onSetLivePlayerHandle: ({ handle = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = setPlayerLiveHandle(runtimeState.chatState, { handle });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      const effective = runtimeState.chatState.apps.live.playerHandle;
+      notifyIsland(effective ? `TikTok 直播网名已设为 @${effective}` : '已恢复使用默认昵称', 'success');
       renderAll();
     },
 

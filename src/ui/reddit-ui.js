@@ -196,6 +196,7 @@ function normalizeForumState(vm) {
     activePostId: str(raw.activePostId).trim(),
     tab: raw.tab === 'following' ? 'following' : 'for_you',
     searchQuery: str(raw.searchQuery),
+    playerHandle: str(raw.playerHandle).trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_'),
     joinedCommunities: joined,
     unreadCount: Number.isFinite(Number(raw.unreadCount)) ? Math.max(0, Math.floor(Number(raw.unreadCount))) : 0,
     lastError,
@@ -377,6 +378,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       title: '',
       body: '',
     },
+    editingHandle: false,
+    handleDraft: '',
     replyDrafts: new Map(),
     replyTargets: new Map(),
     collapsedIds: new Set(),
@@ -439,6 +442,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.commentSearchByPost.clear();
     local.createOpen = false;
     local.createDraft = { community: 'r/CasualConversation', title: '', body: '' };
+    local.editingHandle = false;
+    local.handleDraft = '';
     local.replyDrafts.clear();
     local.replyTargets.clear();
     local.collapsedIds.clear();
@@ -888,6 +893,70 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return sheet;
   }
 
+  function buildHandleControl(doc, vm, forum) {
+    const defaultSlug = str(vm?.userName).trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_') || 'player';
+    const currentSlug = forum.playerHandle || defaultSlug;
+
+    if (!local.editingHandle) {
+      const btn = makeEl(doc, 'button', 'st-cp-rd-handle-pill');
+      btn.type = 'button';
+      btn.setAttribute('aria-label', `当前 Reddit 网名 u/${currentSlug}，点击修改`);
+      btn.title = '点击自定义 Reddit 网名';
+      btn.appendChild(makeEl(doc, 'span', 'st-cp-rd-handle-pill__prefix', 'u/'));
+      btn.appendChild(makeEl(doc, 'span', 'st-cp-rd-handle-pill__name', currentSlug));
+      btn.appendChild(makeEl(doc, 'span', 'st-cp-rd-handle-pill__edit', '✎'));
+      btn.addEventListener('click', () => {
+        local.editingHandle = true;
+        local.handleDraft = forum.playerHandle || currentSlug;
+        rerenderSelf();
+      });
+      return btn;
+    }
+
+    const wrap = makeEl(doc, 'form', 'st-cp-rd-handle-form');
+    wrap.appendChild(makeEl(doc, 'span', 'st-cp-rd-handle-form__prefix', 'u/'));
+    const input = makeEl(doc, 'input', 'st-cp-rd-handle-input');
+    input.type = 'text';
+    input.maxLength = 32;
+    input.placeholder = defaultSlug;
+    input.value = local.handleDraft;
+    input.setAttribute('aria-label', '自定义 Reddit 网名');
+    input.setAttribute('data-rd-focus', 'handle-input');
+    input.addEventListener('input', () => {
+      local.handleDraft = input.value;
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        local.editingHandle = false;
+        rerenderSelf();
+      }
+    });
+
+    const saveBtn = makeEl(doc, 'button', 'st-cp-rd-handle-save', '保存');
+    saveBtn.type = 'submit';
+    const cancelBtn = makeEl(doc, 'button', 'st-cp-rd-handle-cancel', '×');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('aria-label', '取消修改网名');
+    cancelBtn.addEventListener('click', () => {
+      local.editingHandle = false;
+      rerenderSelf();
+    });
+
+    wrap.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const cleaned = local.handleDraft.trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+      local.editingHandle = false;
+      rerenderSelf();
+      emit('onSetForumPlayerHandle', { handle: cleaned });
+    });
+
+    wrap.appendChild(input);
+    wrap.appendChild(saveBtn);
+    wrap.appendChild(cancelBtn);
+    return wrap;
+  }
+
   function renderHomeView(doc, vm, forum) {
     const isGenerating = vm?.isGenerating === true;
     const activeTab = local.tabOverride || forum.tab || 'for_you';
@@ -938,7 +1007,10 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     closeBtn.addEventListener('click', () => emit('onToggleOpen', false));
 
     brandbar.appendChild(backHome);
-    brandbar.appendChild(brand);
+    brandbar.appendChild(buildHandleControl(doc, vm, forum));
+    if (!local.editingHandle) {
+      brandbar.appendChild(brand);
+    }
     brandbar.appendChild(makeEl(doc, 'span', 'st-cp-rd-spacer'));
     brandbar.appendChild(createBtn);
     brandbar.appendChild(refreshBtn);
@@ -1212,7 +1284,12 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     closeBtn.addEventListener('click', () => emit('onToggleOpen', false));
 
     bar.appendChild(backBtn);
-    bar.appendChild(badge);
+    bar.appendChild(buildHandleControl(doc, vm, forum));
+    if (!local.editingHandle) {
+      bar.appendChild(badge);
+    } else {
+      bar.appendChild(makeEl(doc, 'span', 'st-cp-rd-spacer'));
+    }
     bar.appendChild(refreshBtn);
     bar.appendChild(closeBtn);
     header.appendChild(bar);

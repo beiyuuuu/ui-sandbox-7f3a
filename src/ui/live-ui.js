@@ -544,6 +544,8 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     lastRenderedRoomId: '',
     directionInputDirty: false,
     directionDraft: '',
+    editingHandle: false,
+    handleDraft: '',
     ambientRunning: false,
   };
 
@@ -649,6 +651,8 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
   }
 
   function resolvePlayerName() {
+    const custom = str(lastState?.playerHandle).trim().replace(/^@+/, '');
+    if (custom) return custom;
     const raw = str(lastVm?.userName, '我').trim();
     return raw || '我';
   }
@@ -1386,6 +1390,38 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
     lobbyTop.appendChild(lobbyHomeBtn);
 
+    const lobbyHandleBtn = makeEl(doc, 'button', 'st-cp-live-handle-pill');
+    lobbyHandleBtn.type = 'button';
+    lobbyHandleBtn.setAttribute('aria-label', '设置直播网名');
+    lobbyHandleBtn.title = '点击自定义直播间发言网名';
+    const lobbyHandlePrefix = makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@');
+    const lobbyHandleName = makeEl(doc, 'span', 'st-cp-live-handle-pill__name', '我');
+    const lobbyHandleEditIcon = makeEl(doc, 'span', 'st-cp-live-handle-pill__edit', '✎');
+    lobbyHandleBtn.appendChild(lobbyHandlePrefix);
+    lobbyHandleBtn.appendChild(lobbyHandleName);
+    lobbyHandleBtn.appendChild(lobbyHandleEditIcon);
+
+    const lobbyHandleForm = makeEl(doc, 'form', 'st-cp-live-handle-form');
+    lobbyHandleForm.hidden = true;
+    lobbyHandleForm.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@'));
+    const lobbyHandleInput = doc.createElement('input');
+    lobbyHandleInput.type = 'text';
+    lobbyHandleInput.className = 'st-cp-live-handle-input';
+    lobbyHandleInput.maxLength = 24;
+    lobbyHandleInput.placeholder = '输入直播网名';
+    lobbyHandleInput.setAttribute('aria-label', '自定义 TikTok 直播网名');
+    const lobbyHandleSave = makeEl(doc, 'button', 'st-cp-live-handle-save', '保存');
+    lobbyHandleSave.type = 'submit';
+    const lobbyHandleCancel = makeEl(doc, 'button', 'st-cp-live-handle-cancel', '✕');
+    lobbyHandleCancel.type = 'button';
+    lobbyHandleCancel.setAttribute('aria-label', '取消修改网名');
+    lobbyHandleForm.appendChild(lobbyHandleInput);
+    lobbyHandleForm.appendChild(lobbyHandleSave);
+    lobbyHandleForm.appendChild(lobbyHandleCancel);
+
+    lobbyTop.appendChild(lobbyHandleBtn);
+    lobbyTop.appendChild(lobbyHandleForm);
+
     const lobbyBrand = makeEl(doc, 'div', 'st-cp-live-lobby-brand');
     const lobbyPill = makeEl(doc, 'span', 'st-cp-live-lobby-pill');
     lobbyPill.appendChild(makeEl(doc, 'span', 'st-cp-live-lobby-pill-dot'));
@@ -1520,6 +1556,82 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     backBtn.appendChild(createUiSvg(doc, 'back'));
     backBtn.addEventListener('click', returnToLobby);
     topLeft.appendChild(backBtn);
+
+    const roomHandleBtn = makeEl(doc, 'button', 'st-cp-live-handle-pill st-cp-live-handle-pill--room');
+    roomHandleBtn.type = 'button';
+    roomHandleBtn.setAttribute('aria-label', '设置直播网名');
+    roomHandleBtn.title = '点击自定义直播间发言网名';
+    roomHandleBtn.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@'));
+    const roomHandleName = makeEl(doc, 'span', 'st-cp-live-handle-pill__name', '我');
+    roomHandleBtn.appendChild(roomHandleName);
+    roomHandleBtn.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__edit', '✎'));
+
+    const roomHandleForm = makeEl(doc, 'form', 'st-cp-live-handle-form st-cp-live-handle-form--room');
+    roomHandleForm.hidden = true;
+    roomHandleForm.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@'));
+    const roomHandleInput = doc.createElement('input');
+    roomHandleInput.type = 'text';
+    roomHandleInput.className = 'st-cp-live-handle-input';
+    roomHandleInput.maxLength = 24;
+    roomHandleInput.placeholder = '直播网名';
+    roomHandleInput.setAttribute('aria-label', '自定义直播间网名');
+    const roomHandleSave = makeEl(doc, 'button', 'st-cp-live-handle-save', '✓');
+    roomHandleSave.type = 'submit';
+    const roomHandleCancel = makeEl(doc, 'button', 'st-cp-live-handle-cancel', '✕');
+    roomHandleCancel.type = 'button';
+    roomHandleForm.appendChild(roomHandleInput);
+    roomHandleForm.appendChild(roomHandleSave);
+    roomHandleForm.appendChild(roomHandleCancel);
+
+    const openHandleEditor = (focusTarget) => {
+      local.editingHandle = true;
+      local.handleDraft = resolvePlayerName();
+      lobbyHandleInput.value = local.handleDraft;
+      roomHandleInput.value = local.handleDraft;
+      lobbyHandleBtn.hidden = true;
+      lobbyHandleForm.hidden = false;
+      if (refs?.lobbyBrand) refs.lobbyBrand.hidden = true;
+      roomHandleBtn.hidden = true;
+      roomHandleForm.hidden = false;
+      hostPill.hidden = true;
+      if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
+    };
+    const closeHandleEditor = () => {
+      local.editingHandle = false;
+      lobbyHandleBtn.hidden = false;
+      lobbyHandleForm.hidden = true;
+      if (refs?.lobbyBrand) refs.lobbyBrand.hidden = false;
+      roomHandleBtn.hidden = false;
+      roomHandleForm.hidden = true;
+      hostPill.hidden = false;
+    };
+    const commitHandleEditor = (rawVal) => {
+      const cleaned = str(rawVal).trim().replace(/^@+/, '');
+      closeHandleEditor();
+      emit('onSetLivePlayerHandle', { handle: cleaned });
+    };
+
+    lobbyHandleBtn.addEventListener('click', () => openHandleEditor(lobbyHandleInput));
+    roomHandleBtn.addEventListener('click', () => openHandleEditor(roomHandleInput));
+    lobbyHandleCancel.addEventListener('click', closeHandleEditor);
+    roomHandleCancel.addEventListener('click', closeHandleEditor);
+    lobbyHandleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeHandleEditor(); }
+    });
+    roomHandleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeHandleEditor(); }
+    });
+    lobbyHandleForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      commitHandleEditor(lobbyHandleInput.value);
+    });
+    roomHandleForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      commitHandleEditor(roomHandleInput.value);
+    });
+
+    topLeft.appendChild(roomHandleBtn);
+    topLeft.appendChild(roomHandleForm);
 
     const hostPill = makeEl(doc, 'div', 'st-cp-live-host-pill');
     const hostAvatar = makeEl(doc, 'div', 'st-cp-live-avatar', '播');
@@ -1971,6 +2083,11 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     refs = {
       lobbyView,
       lobbyHomeBtn,
+      lobbyBrand,
+      lobbyHandleBtn,
+      lobbyHandleName,
+      lobbyHandleForm,
+      lobbyHandleInput,
       lobbyRefreshBtn,
       lobbyCloseBtn,
       lobbyDirInput,
@@ -1982,6 +2099,11 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       lobbyGrid,
       roomView,
       backBtn,
+      roomHandleBtn,
+      roomHandleName,
+      roomHandleForm,
+      roomHandleInput,
+      hostPill,
       scene,
       hostAvatar,
       hostName,
@@ -2068,9 +2190,17 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.lastRenderedRoomId = '';
     local.directionInputDirty = false;
     local.directionDraft = '';
+    local.editingHandle = false;
+    local.handleDraft = '';
     local.ambientRunning = false;
 
     if (refs) {
+      refs.lobbyHandleBtn.hidden = false;
+      refs.lobbyHandleForm.hidden = true;
+      refs.lobbyBrand.hidden = false;
+      refs.roomHandleBtn.hidden = false;
+      refs.roomHandleForm.hidden = true;
+      refs.hostPill.hidden = false;
       refs.giftBanners.replaceChildren();
       refs.hearts.replaceChildren();
       refs.fxStage.replaceChildren();
@@ -2132,6 +2262,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     refs.lobbyView.hidden = !isLobby;
     refs.roomView.hidden = isLobby;
+
+    const effectiveViewerName = resolvePlayerName();
+    refs.lobbyHandleName.textContent = effectiveViewerName;
+    refs.roomHandleName.textContent = effectiveViewerName;
+    refs.lobbyHandleBtn.setAttribute('aria-label', `当前直播网名 @${effectiveViewerName}，点击修改`);
+    refs.roomHandleBtn.setAttribute('aria-label', `当前直播网名 @${effectiveViewerName}，点击修改`);
 
     if (!local.directionInputDirty && live.directionDraft !== local.directionDraft) {
       local.directionDraft = live.directionDraft;

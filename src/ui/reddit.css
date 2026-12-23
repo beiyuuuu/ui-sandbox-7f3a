@@ -144,6 +144,108 @@
   padding: 4px 6px;
 }
 
+#st-cyber-phone-root .st-cp-rd-handle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 132px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  background: var(--rd-pill);
+  color: var(--rd-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 1 auto;
+  min-width: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-pill:hover {
+  background: var(--rd-pill-hover);
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-pill__prefix {
+  color: var(--rd-orange);
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-pill__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-pill__edit {
+  color: var(--rd-muted);
+  font-size: 11px;
+  margin-left: 2px;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 5px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rd-focus);
+  background: var(--rd-input-bg);
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 220px;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-form__prefix {
+  color: var(--rd-orange);
+  font-size: 12px;
+  font-weight: 700;
+  flex: none;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-input {
+  flex: 1 1 auto;
+  min-width: 56px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: 12px;
+  outline: none;
+  padding: 0;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-save {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--rd-orange);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-rd-handle-cancel {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--rd-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
 #st-cyber-phone-root .st-cp-rd-navbtn {
   display: inline-flex;
   align-items: center;

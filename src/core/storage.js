@@ -26,6 +26,7 @@ import {
   incrementLiveLikes,
   appendLiveShareNotice,
   updateLiveRoomMeta,
+  updateLivePlayerHandle,
 } from './live-protocol.js';
 import {
   createFreshXState,
@@ -434,10 +435,12 @@ function normalizeForumState(raw) {
     ? [...new Set(src.joinedCommunities.map((c) => clampString(c, 64, '')).filter(Boolean))].slice(0, 40)
     : ['r/CasualConversation', 'r/relationship_advice'];
   const activePostId = clampString(src.activePostId, 64, '');
+  const playerHandle = clampString(src.playerHandle, 48, '').replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
   return {
     activePostId: activePostId && seenIds.has(activePostId) ? activePostId : '',
     tab: VALID_FORUM_TABS.has(src.tab) ? src.tab : 'for_you',
     searchQuery: clampString(src.searchQuery, 120, ''),
+    playerHandle,
     joinedCommunities,
     unreadCount: clampInt(src.unreadCount, 0, 99, 0),
     lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : null,
@@ -496,6 +499,7 @@ export function createDefaultChatState() {
         activePostId: '',
         tab: 'for_you',
         searchQuery: '',
+        playerHandle: '',
         joinedCommunities: ['r/CasualConversation', 'r/relationship_advice'],
         unreadCount: 0,
         lastError: null,
@@ -1895,6 +1899,12 @@ export function toggleJoinForumCommunity(chatState, { community = '' } = {}) {
   return { state: next, joined, community: cleanCommunity };
 }
 
+export function setForumPlayerHandle(chatState, { handle = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  next.apps.forum.playerHandle = clampString(handle, 48, '').replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+  return next;
+}
+
 export function appendPlayerForumPost(
   chatState,
   { community = 'r/CasualConversation', title = '', body = '', fallbackUserName = 'player' } = {}
@@ -1904,7 +1914,10 @@ export function appendPlayerForumPost(
   if (!cleanTitle) return { state: next, post: null };
   const rawComm = clampString(community, 64, 'r/CasualConversation') || 'r/CasualConversation';
   const cleanCommunity = /^r\//i.test(rawComm) ? rawComm : `r/${rawComm.replace(/^\/+/, '')}`;
-  const authorSlug = String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') || 'player';
+  const authorSlug =
+    next.apps.forum.playerHandle ||
+    String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') ||
+    'player';
 
   const post = {
     id: `fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1947,7 +1960,10 @@ export function appendPlayerForumReply(
     : null;
   const parentComment = parentId ? targetPost.comments.find((c) => c.id === parentId) : null;
   const targetAuthor = parentComment ? parentComment.author : targetPost.author;
-  const authorSlug = String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') || 'player';
+  const authorSlug =
+    next.apps.forum.playerHandle ||
+    String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') ||
+    'player';
 
   const comment = {
     id: `fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2178,6 +2194,13 @@ export function sharePlayerLiveRoom(chatState, { userName = '我' } = {}) {
 export function setPlayerLiveRoomStatus(chatState, { status, ambientOn, streamerName, title } = {}) {
   const next = normalizeChatState(chatState);
   const res = updateLiveRoomMeta(next.apps.live, { status, ambientOn, streamerName, title });
+  next.apps.live = res.state;
+  return next;
+}
+
+export function setPlayerLiveHandle(chatState, { handle = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const res = updateLivePlayerHandle(next.apps.live, { handle });
   next.apps.live = res.state;
   return next;
 }

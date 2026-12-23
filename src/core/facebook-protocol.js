@@ -345,6 +345,14 @@ export function normalizeFacebookState(raw, viewerName = '玩家') {
   }
 
   const viewer = normalizePersonNode(raw.viewer, 0, true, fallbackViewer);
+  if (
+    !viewer.initialized &&
+    (!viewer.name || viewer.name === '玩家') &&
+    fallbackViewer &&
+    fallbackViewer !== '玩家'
+  ) {
+    viewer.name = fallbackViewer;
+  }
   const peopleSeen = new Set([viewer.id]);
   const people = [];
   for (let i = 0; i < (Array.isArray(raw.people) ? Math.min(raw.people.length, 200) : 0); i += 1) {
@@ -600,6 +608,11 @@ const ROW_KIND_ALIASES = {
   user: 'profile',
   person: 'profile',
   author: 'profile',
+  viewer_profile: 'profile:viewer',
+  'viewer-profile': 'profile:viewer',
+  my_profile: 'profile:viewer',
+  'my-profile': 'profile:viewer',
+  player_profile: 'profile:viewer',
   'profile-update': 'profile-update',
   profile_update: 'profile-update',
   'update-profile': 'profile-update',
@@ -810,6 +823,37 @@ function parsePositionalPipeFields(kind, presetEventType, rawCols) {
         fields.friends = /^(?:friends|friend|true|好友)$/i.test(tail) ? 'true' : 'false';
       }
     }
+    const firstIsViewerToken = /^(?:viewer|player|me|玩家本人)$/i.test(workCols[0] || '');
+    const isViewerRow = presetEventType === 'viewer' || firstIsViewerToken;
+    if (firstIsViewerToken) {
+      workCols.shift();
+    }
+    if (isViewerRow) {
+      fields.person = 'viewer';
+      if (workCols.length === 0) return null;
+      if (workCols.length === 1) {
+        fields.bio = unescapePipeText(workCols[0]);
+      } else if (workCols.length === 2) {
+        fields.name = workCols[0];
+        fields.bio = unescapePipeText(workCols[1]);
+      } else if (workCols.length === 3) {
+        fields.name = workCols[0];
+        fields.work = workCols[1];
+        fields.bio = unescapePipeText(workCols[2]);
+      } else if (workCols.length === 4) {
+        fields.name = workCols[0];
+        fields.work = workCols[1];
+        fields.location = workCols[2];
+        fields.bio = unescapePipeText(workCols[3]);
+      } else {
+        fields.name = workCols[0];
+        fields.work = workCols[1];
+        fields.location = workCols[2];
+        fields.education = workCols[3];
+        fields.bio = unescapePipeText(workCols.slice(4).join(' | '));
+      }
+      return fields;
+    }
     const name = workCols[0] || '';
     if (!name) return null;
     fields.name = name;
@@ -819,10 +863,15 @@ function parsePositionalPipeFields(kind, presetEventType, rawCols) {
     } else if (workCols.length === 3) {
       fields.work = workCols[1];
       fields.bio = unescapePipeText(workCols[2]);
-    } else if (workCols.length >= 4) {
+    } else if (workCols.length === 4) {
       fields.work = workCols[1];
       fields.location = workCols[2];
-      fields.bio = unescapePipeText(workCols.slice(3).join(' | '));
+      fields.bio = unescapePipeText(workCols[3]);
+    } else if (workCols.length >= 5) {
+      fields.work = workCols[1];
+      fields.location = workCols[2];
+      fields.education = workCols[3];
+      fields.bio = unescapePipeText(workCols.slice(4).join(' | '));
     }
     return fields;
   }
@@ -953,6 +1002,9 @@ function parsePipeRow(rawLine, lineNumber) {
   if (mappedKind.startsWith('event:')) {
     kind = 'event';
     presetEventType = mappedKind.slice('event:'.length);
+  } else if (mappedKind === 'profile:viewer') {
+    kind = 'profile';
+    presetEventType = 'viewer';
   }
 
   let remaining = row.slice(header[0].length).trim();
@@ -972,7 +1024,8 @@ function parsePipeRow(rawLine, lineNumber) {
   }
 
   const fields = Object.create(null);
-  if (presetEventType) fields.type = presetEventType;
+  if (presetEventType === 'viewer') fields.person = 'viewer';
+  else if (presetEventType) fields.type = presetEventType;
 
   while (remaining) {
     remaining = remaining.replace(/^[ \t]*[|｜][ \t]*/, '');
@@ -1680,8 +1733,21 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
   }
 
   // 1. Profiles & profile updates
-  for (const { kind, fields } of blocks) {
+  const cleanViewerKey = nameKey(viewerName);
+  for (const { kind, fields: rawFields } of blocks) {
     if (kind !== 'profile' && kind !== 'profile-update') continue;
+    const fields = { ...rawFields };
+    if (
+      !strict &&
+      !fields.person &&
+      fields.name &&
+      (
+        (cleanViewerKey && cleanViewerKey !== nameKey('玩家') && nameKey(fields.name) === cleanViewerKey) ||
+        nameKey(fields.name) === nameKey(state.viewer.name)
+      )
+    ) {
+      fields.person = 'viewer';
+    }
     const initializeFriend = kind === 'profile' && (!strict || ['refresh', 'demo'].includes(req?.kind));
     if (strict) {
       const owner = applyProfileInternal(state, fields, kind === 'profile-update', profileTarget, initializeFriend, true);
@@ -2363,6 +2429,12 @@ export function buildFacebookRoutePrompt(fbState, request = { kind: 'refresh' })
 function buildFacebookMemorySummary(fbState) {
   const state = normalizeFacebookState(fbState);
   const lines = [];
+  const viewerMeta = [state.viewer.work, state.viewer.location, state.viewer.education].filter(Boolean).join(' · ');
+  lines.push(
+    state.viewer.initialized
+      ? `- 玩家本人主页（viewer）：${state.viewer.name}${viewerMeta ? `（${viewerMeta}）` : ''}`
+      : `- 玩家本人主页（viewer）：${state.viewer.name}（尚未初始化职业/城市/学校/简介）`
+  );
   const friends = state.people.filter((p) => p.friend === 'friends').map((p) => p.name);
   const incoming = state.people.filter((p) => p.friend === 'incoming').map((p) => p.name);
   if (friends.length) lines.push(`- Facebook 好友（${friends.length}）：${friends.slice(0, 8).join('、')}`);
@@ -2568,6 +2640,12 @@ export function buildStandaloneFacebookPrompt({
     focusLines.push(`【当前动作：与「${targetLabel}」的好友关系互动】如对方愿意通过申请，可输出 friend_accept|${targetLabel}。`);
   } else {
     focusLines.push('【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 2–4 条鲜活的 post|p1|... 动态，并为每条新动态搭配 1–3 条好友/路人 comment|p1|... 评论，可穿插 0–2 条 story|... 快拍或好友申请。');
+  }
+
+  if (!state.viewer.initialized) {
+    focusLines.push(
+      `【必填初始化】：玩家「${userName}」本人的 Facebook 个人主页尚未初始化！请务必根据玩家人设与世界观，在本次 <facebook> 开头输出一行玩家本人档案：viewer_profile|${userName}|职业或身份|所在城市|学校或教育背景|贴合人设的 Facebook 个人简介（外语可附 ⟡中文译文⟡）。`
+    );
   }
 
   const routeHeader = `FB_ROUTE ${buildFacebookCommandHeader(kind, targetLabel)}`;

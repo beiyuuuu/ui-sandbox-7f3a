@@ -580,27 +580,36 @@ export function buildRedditTurnPrompt({
   ].join('\n');
 }
 
-function isRedditPlayerAuthor(author, userName, id = '') {
+export function resolveRedditPlayerHandle(forumState, fallbackUserName = 'player') {
+  const custom = clampString(forumState?.playerHandle, 48, '').replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+  if (custom) return `u/${custom}`;
+  const slug = shortAuthor(fallbackUserName).replace(/\s+/g, '_') || 'player';
+  return `u/${slug}`;
+}
+
+function isRedditPlayerAuthor(author, userName, id = '', playerHandle = '') {
   const cleanId = String(id || '');
   if (cleanId.startsWith('fp_') || cleanId.startsWith('fc_')) return true;
   const cleanAuthor = shortAuthor(author).toLowerCase();
   if (!cleanAuthor) return false;
   if (cleanAuthor === 'player' || cleanAuthor === '我') return true;
+  const customSlug = shortAuthor(playerHandle).replace(/\s+/g, '_').toLowerCase();
+  if (customSlug && cleanAuthor === customSlug) return true;
   const userSlug = shortAuthor(userName).toLowerCase();
   const userUnder = userSlug.replace(/\s+/g, '_');
   return Boolean(userSlug && (cleanAuthor === userSlug || cleanAuthor === userUnder));
 }
 
-function collectPendingRedditActivities(posts, userName) {
+function collectPendingRedditActivities(posts, userName, playerHandle = '') {
   const items = [];
   for (const post of Array.isArray(posts) ? posts : []) {
     if (!post || !post.id) continue;
     const comments = Array.isArray(post.comments) ? post.comments : [];
-    const hasNpcComment = comments.some((c) => c && !isRedditPlayerAuthor(c.author, userName, c.id));
+    const hasNpcComment = comments.some((c) => c && !isRedditPlayerAuthor(c.author, userName, c.id, playerHandle));
 
-    if (isRedditPlayerAuthor(post.author, userName, post.id) && !hasNpcComment) {
+    if (isRedditPlayerAuthor(post.author, userName, post.id, playerHandle) && !hasNpcComment) {
       items.push(
-        `- [待回应新帖 | postId=${post.id} | ${post.community}] 玩家发帖：《${clampString(splitRedditTranslation(post.title || '').original, 76)}》`
+        `- [待回应新帖 | postId=${post.id} | ${post.community}] 玩家（${post.author}）发帖：《${clampString(splitRedditTranslation(post.title || '').original, 76)}》`
       );
     }
 
@@ -608,7 +617,7 @@ function collectPendingRedditActivities(posts, userName) {
     for (let i = comments.length - 1; i >= 0; i -= 1) {
       const c = comments[i];
       if (!c) continue;
-      if (isRedditPlayerAuthor(c.author, userName, c.id)) {
+      if (isRedditPlayerAuthor(c.author, userName, c.id, playerHandle)) {
         trailingPlayerComments.unshift(c);
       } else {
         break;
@@ -616,7 +625,7 @@ function collectPendingRedditActivities(posts, userName) {
     }
     for (const c of trailingPlayerComments) {
       items.push(
-        `- [待回应新回帖 | postId=${post.id} | ${post.community}] 玩家回复：「${clampString(splitRedditTranslation(c.body || '').original, 72)}」`
+        `- [待回应新回帖 | postId=${post.id} | ${post.community}] 玩家（${c.author}）回复：「${clampString(splitRedditTranslation(c.body || '').original, 72)}」`
       );
     }
 
@@ -651,8 +660,9 @@ export function buildStandaloneRedditPrompt({
   const posts = Array.isArray(state.posts) ? state.posts : [];
   const personaSnippet = clampString(userPersona, 320, '');
   const summaryLines = buildRedditMemorySummary(state);
+  const userHandle = resolveRedditPlayerHandle(state, userName);
   const pendingItems = actionType === 'refresh_home' || actionType === 'open_post'
-    ? collectPendingRedditActivities(posts, userName)
+    ? collectPendingRedditActivities(posts, userName, state.playerHandle)
     : [];
 
   const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
@@ -732,12 +742,11 @@ export function buildStandaloneRedditPrompt({
     const community = clampString(act.community, 64, 'r/CasualConversation') || 'r/CasualConversation';
     const title = clampString(act.title, 240, 'Untitled thread');
     const body = clampString(act.body, 1200, '');
-    const userHandle = `u/${shortAuthor(userName).replace(/\s+/g, '_') || 'player'}`;
     taskLines.push(
-      `【本次触发：玩家（${userHandle}）在 ${community} 发布了新帖】`,
+      `【本次触发：玩家以论坛网名（${userHandle}）在 ${community} 发布了新帖】`,
       `新帖标题：${title}`,
       body ? `新帖正文：${body}` : '新帖正文：（无正文，仅标题）',
-      `请输出一个 <reddit_post> 块，P| 行使用新生成的唯一 post_id、版块 ${community}、作者 ${userHandle}、时间 just now，保留玩家标题与正文（若为中文可保留或附自然双语），并生成 4–8 条社区网友第一时间涌入的多层楼中楼回复（C|）。`
+      `请输出一个 <reddit_post> 块，P| 行使用新生成的唯一 post_id、版块 ${community}、作者 ${userHandle}、时间 just now，保留玩家标题与正文（若为中文可保留或附自然双语），并生成 4–8 条社区网友第一时间涌入的多层楼中楼回复（C|，网友仅看得到匿名网名 ${userHandle}，严禁开天眼认出线下真名）。`
     );
   } else if (actionType === 'reply') {
     const targetPost = isPlainObject(act.post)
@@ -747,7 +756,6 @@ export function buildStandaloneRedditPrompt({
       ? String(act.parentCommentId).trim()
       : null;
     const replyContent = clampString(act.content, 600, '');
-    const userHandle = `u/${shortAuthor(userName).replace(/\s+/g, '_') || 'player'}`;
 
     const existingComments = Array.isArray(targetPost?.comments)
       ? targetPost.comments
@@ -780,7 +788,7 @@ export function buildStandaloneRedditPrompt({
   }
 
   const userContent = [
-    `核心角色：${charName}；玩家：${userName}`,
+    `核心角色：${charName}；玩家真名：${userName}；玩家当前匿名论坛网名：${userHandle}（论坛网友仅能看见 ${userHandle}，严禁无故掉马）`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前匿名论坛状态摘要：\n${summaryLines}`,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',

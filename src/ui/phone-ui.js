@@ -2842,6 +2842,7 @@ export function createCyberPhoneUI(callbacks) {
       onLikeLiveRoom: (payload) => safeLiveCall('onLikeLiveRoom', payload),
       onShareLiveRoom: () => safeLiveCall('onShareLiveRoom'),
       onSetLiveStatus: (payload) => safeLiveCall('onSetLiveStatus', payload),
+      onSetLivePlayerHandle: (payload) => safeLiveCall('onSetLivePlayerHandle', payload),
     };
     return liveSubApp.render(liveVm, liveCallbacks);
   }
@@ -2916,6 +2917,7 @@ export function createCyberPhoneUI(callbacks) {
       onReplyForum: (payload) => safeForumCall('onReplyForum', payload),
       onVoteForum: (payload) => safeForumCall('onVoteForum', payload),
       onToggleJoinForumCommunity: (payload) => safeForumCall('onToggleJoinForumCommunity', payload),
+      onSetForumPlayerHandle: (payload) => safeForumCall('onSetForumPlayerHandle', payload),
     };
     return redditSubApp.render(forumVm, forumCallbacks);
   }
@@ -6534,7 +6536,7 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-row st-cp-row--link',
       'data-cp-focus': 'wallet-jump-preset',
       onclick: () => {
-        ui.focusRequest = 'preset-scope:global';
+        ui.focusRequest = 'preset-scope:weibo';
         switchScreen('settings');
       },
     },

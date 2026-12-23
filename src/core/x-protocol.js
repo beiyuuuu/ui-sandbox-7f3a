@@ -116,8 +116,16 @@ const FIELD_ALIASES = Object.freeze({
     viewermain: 'viewer_main',
     主号: 'viewer_main',
     玩家大号: 'viewer_main',
+    viewer_priv: 'viewer_priv',
+    viewerpriv: 'viewer_priv',
+    viewer_alt: 'viewer_priv',
+    小号: 'viewer_priv',
+    玩家小号: 'viewer_priv',
+    锁推小号: 'viewer_priv',
     followers: 'followers',
     粉丝: 'followers',
+    following_count: 'following_count',
+    关注数: 'following_count',
   },
   post: {
     id: 'id',
@@ -541,6 +549,7 @@ function normalizePrivAccount(raw) {
     protected: typeof src.protected === 'boolean' ? src.protected : true,
     followers: parseNumericCount(src.followers, 9, 0, 999999999),
     following: parseNumericCount(src.following, 14, 0, 999999999),
+    initializedFromPersona: src.initializedFromPersona === true,
   };
 }
 
@@ -1311,7 +1320,16 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
     }
 
     if (kind === 'profile') {
-      const isViewerMain = parseBooleanFlag(fields.viewer_main, false);
+      const isViewerPriv = parseBooleanFlag(fields.viewer_priv, false);
+      const rawProfileName = cleanText(fields.name, 60, '');
+      const cleanUserLower = cleanText(userName, 60, '').toLowerCase();
+      const matchesUninitMainUser =
+        !isViewerPriv &&
+        !next.accounts.main.initializedFromPersona &&
+        Boolean(rawProfileName && cleanUserLower && cleanUserLower !== '玩家' && rawProfileName.toLowerCase() === cleanUserLower) &&
+        !parseBooleanFlag(fields.protected, false);
+      const isViewerMain = parseBooleanFlag(fields.viewer_main, false) || matchesUninitMainUser;
+
       if (isViewerMain) {
         if (fields.name) next.accounts.main.name = cleanText(fields.name, 60, next.accounts.main.name);
         if (fields.handle) {
@@ -1336,13 +1354,42 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
             next.accounts.main.followers
           );
         }
-        if (fields.following && /^\d/.test(fields.following)) {
+        const mainFollowingRaw = fields.following_count ?? fields.following;
+        if (mainFollowingRaw && /^\d/.test(String(mainFollowingRaw).trim())) {
           next.accounts.main.following = parseNumericCount(
-            fields.following,
+            mainFollowingRaw,
             next.accounts.main.following
           );
         }
         next.accounts.main.initializedFromPersona = true;
+        applied = true;
+        continue;
+      }
+
+      if (isViewerPriv) {
+        if (fields.name) next.accounts.priv.name = cleanText(fields.name, 60, next.accounts.priv.name);
+        if (fields.handle) {
+          next.accounts.priv.handle = normalizeXHandle(fields.handle, next.accounts.priv.name);
+        }
+        if (Object.hasOwn(fields, 'bio')) {
+          next.accounts.priv.bio = cleanMultiline(fields.bio, 400, next.accounts.priv.bio);
+        }
+        if (Object.hasOwn(fields, 'location')) {
+          next.accounts.priv.location = cleanText(fields.location, 80, next.accounts.priv.location);
+        }
+        if (fields.verified) {
+          next.accounts.priv.verified = normalizeVerified(fields.verified, 'none');
+        }
+        const protOpt = parseOptionalBoolean(fields.protected);
+        next.accounts.priv.protected = protOpt !== undefined ? protOpt : true;
+        if (fields.followers) {
+          next.accounts.priv.followers = parseNumericCount(fields.followers, next.accounts.priv.followers);
+        }
+        const privFollowingRaw = fields.following_count ?? fields.following;
+        if (privFollowingRaw && /^\d/.test(String(privFollowingRaw).trim())) {
+          next.accounts.priv.following = parseNumericCount(privFollowingRaw, next.accounts.priv.following);
+        }
+        next.accounts.priv.initializedFromPersona = true;
         applied = true;
         continue;
       }
@@ -2364,6 +2411,14 @@ export function buildStandaloneXPrompt({
       '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
       ...pendingItems,
       '请务必针对上述对应 postId 输出自然的 [reply | post=...] 与 [notif | ...] 互动回应，同时正常刷出新推文 [post | ...] 与世趋 [trend | ...]！'
+    );
+  }
+
+  if (!state.accounts.main.initializedFromPersona) {
+    taskLines.push(
+      `【必填初始化】：玩家「${player}」本人的 X 公开主号与 🔒 锁推小号尚未根据人设初始化！请结合玩家人设与真实社会圈层能见度（素人/职场人用 verified=none 与真实粉丝量，名流/公众人物按圈层匹配认证与粉丝量），在本次 <x-app> 开头务必先输出以下两行玩家本人账号档案：`,
+      `[profile | viewer_main=true | name=${player} | handle=@英文或拼音ID | verified=none/blue/gold | followers=合理粉丝数字 | following=关注数字 | location=所在城市 | bio=贴合玩家人设的公开 X 简介]`,
+      '[profile | viewer_priv=true | name=锁推私密小号昵称 | handle=@私密小号ID | protected=true | followers=熟人粉丝数字 | following=关注数字 | location=私密定位 | bio=🔒 贴合玩家私下反差感的锁推签名]'
     );
   }
 

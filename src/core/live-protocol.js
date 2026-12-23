@@ -432,6 +432,7 @@ export function createFreshLiveState(charName = '') {
     viewMode: 'lobby',
     activeRoomId: '',
     directionDraft: '',
+    playerHandle: '',
     rooms: [],
     streamerName: cleanHost,
     streamerAvatarText: firstChar(cleanHost),
@@ -483,6 +484,7 @@ export function normalizeLiveState(raw, charName = '') {
         ? (rooms.find((r) => r.hostName === streamerName)?.id || rooms[0].id)
         : rawActiveId;
   const directionDraft = cleanText(src.directionDraft, 160, '');
+  const playerHandle = cleanText(src.playerHandle, 36, '').replace(/^@+/, '');
 
   let lastError = null;
   if (typeof src.lastError === 'string' && src.lastError.trim()) {
@@ -495,6 +497,7 @@ export function normalizeLiveState(raw, charName = '') {
     viewMode,
     activeRoomId,
     directionDraft,
+    playerHandle,
     rooms,
     streamerName,
     streamerAvatarText,
@@ -1457,6 +1460,17 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
   };
 }
 
+export function resolveLiveViewerName(liveState, fallbackUserName = '我') {
+  const custom = cleanText(liveState?.playerHandle, 36, '').replace(/^@+/, '');
+  return custom || cleanText(fallbackUserName, 48, '我') || '我';
+}
+
+export function updateLivePlayerHandle(liveState, { handle = '' } = {}) {
+  const next = normalizeLiveState(liveState);
+  next.playerHandle = cleanText(handle, 36, '').replace(/^@+/, '');
+  return { state: next };
+}
+
 /**
  * Local pure mutator: appends a player comment, gift, or gift+comment interaction.
  */
@@ -1465,7 +1479,7 @@ export function appendPlayerLiveInteraction(
   { userName = '我', text = '', giftId = '', qty = 1 } = {}
 ) {
   const next = normalizeLiveState(liveState);
-  const cleanUser = cleanText(userName, 48, '我') || '我';
+  const cleanUser = resolveLiveViewerName(next, userName);
   const cleanBody = cleanText(text, 240, '');
   const gift = giftId ? resolveLiveGift(giftId) : null;
   const safeQty = clampQty(qty, 1);
@@ -1518,7 +1532,7 @@ export function appendPlayerLiveInteraction(
  */
 export function toggleLiveFollowState(liveState, { userName = '我', followed } = {}) {
   const next = normalizeLiveState(liveState);
-  const cleanUser = cleanText(userName, 48, '我') || '我';
+  const cleanUser = resolveLiveViewerName(next, userName);
   const nextFollowed = typeof followed === 'boolean' ? followed : !next.followed;
   next.followed = nextFollowed;
   if (nextFollowed) {
@@ -1556,7 +1570,7 @@ export function incrementLiveLikes(liveState, countDelta = 1) {
  */
 export function appendLiveShareNotice(liveState, { userName = '我' } = {}) {
   const next = normalizeLiveState(liveState);
-  const cleanUser = cleanText(userName, 48, '我') || '我';
+  const cleanUser = resolveLiveViewerName(next, userName);
   next.comments.push({
     id: makeRuntimeId('sys', `${cleanUser}|share`),
     kind: 'sys',
@@ -1744,7 +1758,8 @@ export function buildStandaloneLivePrompt({
 } = {}) {
   const state = normalizeLiveState(liveState, charName);
   const host = state.streamerName || cleanText(charName, 48, '主播') || '主播';
-  const player = cleanText(userName, 48, '我') || '我';
+  const realPlayer = cleanText(userName, 48, '我') || '我';
+  const player = resolveLiveViewerName(state, realPlayer);
   const personaSnippet = cleanText(userPersona, 320, '');
   const summaryLines = buildLiveMemorySummary(state, host);
 
@@ -1835,7 +1850,9 @@ export function buildStandaloneLivePrompt({
   }
 
   const userContent = [
-    `当前主播：${host}；观众（玩家）：${player}`,
+    state.playerHandle && player !== realPlayer
+      ? `当前主播：${host}；观众公屏网名：${player}（玩家真名「${realPlayer}」，直播间主播与公屏观众仅能看见网名「${player}」，除非此前已得知皮下身份，否则不知晓其真名）`
+      : `当前主播：${host}；观众（玩家）：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前直播间状态摘要：\n${summaryLines}`,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',

@@ -370,6 +370,7 @@ export function createCyberPhoneUI(callbacks) {
           maxHistoryChars: clamp(Math.round(num(memRaw.maxHistoryChars) === null ? 4000 : num(memRaw.maxHistoryChars)), 400, 24000),
           enableBaiBai: memRaw.enableBaiBai !== false,
           enableHorae: memRaw.enableHorae !== false,
+          enableShujuku: memRaw.enableShujuku !== false,
           enableExtPrompts: memRaw.enableExtPrompts !== false,
           enableChatVars: memRaw.enableChatVars !== false,
           customMacroTemplate: str(memRaw.customMacroTemplate).slice(0, 2000),
@@ -380,6 +381,11 @@ export function createCyberPhoneUI(callbacks) {
         baibaiDetected: memStatusRaw.baibaiDetected === true,
         horaeDetected: memStatusRaw.horaeDetected === true,
         horaeEnabled: memStatusRaw.horaeEnabled === true,
+        shujukuDetected: memStatusRaw.shujukuDetected === true,
+        shujukuActive: memStatusRaw.shujukuActive === true,
+        shujukuSheetCount: Math.max(0, Math.floor(num(memStatusRaw.shujukuSheetCount) || 0)),
+        shujukuNonEmptyCount: Math.max(0, Math.floor(num(memStatusRaw.shujukuNonEmptyCount) || 0)),
+        shujukuSheetNames: arr(memStatusRaw.shujukuSheetNames).map((k) => str(k)).filter(Boolean).slice(0, 10),
         extPromptCount: Math.max(0, Math.floor(num(memStatusRaw.extPromptCount) || 0)),
         extPromptKeys: arr(memStatusRaw.extPromptKeys).map((k) => str(k)).filter(Boolean).slice(0, 6),
         chatVarCount: Math.max(0, Math.floor(num(memStatusRaw.chatVarCount) || 0)),
@@ -493,6 +499,9 @@ export function createCyberPhoneUI(callbacks) {
         charCount: pausedByIsolation
           ? 0
           : (num(mci.charCount) !== null ? Math.max(0, Math.floor(num(mci.charCount))) : mciText.length),
+        tokenCount: pausedByIsolation
+          ? 0
+          : Math.max(0, Math.floor(num(mci.tokenCount) || 0)),
         text: pausedByIsolation ? '' : mciText,
       },
       catalog: arr(p.catalog).map((cat) => {
@@ -510,10 +519,13 @@ export function createCyberPhoneUI(callbacks) {
         appId: str(ld.appId),
         label: str(ld.label),
         routeSummary: str(ld.routeSummary),
+        slotSummary: str(ld.slotSummary),
         totalChars: Math.max(0, Math.floor(num(ld.totalChars) || 0)),
+        totalTokens: Math.max(0, Math.floor(num(ld.totalTokens) || 0)),
         orderedPrompts: arr(ld.orderedPrompts).filter(isObj).map((item) => ({
           role: str(item.role) || 'system',
           content: str(item.content),
+          tokens: Math.max(0, Math.floor(num(item.tokens) || 0)),
         })),
       } : null,
     };
@@ -579,6 +591,7 @@ export function createCyberPhoneUI(callbacks) {
       enabled: e.enabled !== false,
       contentPreview: str(e.contentPreview),
       charCount: Math.max(0, Math.floor(num(e.charCount) || 0)),
+      hasDynamicSlots: e.hasDynamicSlots === true || /\{\{\s*cp_[a-z0-9_]+/i.test(str(e.contentPreview)),
     };
   }
   function normPresetSampling(raw) {
@@ -5499,8 +5512,14 @@ export function createCyberPhoneUI(callbacks) {
                 h('div', { class: 'st-cp-wb-entry__top' },
                   h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.position === 'after' ? 'after' : 'before'}`, text: entry.position === 'after' ? '后置' : '前置' }),
                   h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: entry.role }),
+                  entry.hasDynamicSlots ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: '动态接口' }) : null,
                   h('span', { class: 'st-cp-wb-entry__title', text: entry.name }),
-                  entry.charCount ? h('span', { class: 'st-cp-wb-entry__chars', text: `${entry.charCount} 字` }) : null),
+                  entry.charCount
+                    ? h('span', {
+                        class: 'st-cp-wb-entry__chars',
+                        text: entry.hasDynamicSlots ? `模板 ${entry.charCount} 字 · 实填见透视镜` : `${entry.charCount} 字`,
+                      })
+                    : null),
                 entry.contentPreview
                   ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
                   : null),
@@ -6329,6 +6348,32 @@ export function createCyberPhoneUI(callbacks) {
     { appId: 'contacts', appLabel: '通讯录', actions: [{ id: 'sync', label: '根据剧情生成', desc: '从最近剧情提取联系人' }] },
     { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }] },
   ];
+  function approxUiTokenCount(rawText, precomputed) {
+    const pre = num(precomputed);
+    if (pre !== null && pre > 0) return Math.floor(pre);
+    const s = str(rawText);
+    if (!s) return 0;
+    let cjk = 0;
+    let alnum = 0;
+    let ws = 0;
+    let sym = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf) || (code >= 0x3000 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7af) || (code >= 0xff00 && code <= 0xffef)) cjk += 1;
+      else if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) alnum += 1;
+      else if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) ws += 1;
+      else sym += 1;
+    }
+    return Math.max(1, Math.round(cjk * 0.85 + alnum * 0.27 + ws * 0.08 + sym * 0.45));
+  }
+  function approxMessagesTokenCount(list, precomputed) {
+    const pre = num(precomputed);
+    if (pre !== null && pre > 0) return Math.floor(pre);
+    return arr(list).reduce((acc, item) => {
+      const c = str(item && item.content);
+      return c ? acc + approxUiTokenCount(c, item && item.tokens ? item.tokens - 4 : 0) + 4 : acc;
+    }, 0);
+  }
   function formatOrderedPromptsForCopy(orderedPrompts) {
     return arr(orderedPrompts).map((p, idx) => `### [${idx + 1}] ${str(p.role || 'system').toUpperCase()}\n${str(p.content)}`).join('\n\n');
   }
@@ -6339,10 +6384,11 @@ export function createCyberPhoneUI(callbacks) {
       list.map((item, idx) => {
         const role = oneOf(str(item.role).toLowerCase(), ['system', 'user', 'assistant'], 'system');
         const content = str(item.content);
+        const msgTokens = content ? (num(item.tokens) > 0 ? Math.floor(num(item.tokens)) : approxUiTokenCount(content, 0) + 4) : 0;
         return h('div', { class: 'st-cp-insp-block' },
           h('div', { class: 'st-cp-insp-block__head' },
             h('span', { class: `st-cp-insp-role st-cp-insp-role--${role}`, text: `[${role}] #${idx + 1}` }),
-            h('span', { class: 'st-cp-wb-entry__chars', text: `${content.length} 字` })),
+            h('span', { class: 'st-cp-wb-entry__chars', text: `${content.length} 字 · ≈ ${msgTokens} tokens` })),
           h('div', { class: 'st-cp-insp-block__body', text: content }));
       }));
   }
@@ -6365,6 +6411,7 @@ export function createCyberPhoneUI(callbacks) {
       const isIsolated = !vm.prefs.injectMainContext || mci.pausedByIsolation === true;
       const hasText = !isIsolated && !!(mci.active && str(mci.text).trim());
       const shownChars = isIsolated ? 0 : mci.charCount;
+      const shownTokens = isIsolated || !hasText ? 0 : approxUiTokenCount(mci.text, mci.tokenCount);
       rows.push(
         h('div', { class: 'st-cp-insp-meta' },
           h('span', {
@@ -6372,7 +6419,7 @@ export function createCyberPhoneUI(callbacks) {
             text: isIsolated ? '测试隔离中 · 0 字注入' : (hasText ? '实时生效中' : '当前为空（零 Token）'),
           }),
           h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: mci.positionLabel || '主聊天上下文' }),
-          h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: `${shownChars} 字` })),
+          h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--role', text: `${shownChars} 字 · ≈ ${shownTokens} tokens` })),
         h('div', { class: 'st-cp-insp-note', text: `注入键：${mci.key} · 严格防天眼：仅含角色合理已知的线上公开近况，零 XML/JSON 协议代码，绝不泄露匿名小号、锁推、他人私聊与 AI 助手记录。` }),
         h('div', {
           class: 'st-cp-insp-code',
@@ -6455,14 +6502,16 @@ export function createCyberPhoneUI(callbacks) {
       if (ui.pending.inspect && !res) {
         rows.push(h('div', { class: 'st-cp-testline st-cp-testline--pending', role: 'status' }, h('span', { class: 'st-cp-spinner', 'aria-hidden': 'true' }), '正在实时拼装该按钮将发出的提示词…'));
       } else if (res) {
+        const previewTokens = approxMessagesTokenCount(res.orderedPrompts, res.totalTokens);
         rows.push(
           h('div', { class: 'st-cp-insp-summary' },
             res.actionLabel ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '动作：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.actionLabel })) : null,
             res.routeSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '算力路由：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.routeSummary })) : null,
             res.memorySummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '记忆与历史：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.memorySummary })) : null,
+            res.slotSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '接口 Token：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.slotSummary })) : null,
             res.worldbookSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '世界书：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.worldbookSummary })) : null,
             res.presetSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '线上预设：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.presetSummary })) : null,
-            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${res.totalChars} 字 · ${res.orderedPrompts.length} 段消息` }))),
+            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${res.totalChars} 字（≈ ${previewTokens} tokens）· ${res.orderedPrompts.length} 段消息` }))),
           renderOrderedPromptBlocks(res.orderedPrompts),
           h('div', { class: 'st-cp-row st-cp-row--actions' },
             h('span', { class: 'st-cp-row__desc', text: '已自动完成敏感字段脱敏' }),
@@ -6481,12 +6530,14 @@ export function createCyberPhoneUI(callbacks) {
       if (!last || !last.orderedPrompts || !last.orderedPrompts.length) {
         rows.push(h('div', { class: 'st-cp-wb-empty', text: '本次会话还没有点过生成或刷新按钮。去任意 App 刷一次动态或发条消息，这里就会完整记录实际发出的提示词。' }));
       } else {
+        const lastTokens = approxMessagesTokenCount(last.orderedPrompts, last.totalTokens);
         rows.push(
           h('div', { class: 'st-cp-insp-summary' },
             last.timestamp ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '发送时间：' }), h('span', { class: 'st-cp-insp-summary__v', text: last.timestamp })) : null,
             last.label ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '触发动作：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${last.label}${last.appId ? ` (${last.appId})` : ''}` })) : null,
             last.routeSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '算力路由：' }), h('span', { class: 'st-cp-insp-summary__v', text: last.routeSummary })) : null,
-            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${last.totalChars} 字 · ${last.orderedPrompts.length} 段消息` }))),
+            last.slotSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '接口 Token：' }), h('span', { class: 'st-cp-insp-summary__v', text: last.slotSummary })) : null,
+            h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${last.totalChars} 字（≈ ${lastTokens} tokens）· ${last.orderedPrompts.length} 段消息` }))),
           renderOrderedPromptBlocks(last.orderedPrompts),
           h('div', { class: 'st-cp-row st-cp-row--actions' },
             h('span', { class: 'st-cp-row__desc', text: '最近一次后台请求实发记录（已脱敏）' }),
@@ -6583,6 +6634,7 @@ export function createCyberPhoneUI(callbacks) {
         h('div', { class: 'st-cp-insp-meta' },
           statusBadge('柏宝书', ms.baibaiDetected, ms.baibaiDetected ? '已就绪' : '未检出'),
           statusBadge('Horae', ms.horaeEnabled, ms.horaeEnabled ? '已就绪' : (ms.horaeDetected ? '已装未启' : '未检出')),
+          statusBadge('龙血玄黄', ms.shujukuDetected, ms.shujukuActive ? `已就绪(${ms.shujukuNonEmptyCount}表)` : (ms.shujukuDetected ? '已装空表' : '未检出')),
           statusBadge('注入池/表格', ms.extPromptCount > 0, ms.extPromptCount > 0 ? `${ms.extPromptCount} 项` : '空'),
           statusBadge('聊天变量', ms.chatVarCount > 0, ms.chatVarCount > 0 ? `${ms.chatVarCount} 项` : '空'),
           statusBadge('当前聊天', ms.totalChatFloors > 0, `${ms.totalChatFloors} 层`))),
@@ -6608,6 +6660,13 @@ export function createCyberPhoneUI(callbacks) {
         'Horae 时间轴与自定义表格',
         switchEl(mc.enableHorae, '适配 Horae 记忆', (next) => saveMemoryPatch({ enableHorae: next }), 'mem-horae'),
         '只读提取剧情时间、当前场景/服装/情绪/好感、历史事件轴及第一楼自定义记忆表格。',
+      ),
+      row(
+        '龙血玄黄·数据库 (shujuku / ACU)',
+        switchEl(mc.enableShujuku, '适配龙血玄黄数据库', (next) => saveMemoryPatch({ enableShujuku: next }), 'mem-shujuku'),
+        ms.shujukuSheetNames && ms.shujukuSheetNames.length
+          ? `当前可读表：${ms.shujukuSheetNames.join('、')}（支持 {{cp_shujuku}} 全表、纪要/人物分表及 {{cp_shujuku_sheet::表名}} 按表点菜）`
+          : '只读读取 window.AutoCardUpdaterAPI 实时合并表格（大纲/纪要/重要角色/自定义表），不改表、不触发自动填表。',
       ),
       row(
         '酒馆注入池（总结 / 向量 / 记忆表格数据库）',

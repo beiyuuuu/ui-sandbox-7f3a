@@ -1,3 +1,5 @@
+import { estimateTokenCount } from './memory-bridge.js';
+
 export const PRESET_SCOPE_IDS = ['global', 'weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
@@ -222,6 +224,9 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
   return 'before';
 }
 
+const MARKER_CP_IDENTIFIER_RE =
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,2})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
+
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
   const byId = new Map();
@@ -250,7 +255,7 @@ function extractEntriesFromStandardPrompts(parsed) {
 
       const prompt = byId.get(identifier);
       let rawContent = typeof prompt.content === 'string' ? prompt.content : '';
-      if (!rawContent.trim() && /^cp_(?:(?:chat_)?history(?:_turns)?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i.test(identifier)) {
+      if (!rawContent.trim() && MARKER_CP_IDENTIFIER_RE.test(identifier)) {
         rawContent = `{{${identifier}}}`;
       }
       if (prompt.marker === true && !rawContent.trim()) continue;
@@ -297,7 +302,7 @@ function extractEntriesFromStandardPrompts(parsed) {
     if (!isPlainObject(prompt)) continue;
     const rawId = clampString(String(prompt.identifier ?? prompt.uid ?? prompt.id ?? `prompt_${i}`), 80, `prompt_${i}`);
     let rawContent = typeof prompt.content === 'string' ? prompt.content : '';
-    if (!rawContent.trim() && /^cp_(?:(?:chat_)?history(?:_turns)?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i.test(rawId)) {
+    if (!rawContent.trim() && MARKER_CP_IDENTIFIER_RE.test(rawId)) {
       rawContent = `{{${rawId}}}`;
     }
     if (prompt.marker === true && !rawContent.trim()) continue;
@@ -581,7 +586,8 @@ export function buildPresetsViewModel(presetsState) {
             importedAt: preset.importedAt,
             sampling: { ...preset.sampling },
             entries: preset.entries.map((entry) => {
-              const singleLine = String(entry.content || '').replace(/\s+/g, ' ').trim();
+              const rawStr = String(entry.content || '');
+              const singleLine = rawStr.replace(/\s+/g, ' ').trim();
               const contentPreview = singleLine.length > 100 ? `${singleLine.slice(0, 100)}…` : singleLine;
               return {
                 uid: entry.uid,
@@ -591,7 +597,8 @@ export function buildPresetsViewModel(presetsState) {
                 position: entry.position,
                 enabled: Boolean(entry.enabled),
                 contentPreview,
-                charCount: String(entry.content || '').length,
+                charCount: rawStr.length,
+                hasDynamicSlots: ANY_CP_SLOT_RE.test(rawStr),
               };
             }),
           }
@@ -612,13 +619,14 @@ function substituteMacros(content, charName, userName) {
 const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,2}))?\s*\}\}/gi;
 const NO_HISTORY_SLOT_RE = /\{\{\s*cp_no_history\s*\}\}/gi;
 const MEMORY_SLOT_RE =
-  /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
+  /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
+const SHUJUKU_SLOT_RE = /\{\{\s*cp_(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?\s*\}\}/gi;
 const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
 const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}\s*$/i;
-const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::\d{1,2})?\s*\}\}/i;
+const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
 /**
  * Inspects the active online preset for `appId` so callers know whether the preset
@@ -634,6 +642,7 @@ export function inspectPresetSlots(presetsState, appId) {
     suppressesHistory: false,
     maxRequestedHistoryDepth: 0,
     usesMemorySlot: false,
+    usesShujukuSlot: false,
     suppressesMemory: false,
     usesWorldbookSlot: false,
     usesContactsSlot: false,
@@ -669,7 +678,11 @@ export function inspectPresetSlots(presetsState, appId) {
     MEMORY_SLOT_RE.lastIndex = 0;
     while ((mm = MEMORY_SLOT_RE.exec(txt)) !== null) {
       info.usesMemorySlot = true;
-      slotSet.add(mm[0].replace(/\s+/g, ''));
+      slotSet.add(mm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
+    }
+    SHUJUKU_SLOT_RE.lastIndex = 0;
+    if (SHUJUKU_SLOT_RE.test(txt)) {
+      info.usesShujukuSlot = true;
     }
     NO_MEMORY_SLOT_RE.lastIndex = 0;
     if (NO_MEMORY_SLOT_RE.test(txt)) {
@@ -697,42 +710,216 @@ export function inspectPresetSlots(presetsState, appId) {
   return info;
 }
 
-function expandPresetSlotTokens(rawContent, memorySnapshot) {
+function normalizeSlotBadge(rawMatch) {
+  return String(rawMatch || '')
+    .trim()
+    .replace(/^\{\{\s*/, '{{')
+    .replace(/\s*\}\}$/, '}}');
+}
+
+function createSlotStatsRecorder() {
+  const tally = new Map();
+  function record(slotLabel, expandedText, { isAuto = false, isControl = false } = {}) {
+    const key = String(slotLabel || '').trim();
+    if (!key) return;
+    const val = String(expandedText || '');
+    const chars = val.length;
+    const tokens = chars > 0 ? estimateTokenCount(val) : 0;
+    if (tally.has(key)) {
+      const cur = tally.get(key);
+      cur.chars += chars;
+      cur.tokens += tokens;
+      cur.filled = cur.filled || chars > 0;
+    } else {
+      tally.set(key, {
+        slot: key,
+        chars,
+        tokens,
+        filled: chars > 0,
+        isAuto: Boolean(isAuto),
+        isControl: Boolean(isControl),
+      });
+    }
+  }
+  function finalize() {
+    const items = [...tally.values()];
+    let totalChars = 0;
+    let totalTokens = 0;
+    for (const item of items) {
+      if (item.isControl) continue;
+      totalChars += item.chars;
+      totalTokens += item.tokens;
+    }
+    return {
+      totalChars,
+      totalTokens,
+      items,
+    };
+  }
+  return { record, finalize };
+}
+
+export function formatSlotTokenSummary(slotStats) {
+  if (!isPlainObject(slotStats) || !Array.isArray(slotStats.items) || slotStats.items.length === 0) {
+    return '未使用动态接口（0 字 / 0 tokens）';
+  }
+  const valueItems = slotStats.items.filter((it) => it && !it.isControl);
+  const controlItems = slotStats.items.filter((it) => it && it.isControl);
+
+  if (valueItems.length === 0 && controlItems.length > 0) {
+    return `已显式屏蔽动态注入（${controlItems.map((c) => c.slot).join(' ')} · 0 tokens）`;
+  }
+
+  const details = valueItems.map((it) => (
+    it.filled
+      ? `${it.slot} ${it.chars}字(≈${it.tokens}t)`
+      : `${it.slot} 0字(当前无数据)`
+  ));
+  if (controlItems.length > 0) {
+    details.push(...controlItems.map((c) => `${c.slot}(已屏蔽)`));
+  }
+
+  if (slotStats.totalChars > 0) {
+    return `已计入总规模：共 ${slotStats.totalChars} 字（≈ ${slotStats.totalTokens} tokens）｜ ${details.join(' · ')}`;
+  }
+  return `已扫描接口但当前实填 0 字（0 tokens，当前聊天暂无对应历史或记忆数据）｜ ${details.join(' · ')}`;
+}
+
+function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot) {
   if (!memorySnapshot) return String(rawContent || '');
   let out = String(rawContent || '');
+  const record = typeof recordSlot === 'function' ? recordSlot : () => {};
 
-  out = out.replace(/\{\{\s*cp_no_history\s*\}\}/gi, '');
-  out = out.replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
-
-  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?\s*\}\}/gi, (_m, depthStr) => {
-    const d = depthStr !== undefined ? Number(depthStr) : undefined;
-    return memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+  out = out.replace(/\{\{\s*cp_no_history\s*\}\}/gi, () => {
+    record('{{cp_no_history}}', '', { isControl: true });
+    return '';
   });
-  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}/gi, (_m, depthStr) => {
-    const d = depthStr !== undefined ? Number(depthStr) : undefined;
-    return memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+  out = out.replace(/\{\{\s*cp_no_memory\s*\}\}/gi, () => {
+    record('{{cp_no_memory}}', '', { isControl: true });
+    return '';
   });
 
-  out = out.replace(/\{\{\s*cp_(?:all_)?memory\s*\}\}/gi, () => memorySnapshot.combinedMemoryText || '');
-  out = out.replace(/\{\{\s*cp_baibai\s*\}\}/gi, () => memorySnapshot.baibai?.fullText || '');
-  out = out.replace(/\{\{\s*cp_baibai_state\s*\}\}/gi, () => memorySnapshot.baibai?.stateText || '');
-  out = out.replace(/\{\{\s*cp_baibai_npcs\s*\}\}/gi, () => memorySnapshot.baibai?.npcsText || '');
-  out = out.replace(/\{\{\s*cp_baibai_history\s*\}\}/gi, () => memorySnapshot.baibai?.historyText || '');
-  out = out.replace(/\{\{\s*cp_horae\s*\}\}/gi, () => memorySnapshot.horae?.fullText || '');
-  out = out.replace(/\{\{\s*cp_horae_state\s*\}\}/gi, () => memorySnapshot.horae?.stateText || '');
-  out = out.replace(/\{\{\s*cp_horae_events\s*\}\}/gi, () => memorySnapshot.horae?.eventsText || '');
-  out = out.replace(/\{\{\s*cp_(?:tables|ext_prompts)\s*\}\}/gi, () => memorySnapshot.extPrompts?.text || '');
-  out = out.replace(/\{\{\s*cp_vars\s*\}\}/gi, () => memorySnapshot.chatVars?.text || '');
-  out = out.replace(/\{\{\s*cp_custom_macro\s*\}\}/gi, () => memorySnapshot.customMacro?.text || '');
-  out = out.replace(/\{\{\s*cp_persona\s*\}\}/gi, () => memorySnapshot.userPersona || '');
-  out = out.replace(/\{\{\s*cp_worldbook\s*\}\}/gi, () => memorySnapshot.worldbookText || '');
-  out = out.replace(/\{\{\s*cp_contacts\s*\}\}/gi, () => memorySnapshot.contactsSummary || '');
+  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?\s*\}\}/gi, (m, depthStr) => {
+    const d = depthStr !== undefined ? Number(depthStr) : undefined;
+    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}/gi, (m, depthStr) => {
+    const d = depthStr !== undefined ? Number(depthStr) : undefined;
+    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+
+  out = out.replace(/\{\{\s*cp_(?:all_)?memory\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.combinedMemoryText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_baibai\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.baibai?.fullText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_baibai_state\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.baibai?.stateText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_baibai_npcs\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.baibai?.npcsText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_baibai_history\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.baibai?.historyText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_horae\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.horae?.fullText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_horae_state\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.horae?.stateText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_horae_events\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.horae?.eventsText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_(?:shujuku|acu)\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.shujuku?.fullText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_(?:shujuku|acu)_(?:summary|outline)\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.shujuku?.summaryText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_(?:shujuku|acu)_chars\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.shujuku?.charsText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_(?:shujuku|acu)_sheet::([^}]+)\}\}/gi, (m, queryRaw) => {
+    const q = String(queryRaw || '').trim();
+    const val = typeof memorySnapshot.shujuku?.getSheetText === 'function'
+      ? memorySnapshot.shujuku.getSheetText(q)
+      : '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_ext_prompts\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.extPrompts?.text || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_tables\s*\}\}/gi, (m) => {
+    // Avoid duplicating shujuku tables if the same preset also calls {{cp_shujuku*}} explicitly
+    const val = slotInfo?.usesShujukuSlot
+      ? (memorySnapshot.extPrompts?.text || '')
+      : (memorySnapshot.combinedTablesText ?? memorySnapshot.extPrompts?.text ?? '');
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_vars\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.chatVars?.text || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_custom_macro\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.customMacro?.text || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_persona\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.userPersona || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_worldbook\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.worldbookText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_contacts\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.contactsSummary || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
 
   return out;
 }
 
-function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInfo) {
+function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInfo, recordSlot) {
   if (!memorySnapshot) return basePrompts;
+  const record = typeof recordSlot === 'function' ? recordSlot : () => {};
   const autoBlocks = [];
   if (
     !slotInfo.usesMemorySlot
@@ -740,6 +927,7 @@ function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInf
     && memorySnapshot.autoInjectWhenNoSlot
     && memorySnapshot.combinedMemoryText
   ) {
+    record('自动记忆注入', memorySnapshot.combinedMemoryText, { isAuto: true });
     autoBlocks.push({ role: 'system', content: memorySnapshot.combinedMemoryText });
   }
   if (
@@ -747,6 +935,7 @@ function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInf
     && !slotInfo.suppressesHistory
     && memorySnapshot.defaultHistoryBlockText
   ) {
+    record(`自动历史(${memorySnapshot.defaultHistoryFloorsCount}层)`, memorySnapshot.defaultHistoryBlockText, { isAuto: true });
     autoBlocks.push({ role: 'system', content: memorySnapshot.defaultHistoryBlockText });
   }
   if (autoBlocks.length === 0) return basePrompts;
@@ -771,17 +960,21 @@ export function applyOnlinePresetToOrderedPrompts(
       }))
     : [];
 
+  const slotRecorder = createSlotStatsRecorder();
   const slotInfo = inspectPresetSlots(presetsState, appId);
-  const basePrompts = injectAutoMemoryAndHistoryIntoBase(rawBasePrompts, memorySnapshot, slotInfo);
+  const basePrompts = injectAutoMemoryAndHistoryIntoBase(rawBasePrompts, memorySnapshot, slotInfo, slotRecorder.record);
 
   const effective = resolveEffectiveOnlinePreset(presetsState, appId);
   if (effective.source === 'none' || !effective.preset) {
+    const slotStats = slotRecorder.finalize();
     return {
       orderedPrompts: basePrompts,
       sampling: null,
       effectiveSource: 'none',
       presetName: '',
       slotInfo,
+      slotStats,
+      slotSummary: formatSlotTokenSummary(slotStats),
     };
   }
 
@@ -802,10 +995,12 @@ export function applyOnlinePresetToOrderedPrompts(
     // Special multi-turn expansion when an entry is purely `{{cp_history_turns}}` or `{{cp_history_turns::N}}`
     const pureTurnsMatch = memorySnapshot ? PURE_HISTORY_TURNS_RE.exec(entry.content) : null;
     if (pureTurnsMatch) {
+      const slotBadge = normalizeSlotBadge(pureTurnsMatch[0]);
       const overrideDepth = pureTurnsMatch[1] !== undefined ? Number(pureTurnsMatch[1]) : undefined;
       const turns = typeof memorySnapshot.getHistoryTurns === 'function'
         ? memorySnapshot.getHistoryTurns(overrideDepth)
         : [];
+      const insertedTurnParts = [];
       for (const turn of turns) {
         if (!turn || !turn.content || injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
         const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
@@ -813,13 +1008,17 @@ export function applyOnlinePresetToOrderedPrompts(
           ? turn.content
           : `${turn.content.slice(0, Math.max(24, remaining - 1))}…`;
         injectedChars += clipped.length;
+        insertedTurnParts.push(clipped);
         targetBucket.push({ role: sanitizeRole(turn.role), content: clipped });
       }
+      slotRecorder.record(slotBadge, insertedTurnParts.join('\n\n'));
       continue;
     }
 
     const hadSlotToken = ANY_CP_SLOT_RE.test(entry.content);
-    let expanded = memorySnapshot ? expandPresetSlotTokens(entry.content, memorySnapshot) : entry.content;
+    let expanded = memorySnapshot
+      ? expandPresetSlotTokens(entry.content, memorySnapshot, slotInfo, slotRecorder.record)
+      : entry.content;
     expanded = substituteMacros(expanded, charName, userName);
     if (memorySnapshot && typeof memorySnapshot.expandHostMacros === 'function') {
       expanded = memorySnapshot.expandHostMacros(expanded);
@@ -838,6 +1037,9 @@ export function applyOnlinePresetToOrderedPrompts(
     targetBucket.push({ role: sanitizeRole(entry.role), content: clipped });
   }
 
+  const slotStats = slotRecorder.finalize();
+  const slotSummary = formatSlotTokenSummary(slotStats);
+
   if (beforeMsgs.length === 0 && afterMsgs.length === 0 && !hadEnabledPresetAttempt) {
     return {
       orderedPrompts: basePrompts,
@@ -845,6 +1047,8 @@ export function applyOnlinePresetToOrderedPrompts(
       effectiveSource: effective.source,
       presetName: effective.preset.name,
       slotInfo,
+      slotStats,
+      slotSummary,
     };
   }
 
@@ -855,6 +1059,8 @@ export function applyOnlinePresetToOrderedPrompts(
       effectiveSource: effective.source,
       presetName: effective.preset.name,
       slotInfo,
+      slotStats,
+      slotSummary,
     };
   }
 
@@ -881,6 +1087,8 @@ export function applyOnlinePresetToOrderedPrompts(
     effectiveSource: effective.source,
     presetName: effective.preset.name,
     slotInfo,
+    slotStats,
+    slotSummary,
   };
 }
 

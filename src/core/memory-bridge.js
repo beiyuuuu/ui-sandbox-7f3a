@@ -31,7 +31,11 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_horae}}', label: 'Horae 全部记忆（剧情时间/场景/好感 + 事件轴 + 自定义表格）', group: 'plugin' },
   { token: '{{cp_horae_state}}', label: '仅 Horae 当前状态（时间/地点/在场人物/服装/情绪/好感/物品）', group: 'plugin' },
   { token: '{{cp_horae_events}}', label: '仅 Horae 历史事件与自定义记忆表格', group: 'plugin' },
-  { token: '{{cp_tables}}', label: '酒馆注入池记忆与表格数据库（总结 / 向量库 / 记忆增强表格等）', group: 'plugin' },
+  { token: '{{cp_shujuku}}', label: '龙血玄黄·数据库全部已启用表格（自动跳过 row_id 与禁入世界书表）', group: 'plugin' },
+  { token: '{{cp_shujuku_summary}}', label: '仅龙血玄黄「纪要表 / 总结表 / 总体大纲」（适合微博/X/论坛省 Token）', group: 'plugin' },
+  { token: '{{cp_shujuku_chars}}', label: '仅龙血玄黄「重要角色表 / 重要人物表 / 主角信息」（适合私聊/朋友圈）', group: 'plugin' },
+  { token: '{{cp_shujuku_sheet::重要角色表}}', label: '按表名精准点菜（把表名改成任意表，多张表可用逗号分隔）', group: 'plugin' },
+  { token: '{{cp_tables}}', label: '酒馆注入池 + 数据库表格汇总（总结 / 向量库 / 记忆增强 / 龙血玄黄）', group: 'plugin' },
   { token: '{{cp_vars}}', label: '酒馆助手 / MVU 聊天变量数据库', group: 'plugin' },
   { token: '{{cp_custom_macro}}', label: '设置中填写的附加记忆宏模板展开结果', group: 'plugin' },
   { token: '{{cp_worldbook}}', label: '当前 App 在小手机挂载的世界书命中文本', group: 'context' },
@@ -92,12 +96,64 @@ function smartHeadTailClip(text, budget) {
   return `${s.slice(0, headLen).trimEnd()}${marker}${s.slice(s.length - tailLen).trimStart()}`;
 }
 
+export function estimateTokenCount(rawText) {
+  const s = String(rawText || '');
+  if (!s) return 0;
+  let cjkCount = 0;
+  let asciiAlnumCount = 0;
+  let whitespaceCount = 0;
+  let symbolCount = 0;
+
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff)
+      || (code >= 0x3400 && code <= 0x4dbf)
+      || (code >= 0x3000 && code <= 0x30ff)
+      || (code >= 0xac00 && code <= 0xd7af)
+      || (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjkCount += 1;
+    } else if (
+      (code >= 0x30 && code <= 0x39)
+      || (code >= 0x41 && code <= 0x5a)
+      || (code >= 0x61 && code <= 0x7a)
+    ) {
+      asciiAlnumCount += 1;
+    } else if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
+      whitespaceCount += 1;
+    } else {
+      symbolCount += 1;
+    }
+  }
+
+  // Calibrated mixed CJK + English/protocol heuristic across cl100k/o200k/Claude/Gemini/DeepSeek
+  const rawEstimate = (cjkCount * 0.85)
+    + (asciiAlnumCount * 0.27)
+    + (whitespaceCount * 0.08)
+    + (symbolCount * 0.45);
+  return Math.max(1, Math.round(rawEstimate));
+}
+
+export function estimateMessagesTokenCount(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  let sum = 0;
+  for (const msg of messages) {
+    const content = typeof msg?.content === 'string' ? msg.content : '';
+    if (!content) continue;
+    // +4 accounts for standard ChatML message role/delimiter framing overhead
+    sum += estimateTokenCount(content) + 4;
+  }
+  return sum;
+}
+
 export function createDefaultMemoryConfig() {
   return {
     historyDepth: DEFAULT_HISTORY_DEPTH,
     maxHistoryChars: DEFAULT_MAX_HISTORY_CHARS,
     enableBaiBai: true,
     enableHorae: true,
+    enableShujuku: true,
     enableExtPrompts: true,
     enableChatVars: true,
     customMacroTemplate: '',
@@ -113,6 +169,7 @@ export function sanitizeMemoryConfig(raw) {
     maxHistoryChars: clampInt(raw.maxHistoryChars, 400, 24000, defaults.maxHistoryChars),
     enableBaiBai: raw.enableBaiBai !== false,
     enableHorae: raw.enableHorae !== false,
+    enableShujuku: raw.enableShujuku !== false,
     enableExtPrompts: raw.enableExtPrompts !== false,
     enableChatVars: raw.enableChatVars !== false,
     customMacroTemplate: redactSecrets(typeof raw.customMacroTemplate === 'string' ? raw.customMacroTemplate : '')
@@ -767,6 +824,281 @@ export function extractChatVariablesMemory({ context = null, tavernHelper = null
 }
 
 /**
+ * Adapter 4b: 龙血玄黄·数据库 (`AlbusKen/shujuku` / `window.AutoCardUpdaterAPI` Read-Only API).
+ * Purely calls synchronous `exportTableAsJson()` & `getTableHistoryContext()` without mutating tables
+ * or triggering worldbook writes / auto-fill tasks.
+ */
+function resolveShujukuApi(globalObj = globalThis) {
+  if (globalObj?.AutoCardUpdaterAPI && typeof globalObj.AutoCardUpdaterAPI.exportTableAsJson === 'function') {
+    return globalObj.AutoCardUpdaterAPI;
+  }
+  try {
+    const topWin = globalObj?.top;
+    if (topWin && topWin !== globalObj && topWin.AutoCardUpdaterAPI && typeof topWin.AutoCardUpdaterAPI.exportTableAsJson === 'function') {
+      return topWin.AutoCardUpdaterAPI;
+    }
+  } catch {
+    // Ignore cross-origin top window access errors
+  }
+  return null;
+}
+
+function parseDdlInfoForSheet(ddlRaw) {
+  const ddl = String(ddlRaw || '').trim();
+  if (!ddl) return { sqlTableName: '', physicalCols: [] };
+  const tableMatch = ddl.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`[]?([A-Za-z0-9_]+)["`\]]?\s*\(/i);
+  const sqlTableName = tableMatch ? tableMatch[1].trim() : '';
+  const openIdx = ddl.indexOf('(');
+  const closeIdx = ddl.lastIndexOf(')');
+  if (openIdx < 0 || closeIdx <= openIdx) return { sqlTableName, physicalCols: [] };
+
+  const body = ddl.slice(openIdx + 1, closeIdx);
+  const physicalCols = [];
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.replace(/--.*$/, '').trim().replace(/,\s*$/, '');
+    if (!line) continue;
+    if (/^(?:PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY|CONSTRAINT)\b/i.test(line)) continue;
+    const colMatch = line.match(/^["`[]?([A-Za-z0-9_]+)["`\]]?\s+/);
+    if (colMatch) {
+      physicalCols.push(colMatch[1]);
+    }
+  }
+  return { sqlTableName, physicalCols };
+}
+
+function normalizeSheetMatchKey(strVal) {
+  return String(strVal || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_·\-—()（）【】[\]「」『』]/g, '');
+}
+
+function isShujukuSummaryTableName(name) {
+  return /(?:纪要|总结|大纲|编年|事件日志|大事记|chronicle|summary|outline)/i.test(String(name || ''));
+}
+
+function isShujukuCharacterTableName(name) {
+  return /(?:人物|角色|主角|人脉|好感|关系|羁绊|社交|感情|npc|character|protagonist|person)/i.test(String(name || ''));
+}
+
+function escapeMarkdownCell(cell, maxLen = 220) {
+  if (cell === null || cell === undefined) return '';
+  const raw = typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean'
+    ? String(cell)
+    : formatCompactValue(cell, maxLen);
+  return redactSecrets(raw)
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\|/g, '｜')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatShujukuSheetMarkdown(sheet, { maxRows = 24, maxCellLen = 220 } = {}) {
+  if (!isPlainObject(sheet) || !Array.isArray(sheet.content) || sheet.content.length === 0) {
+    return null;
+  }
+  const sheetName = redactSecrets(String(sheet.name || sheet.uid || '未命名表').trim()).slice(0, 60) || '未命名表';
+  const headerRow = Array.isArray(sheet.content[0]) ? sheet.content[0] : [];
+  let dataRows = sheet.content.slice(1).filter((r) => Array.isArray(r));
+  if (dataRows.length === 0 && Array.isArray(sheet.seedRows) && sheet.seedRows.length > 0) {
+    dataRows = sheet.seedRows.filter((r) => Array.isArray(r));
+  }
+  // Skip completely empty rows
+  dataRows = dataRows.filter((row) => row.some((cell, idx) => idx > 0 && cell !== null && cell !== undefined && String(cell).trim() !== ''));
+  if (dataRows.length === 0) return null;
+
+  const { sqlTableName, physicalCols } = parseDdlInfoForSheet(sheet.sourceData?.ddl);
+  const hiddenSet = new Set(
+    (Array.isArray(sheet.sourceData?.hiddenPhysicalColumns) ? sheet.sourceData.hiddenPhysicalColumns : [])
+      .map((c) => String(c || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  // In shujuku (ACU), column 0 is always row_id / null internal primary key (`sourceIndex > 0`).
+  // If a custom table doesn't put row_id at index 0, only skip index 0 when it is null/empty/row_id.
+  const firstHeaderStr = String(headerRow[0] ?? '').trim().toLowerCase();
+  const skipColZero = headerRow.length > 1 && (
+    headerRow[0] === null
+    || firstHeaderStr === ''
+    || firstHeaderStr === 'row_id'
+    || firstHeaderStr === 'rowid'
+    || String(sheet.uid || '').startsWith('sheet_')
+  );
+
+  const visibleCols = [];
+  for (let colIdx = 0; colIdx < headerRow.length; colIdx += 1) {
+    if (colIdx === 0 && skipColZero) continue;
+    const physName = physicalCols.length === headerRow.length
+      ? String(physicalCols[colIdx] || '').toLowerCase()
+      : '';
+    if (physName && hiddenSet.has(physName)) continue;
+    const headerLabel = escapeMarkdownCell(headerRow[colIdx] ?? `列${colIdx}`, 48) || `列${colIdx}`;
+    visibleCols.push({ colIdx, headerLabel });
+  }
+  if (visibleCols.length === 0) return null;
+
+  const isChronicle = isShujukuSummaryTableName(sheetName);
+  const cellBudget = isChronicle ? Math.max(maxCellLen, 360) : maxCellLen;
+  const rowLimit = isChronicle ? Math.min(maxRows, 18) : maxRows;
+  // Take latest rows so recent chronicle events / newly met characters are never truncated off
+  const slicedRows = dataRows.length > rowLimit ? dataRows.slice(-rowLimit) : dataRows;
+  const omittedCount = dataRows.length - slicedRows.length;
+
+  const lines = [`### 【${sheetName}】${omittedCount > 0 ? `（最近 ${slicedRows.length}/${dataRows.length} 条）` : ''}`];
+  lines.push(`| ${visibleCols.map((c) => c.headerLabel).join(' | ')} |`);
+  lines.push(`| ${visibleCols.map(() => '---').join(' | ')} |`);
+  for (const row of slicedRows) {
+    const cells = visibleCols.map((c) => escapeMarkdownCell(row[c.colIdx], cellBudget));
+    lines.push(`| ${cells.join(' | ')} |`);
+  }
+
+  const aliases = Array.isArray(sheet.sourceData?.tableAliases)
+    ? sheet.sourceData.tableAliases.map((a) => String(a || '').trim()).filter(Boolean)
+    : [];
+
+  return {
+    uid: String(sheet.uid || ''),
+    name: sheetName,
+    sqlTableName,
+    aliases,
+    rowCount: dataRows.length,
+    injectIntoWorldbook: sheet.exportConfig?.injectIntoWorldbook !== false,
+    isSummary: isChronicle,
+    isChars: isShujukuCharacterTableName(sheetName),
+    markdown: lines.join('\n'),
+  };
+}
+
+export function extractShujukuMemory({ globalObj = globalThis } = {}) {
+  const empty = {
+    detected: false,
+    active: false,
+    sheetCount: 0,
+    nonEmptySheetCount: 0,
+    sheetNames: [],
+    nonEmptySheetNames: [],
+    summaryText: '',
+    charsText: '',
+    fullText: '',
+    getSheetText: () => '',
+  };
+
+  const api = resolveShujukuApi(globalObj);
+  if (!api) return empty;
+
+  try {
+    const rawTableData = api.exportTableAsJson();
+    if (!isPlainObject(rawTableData)) {
+      return { ...empty, detected: true };
+    }
+
+    const candidateEntries = Object.entries(rawTableData)
+      .filter(([key, val]) => key !== 'mate' && isPlainObject(val) && (key.startsWith('sheet_') || Array.isArray(val.content)))
+      .sort((a, b) => {
+        const orderA = Number.isFinite(Number(a[1]?.orderNo)) ? Number(a[1].orderNo) : 9999;
+        const orderB = Number.isFinite(Number(b[1]?.orderNo)) ? Number(b[1].orderNo) : 9999;
+        return orderA - orderB;
+      });
+
+    const allSheetNames = [];
+    const formattedSheets = [];
+
+    for (const [sheetKey, rawSheet] of candidateEntries) {
+      const displayName = redactSecrets(String(rawSheet?.name || sheetKey).trim()).slice(0, 60);
+      if (displayName) allSheetNames.push(displayName);
+      const formatted = formatShujukuSheetMarkdown({
+        ...rawSheet,
+        uid: rawSheet?.uid || sheetKey,
+      });
+      if (formatted) {
+        formattedSheets.push({ ...formatted, sheetKey });
+      }
+    }
+
+    const exportableSheets = formattedSheets.filter((s) => s.injectIntoWorldbook);
+    const summarySheets = exportableSheets.filter((s) => s.isSummary);
+    const charSheets = exportableSheets.filter((s) => s.isChars);
+
+    const fullText = exportableSheets.length > 0
+      ? clampText(
+          `[龙血玄黄·数据库（实时表格同步）]\n${exportableSheets.map((s) => s.markdown).join('\n\n')}`,
+          MAX_MEMORY_SECTION_CHARS
+        )
+      : '';
+
+    const summaryText = summarySheets.length > 0
+      ? clampText(
+          `[龙血玄黄·数据库 · 剧情大纲与纪要]\n${summarySheets.map((s) => s.markdown).join('\n\n')}`,
+          4200
+        )
+      : '';
+
+    const charsText = charSheets.length > 0
+      ? clampText(
+          `[龙血玄黄·数据库 · 角色与人物档案]\n${charSheets.map((s) => s.markdown).join('\n\n')}`,
+          4200
+        )
+      : '';
+
+    const getSheetText = (rawQuery) => {
+      const queryStr = String(rawQuery || '').trim();
+      if (!queryStr || formattedSheets.length === 0) return '';
+      const requestedTargets = queryStr
+        .split(/[,，、;|｜]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (requestedTargets.length === 0) return '';
+
+      const matched = [];
+      const seenKeys = new Set();
+
+      for (const target of requestedTargets) {
+        const normTarget = normalizeSheetMatchKey(target);
+        if (!normTarget) continue;
+        for (const sheet of formattedSheets) {
+          if (seenKeys.has(sheet.sheetKey)) continue;
+          const candidates = [
+            sheet.name,
+            sheet.sheetKey,
+            sheet.uid,
+            sheet.sqlTableName,
+            ...sheet.aliases,
+          ].map(normalizeSheetMatchKey).filter(Boolean);
+
+          const hit = candidates.some((c) => c === normTarget)
+            || (normTarget.length >= 2 && normalizeSheetMatchKey(sheet.name).includes(normTarget));
+          if (hit) {
+            seenKeys.add(sheet.sheetKey);
+            matched.push(sheet);
+          }
+        }
+      }
+
+      if (matched.length === 0) return '';
+      return clampText(
+        `[龙血玄黄·数据库 · 指定表格]\n${matched.map((s) => s.markdown).join('\n\n')}`,
+        MAX_MEMORY_SECTION_CHARS
+      );
+    };
+
+    return {
+      detected: true,
+      active: Boolean(fullText || formattedSheets.length > 0),
+      sheetCount: allSheetNames.length,
+      nonEmptySheetCount: formattedSheets.length,
+      sheetNames: allSheetNames,
+      nonEmptySheetNames: formattedSheets.map((s) => s.name),
+      summaryText,
+      charsText,
+      fullText,
+      getSheetText,
+    };
+  } catch {
+    return { ...empty, detected: true };
+  }
+}
+
+/**
  * Safely invokes host SillyTavern macro expansion (`context.substituteParams`) if present,
  * with basic `{{char}}` / `{{user}}` fallback and secret redaction.
  */
@@ -811,6 +1143,7 @@ export function probeAvailableMemorySources({
     horaeEnabled = true;
   }
 
+  const shujukuInfo = extractShujukuMemory({ globalObj });
   const extInfo = extractExtensionPromptsMemory({
     context,
     skipBaiBaiKeys: baibaiDetected,
@@ -823,6 +1156,13 @@ export function probeAvailableMemorySources({
     baibaiDetected,
     horaeDetected,
     horaeEnabled,
+    shujukuDetected: shujukuInfo.detected,
+    shujukuActive: shujukuInfo.active,
+    shujukuSheetCount: shujukuInfo.sheetCount,
+    shujukuNonEmptyCount: shujukuInfo.nonEmptySheetCount,
+    shujukuSheetNames: shujukuInfo.nonEmptySheetNames.length > 0
+      ? shujukuInfo.nonEmptySheetNames.slice(0, 10)
+      : shujukuInfo.sheetNames.slice(0, 10),
     extPromptCount: extInfo.count,
     extPromptKeys: extInfo.keys.slice(0, 6),
     chatVarCount: varsInfo.count,
@@ -861,7 +1201,20 @@ export function buildMemoryBridgeSnapshot({
       getHistoryTurns: () => [],
       baibai: { detected: false, active: false, stateText: '', npcsText: '', historyText: '', fullText: '' },
       horae: { detected: false, active: false, stateText: '', eventsText: '', fullText: '' },
+      shujuku: {
+        detected: false,
+        active: false,
+        sheetCount: 0,
+        nonEmptySheetCount: 0,
+        sheetNames: [],
+        nonEmptySheetNames: [],
+        summaryText: '',
+        charsText: '',
+        fullText: '',
+        getSheetText: () => '',
+      },
       extPrompts: { count: 0, keys: [], text: '' },
+      combinedTablesText: '',
       chatVars: { count: 0, text: '' },
       customMacro: { text: '' },
       combinedMemoryText: '',
@@ -894,6 +1247,21 @@ export function buildMemoryBridgeSnapshot({
     ? extractHoraeMemory({ globalObj, context })
     : { detected: false, active: false, stateText: '', eventsText: '', fullText: '' };
 
+  const shujuku = cfg.enableShujuku
+    ? extractShujukuMemory({ globalObj })
+    : {
+        detected: false,
+        active: false,
+        sheetCount: 0,
+        nonEmptySheetCount: 0,
+        sheetNames: [],
+        nonEmptySheetNames: [],
+        summaryText: '',
+        charsText: '',
+        fullText: '',
+        getSheetText: () => '',
+      };
+
   const extPrompts = cfg.enableExtPrompts
     ? extractExtensionPromptsMemory({
         context,
@@ -901,6 +1269,11 @@ export function buildMemoryBridgeSnapshot({
         skipHoraeKeys: horae.active,
       })
     : { count: 0, keys: [], text: '' };
+
+  const combinedTablesParts = [shujuku.fullText, extPrompts.text].filter(Boolean);
+  const combinedTablesText = combinedTablesParts.length > 0
+    ? clampText(combinedTablesParts.join('\n\n'), MAX_MEMORY_SECTION_CHARS + 2000)
+    : '';
 
   const chatVars = cfg.enableChatVars
     ? extractChatVariablesMemory({ context, tavernHelper })
@@ -922,6 +1295,10 @@ export function buildMemoryBridgeSnapshot({
   if (horae.active && horae.fullText) {
     activeSources.push('Horae');
     combinedSections.push(horae.fullText);
+  }
+  if (shujuku.active && shujuku.fullText) {
+    activeSources.push(`龙血玄黄(${shujuku.nonEmptySheetCount}表)`);
+    combinedSections.push(shujuku.fullText);
   }
   if (extPrompts.text) {
     activeSources.push(`注入池(${extPrompts.count})`);
@@ -960,7 +1337,9 @@ export function buildMemoryBridgeSnapshot({
     },
     baibai,
     horae,
+    shujuku,
     extPrompts,
+    combinedTablesText,
     chatVars,
     customMacro,
     combinedMemoryText,

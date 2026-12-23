@@ -93,6 +93,8 @@ import {
   sanitizeMemoryConfig,
   probeAvailableMemorySources,
   buildMemoryBridgeSnapshot,
+  estimateTokenCount,
+  estimateMessagesTokenCount,
 } from './src/core/memory-bridge.js';
 import {
   createDefaultPrefs,
@@ -226,6 +228,7 @@ const runtimeState = {
     byPreset: {},
   },
   lastPromptTrace: null,
+  lastFinalizedMeta: null,
 };
 
 function getHostContext() {
@@ -283,18 +286,30 @@ function stableFingerprintHash(text) {
   return (hash >>> 0).toString(36);
 }
 
-function recordPromptTrace({ appId = 'weibo', label = '', routeSummary = '', orderedPrompts = [] } = {}) {
-  const safePrompts = (Array.isArray(orderedPrompts) ? orderedPrompts : []).map((m) => ({
-    role: String(m?.role || 'user'),
-    content: redactSensitiveText(String(m?.content || '')),
-  }));
+function recordPromptTrace({ appId = 'weibo', label = '', routeSummary = '', orderedPrompts = [], slotSummary = '' } = {}) {
+  const safePrompts = (Array.isArray(orderedPrompts) ? orderedPrompts : []).map((m) => {
+    const content = redactSensitiveText(String(m?.content || ''));
+    return {
+      role: String(m?.role || 'user'),
+      content,
+      tokens: content ? estimateTokenCount(content) + 4 : 0,
+    };
+  });
   const totalChars = safePrompts.reduce((sum, item) => sum + item.content.length, 0);
+  const totalTokens = estimateMessagesTokenCount(safePrompts);
+  const pendingMeta = runtimeState.lastFinalizedMeta;
+  const resolvedSlotSummary = slotSummary
+    || (pendingMeta && pendingMeta.appId === String(appId || 'weibo') ? pendingMeta.slotSummary : '');
+  runtimeState.lastFinalizedMeta = null;
+
   runtimeState.lastPromptTrace = {
     timestamp: new Date().toISOString(),
     appId: String(appId || 'weibo'),
     label: String(label || appId || '后台生成'),
     routeSummary: redactSensitiveText(String(routeSummary || '')),
+    slotSummary: redactSensitiveText(String(resolvedSlotSummary || '')),
     totalChars,
+    totalTokens,
     orderedPrompts: safePrompts,
   };
 }
@@ -359,6 +374,7 @@ function buildViewModel() {
             active: false,
             pausedByIsolation: true,
             charCount: 0,
+            tokenCount: 0,
             text: '',
           }
         : {
@@ -367,6 +383,7 @@ function buildViewModel() {
             active: Boolean(enabled && mainDigest),
             pausedByIsolation: false,
             charCount: mainDigest.length,
+            tokenCount: mainDigest ? estimateTokenCount(mainDigest) : 0,
             text: mainDigest,
           },
       catalog: PROMPT_INSPECTOR_CATALOG,
@@ -478,11 +495,16 @@ function prepareAppPromptContext(appId, context, { enabledForContext = true, inc
       const withContacts = includeContactsByDefault && !slotInfo.usesContactsSlot
         ? injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts)
         : baseOrderedPrompts;
-      return applyOnlinePresetToOrderedPrompts(withContacts, runtimeState.presets, appId, {
+      const applied = applyOnlinePresetToOrderedPrompts(withContacts, runtimeState.presets, appId, {
         charName,
         userName,
         memorySnapshot,
       });
+      runtimeState.lastFinalizedMeta = {
+        appId: String(appId || 'weibo'),
+        slotSummary: applied.slotSummary || '',
+      };
+      return applied;
     },
   };
 }

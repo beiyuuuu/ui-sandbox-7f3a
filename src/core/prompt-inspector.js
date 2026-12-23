@@ -15,6 +15,8 @@ import {
 import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
 import {
   buildMemoryBridgeSnapshot,
+  estimateTokenCount,
+  estimateMessagesTokenCount,
 } from './memory-bridge.js';
 import {
   describeApiConfig,
@@ -483,12 +485,17 @@ export function inspectActionPrompt({
     memorySnapshot,
   });
 
-  const orderedPrompts = (Array.isArray(presetApplied.orderedPrompts) ? presetApplied.orderedPrompts : []).map((m) => ({
-    role: String(m?.role || 'user'),
-    content: redactSensitiveText(String(m?.content || '')),
-  }));
+  const orderedPrompts = (Array.isArray(presetApplied.orderedPrompts) ? presetApplied.orderedPrompts : []).map((m) => {
+    const content = redactSensitiveText(String(m?.content || ''));
+    return {
+      role: String(m?.role || 'user'),
+      content,
+      tokens: content ? estimateTokenCount(content) + 4 : 0,
+    };
+  });
 
   const totalChars = orderedPrompts.reduce((sum, item) => sum + item.content.length, 0);
+  const totalTokens = estimateMessagesTokenCount(orderedPrompts);
   const routeSummary = resolvedAppId === 'ai'
     ? describeAiApiConfig(prefs?.aiApiConfig, prefs?.apiConfig)
     : describeApiConfig(prefs?.apiConfig);
@@ -500,9 +507,12 @@ export function inspectActionPrompt({
     actionLabel: `${appDef.appLabel} · ${actionDef.label}`,
     routeSummary,
     memorySummary: formatMemorySummary(memorySnapshot, slotInfo, true),
+    slotSummary: presetApplied.slotSummary || '未使用动态接口（0 字 / 0 tokens）',
+    slotStats: presetApplied.slotStats || { totalChars: 0, totalTokens: 0, items: [] },
     worldbookSummary: formatWorldbookSummary(wbEval),
     presetSummary: formatPresetSummary(presetApplied),
     totalChars,
+    totalTokens,
     orderedPrompts,
   };
 }

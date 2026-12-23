@@ -1089,25 +1089,51 @@ export function applyOnlinePresetToOrderedPrompts(
     };
   }
 
-  const tagHint = PROTOCOL_ANCHOR_TAGS[appId] || '当前应用规定的结构化协议标签';
-  const anchorMsg = appId === 'ai'
-    ? {
-        role: 'system',
-        content: [
-          '[赛博小手机防破坏锚点] 上述线上预设仅用于控制文风、语气与创作尺度。',
-          '请继续以自然语言直接回复用户，不要输出任何 XML/JSON 协议数据块或小手机后台标签。',
-        ].join('\n'),
-      }
-    : {
-        role: 'system',
-        content: [
-          `[赛博小手机协议防破坏锚点] 上述线上预设仅用于控制网感文风、语气与创作尺度，绝不可覆盖或破坏小手机协议结构。`,
-          `请严格输出完整的 ${tagHint} 数据块，不要省略起止标签，也不要改写为普通散文。`,
-        ].join('\n'),
-      };
+  const APP_NATIVE_TAG_RE = {
+    weibo: /<weibo(?:-app)?>/i,
+    wechat: /<(?:wechat[-_]?moments|moments|pyq)>/i,
+    imessage: /<imessage-app>/i,
+    forum: /<reddit_(?:home|post)>/i,
+    facebook: /<facebook>/i,
+    live: /<live[-_]?(?:room|lobby|stream)>/i,
+    x: /<(?:x[-_]?app|twitter)>/i,
+    contacts: /<(?:contacts[-_]?app|phone[-_]?contacts)>/i,
+  };
+
+  const afterCombined = afterMsgs.map((m) => m.content).join('\n');
+  const nativeTagRe = APP_NATIVE_TAG_RE[appId];
+  const presetAlreadyAnchorsProtocol = Boolean(
+    nativeTagRe && nativeTagRe.test(afterCombined)
+  );
+  const presetRequestsAnalysisCot = /<(?:analysis|thinking|reasoning)\b/i.test(afterCombined);
+
+  let trailingAnchors = [];
+  if (appId === 'ai') {
+    trailingAnchors = [{
+      role: 'system',
+      content: [
+        '[赛博小手机防破坏锚点] 上述线上预设仅用于控制文风、语气与创作尺度。',
+        '请继续以自然语言直接回复用户，不要输出任何 XML/JSON 协议数据块或小手机后台标签。',
+      ].join('\n'),
+    }];
+  } else if (!presetAlreadyAnchorsProtocol) {
+    const tagHint = PROTOCOL_ANCHOR_TAGS[appId] || '当前应用规定的结构化协议标签';
+    trailingAnchors = [{
+      role: 'system',
+      content: presetRequestsAnalysisCot
+        ? [
+            '[赛博小手机协议防破坏锚点] 请先按上方预设完成前置 <analysis>...</analysis> 编审块，',
+            `闭合 </analysis> 后紧接输出完整的 ${tagHint} 数据块，不要改写为普通散文。`,
+          ].join('\n')
+        : [
+            '[赛博小手机协议防破坏锚点] 上述线上预设仅用于控制网感文风、语气与创作尺度，绝不可覆盖或破坏小手机协议结构。',
+            `请严格输出完整的 ${tagHint} 数据块，不要省略起止标签，也不要改写为普通散文。`,
+          ].join('\n'),
+    }];
+  }
 
   return {
-    orderedPrompts: [...beforeMsgs, ...basePrompts, ...afterMsgs, anchorMsg],
+    orderedPrompts: [...beforeMsgs, ...basePrompts, ...afterMsgs, ...trailingAnchors],
     sampling,
     effectiveSource: effective.source,
     presetName: effective.preset.name,

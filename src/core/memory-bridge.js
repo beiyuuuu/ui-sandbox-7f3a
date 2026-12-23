@@ -9,17 +9,17 @@ import { stripContactsBlockForDisplay } from './contacts-protocol.js';
 
 export const DEFAULT_HISTORY_DEPTH = 2;
 export const MAX_HISTORY_SCAN_DEPTH = 50;
-export const DEFAULT_MAX_HISTORY_CHARS = 4000;
-export const MAX_MEMORY_SECTION_CHARS = 6000;
-export const MAX_COMBINED_MEMORY_CHARS = 14000;
+export const DEFAULT_MAX_HISTORY_CHARS = 8000;
+export const MAX_MEMORY_SECTION_CHARS = 12000;
+export const MAX_COMBINED_MEMORY_CHARS = 28000;
 
 /**
  * Copyable preset slot catalog shown in Settings UI so preset authors can
  * one-click copy and place history & plugin memory anywhere in per-app presets.
  */
 export const PRESET_SLOT_CATALOG = Object.freeze([
-  { token: '{{cp_history}}', label: '近期聊天历史（按默认层数，初始 2 层）', group: 'history' },
-  { token: '{{cp_history::5}}', label: '指定层数聊天历史（把 5 改成 0~50 任意层数）', group: 'history' },
+  { token: '{{cp_history}}', label: '近期聊天历史（按默认层数与提取标签，初始 2 层）', group: 'history' },
+  { token: '{{cp_history::5}}', label: '指定层数聊天历史（也可写 {{cp_history::2::content}} 指定标签）', group: 'history' },
   { token: '{{cp_history_turns}}', label: '多轮消息块历史（独立条目写此项将展开为 user/assistant 多轮消息）', group: 'history' },
   { token: '{{cp_no_history}}', label: '禁止注入聊天历史（该预设彻底不带线下历史楼层）', group: 'history' },
   { token: '{{cp_memory}}', label: '全部已启用记忆插件汇总（柏宝书 + Horae + 表格库 + 变量 + 附加宏）', group: 'memory' },
@@ -147,10 +147,78 @@ export function estimateMessagesTokenCount(messages) {
   return sum;
 }
 
+export function parseHistoryExtractTags(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  const withoutClosing = s.replace(/<\/[^>]+>/g, ' ').replace(/\.\.\.|…/g, ' ');
+  const parts = withoutClosing
+    .replace(/[<>]/g, ' ')
+    .split(/[,，、;|｜\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    if (!/^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_:\-.\u4e00-\u9fff]{0,47}$/.test(part)) continue;
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(part);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export function sanitizeHistoryExtractTags(raw) {
+  const tags = parseHistoryExtractTags(raw);
+  return tags.map((t) => `<${t}>`).join(', ');
+}
+
+function escapeTagForRegex(tag) {
+  return String(tag || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractInnerBlocksByTags(cleanedText, tags, { isUser = false } = {}) {
+  const list = Array.isArray(tags) ? tags : parseHistoryExtractTags(tags);
+  if (!cleanedText || list.length === 0) return cleanedText;
+
+  const alt = list.map(escapeTagForRegex).join('|');
+  const closedRe = new RegExp(`<(${alt})\\b[^>]*>([\\s\\S]*?)<\\/\\1[ \\t]*>`, 'gi');
+  const matches = [];
+  let m;
+  while ((m = closedRe.exec(cleanedText)) !== null) {
+    const inner = String(m[2] || '').trim();
+    if (inner) matches.push(inner);
+  }
+  if (matches.length > 0) {
+    return matches.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  // Handle half-streamed / unclosed opening tag if present
+  const openOnlyRe = new RegExp(`<(${alt})\\b[^>]*>([\\s\\S]*)$`, 'i');
+  const openMatch = openOnlyRe.exec(cleanedText);
+  if (openMatch && String(openMatch[2] || '').trim()) {
+    return String(openMatch[2]).trim();
+  }
+
+  // Player's own input rarely wraps in <content>; keep user speech intact!
+  if (isUser) {
+    return cleanedText;
+  }
+
+  // Fallback for AI floors without the tag (e.g. plain-text greeting floor): strip heavy collapsible/sidestory blocks
+  return cleanedText
+    .replace(/<(?:sidestory|draft)\b[^>]*>[\s\S]*?<\/(?:sidestory|draft)\s*>/gi, '')
+    .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function createDefaultMemoryConfig() {
   return {
     historyDepth: DEFAULT_HISTORY_DEPTH,
     maxHistoryChars: DEFAULT_MAX_HISTORY_CHARS,
+    historyExtractTags: '',
     enableBaiBai: true,
     enableHorae: true,
     enableShujuku: true,
@@ -166,7 +234,8 @@ export function sanitizeMemoryConfig(raw) {
   if (!isPlainObject(raw)) return defaults;
   return {
     historyDepth: clampInt(raw.historyDepth, 0, MAX_HISTORY_SCAN_DEPTH, defaults.historyDepth),
-    maxHistoryChars: clampInt(raw.maxHistoryChars, 400, 24000, defaults.maxHistoryChars),
+    maxHistoryChars: clampInt(raw.maxHistoryChars, 400, 48000, defaults.maxHistoryChars),
+    historyExtractTags: sanitizeHistoryExtractTags(raw.historyExtractTags),
     enableBaiBai: raw.enableBaiBai !== false,
     enableHorae: raw.enableHorae !== false,
     enableShujuku: raw.enableShujuku !== false,
@@ -184,7 +253,7 @@ export function sanitizeMemoryConfig(raw) {
  * status-bar `<style>`/`<script>`/HTML comments from a chat message so raw floors
  * stay clean and token-efficient.
  */
-export function cleanChatMessageForHistory(raw) {
+export function cleanChatMessageForHistory(raw, { extractTags = '', isUser = false } = {}) {
   let text = String(raw || '');
   if (!text) return '';
 
@@ -209,6 +278,12 @@ export function cleanChatMessageForHistory(raw) {
     .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  // 4. Optional inner-tag extraction (e.g. only `<content>...</content>`)
+  const parsedTags = Array.isArray(extractTags) ? extractTags : parseHistoryExtractTags(extractTags);
+  if (parsedTags.length > 0) {
+    text = extractInnerBlocksByTags(text, parsedTags, { isUser });
+  }
 
   return redactSecrets(text);
 }
@@ -239,6 +314,7 @@ export function extractCleanChatHistory(
     defaultDepth = DEFAULT_HISTORY_DEPTH,
     maxScanDepth = MAX_HISTORY_SCAN_DEPTH,
     maxChars = DEFAULT_MAX_HISTORY_CHARS,
+    extractTags = '',
     charName = '角色',
     userName = '玩家',
     globalObj = globalThis,
@@ -248,7 +324,8 @@ export function extractCleanChatHistory(
   const baibaiApi = globalObj?.STBaiBaiBook || null;
   const safeDefaultDepth = clampInt(defaultDepth, 0, MAX_HISTORY_SCAN_DEPTH, DEFAULT_HISTORY_DEPTH);
   const safeScanLimit = clampInt(Math.max(maxScanDepth, safeDefaultDepth), 0, MAX_HISTORY_SCAN_DEPTH, MAX_HISTORY_SCAN_DEPTH);
-  const safeMaxChars = clampInt(maxChars, 400, 24000, DEFAULT_MAX_HISTORY_CHARS);
+  const safeMaxChars = clampInt(maxChars, 400, 48000, DEFAULT_MAX_HISTORY_CHARS);
+  const defaultParsedTags = parseHistoryExtractTags(extractTags);
 
   const collectedRev = [];
   for (let i = list.length - 1; i >= 0 && collectedRev.length < safeScanLimit; i -= 1) {
@@ -257,10 +334,14 @@ export function extractCleanChatHistory(
     const rawBody = typeof msg.mes === 'string'
       ? msg.mes
       : (typeof msg.content === 'string' ? msg.content : (typeof msg.text === 'string' ? msg.text : ''));
-    const cleaned = cleanChatMessageForHistory(rawBody);
-    if (!cleaned) continue;
-
     const isUser = Boolean(msg.is_user) || String(msg.role || '').toLowerCase() === 'user';
+    const baseCleaned = cleanChatMessageForHistory(rawBody, { extractTags: [], isUser });
+    if (!baseCleaned) continue;
+    const tagCleaned = defaultParsedTags.length > 0
+      ? extractInnerBlocksByTags(baseCleaned, defaultParsedTags, { isUser })
+      : baseCleaned;
+    if (!tagCleaned) continue;
+
     const speaker = String(msg.name || (isUser ? userName : charName) || (isUser ? '玩家' : '角色')).trim().slice(0, 40);
     collectedRev.push({
       mesid: i,
@@ -268,13 +349,14 @@ export function extractCleanChatHistory(
       is_user: isUser,
       role: isUser ? 'user' : 'assistant',
       speaker,
-      text: cleaned,
+      rawCleaned: baseCleaned,
+      text: tagCleaned,
     });
   }
 
   const allCleanFloors = collectedRev.reverse();
 
-  function sliceFloors(requestedDepth = safeDefaultDepth, requestedBudget = safeMaxChars) {
+  function sliceFloors(requestedDepth = safeDefaultDepth, requestedBudget = safeMaxChars, overrideExtractTags = null) {
     const depth = clampInt(requestedDepth, 0, MAX_HISTORY_SCAN_DEPTH, safeDefaultDepth);
     if (depth <= 0 || allCleanFloors.length === 0) {
       return {
@@ -287,8 +369,15 @@ export function extractCleanChatHistory(
       };
     }
 
-    const candidates = allCleanFloors.slice(-depth);
-    const totalBudget = clampInt(requestedBudget, 400, 32000, safeMaxChars);
+    const customTags = overrideExtractTags !== null && overrideExtractTags !== undefined && String(overrideExtractTags).trim() !== ''
+      ? parseHistoryExtractTags(overrideExtractTags)
+      : null;
+    const candidates = allCleanFloors.slice(-depth).map((item) => {
+      if (!customTags || customTags.length === 0) return item;
+      const customText = extractInnerBlocksByTags(item.rawCleaned || item.text, customTags, { isUser: item.is_user });
+      return { ...item, text: customText || item.text };
+    });
+    const totalBudget = clampInt(requestedBudget, 400, 64000, safeMaxChars);
     const perFloorGuarantee = Math.max(220, Math.floor(totalBudget / Math.max(1, candidates.length)));
 
     let remaining = totalBudget;
@@ -1232,6 +1321,7 @@ export function buildMemoryBridgeSnapshot({
     defaultDepth: cfg.historyDepth,
     maxScanDepth: scanDepth,
     maxChars: cfg.maxHistoryChars,
+    extractTags: cfg.historyExtractTags,
     charName,
     userName,
     globalObj,
@@ -1326,14 +1416,15 @@ export function buildMemoryBridgeSnapshot({
     defaultHistoryDepth: cfg.historyDepth,
     defaultHistoryFloorsCount: defaultSlice.floors.length,
     defaultHistoryBlockText: defaultSlice.headedBlockText,
+    historyExtractTags: cfg.historyExtractTags,
     keywordScanText: historyExtractor.keywordScanText,
-    getHistoryBody: (overrideDepth) => {
+    getHistoryBody: (overrideDepth, overrideTags = null) => {
       const d = overrideDepth === undefined || overrideDepth === null ? cfg.historyDepth : overrideDepth;
-      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars).bodyText;
+      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars, overrideTags).bodyText;
     },
-    getHistoryTurns: (overrideDepth) => {
+    getHistoryTurns: (overrideDepth, overrideTags = null) => {
       const d = overrideDepth === undefined || overrideDepth === null ? cfg.historyDepth : overrideDepth;
-      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars).turnMessages;
+      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars, overrideTags).turnMessages;
     },
     baibai,
     horae,

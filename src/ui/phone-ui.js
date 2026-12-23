@@ -371,7 +371,8 @@ export function createCyberPhoneUI(callbacks) {
         },
         memoryConfig: {
           historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 50),
-          maxHistoryChars: clamp(Math.round(num(memRaw.maxHistoryChars) === null ? 4000 : num(memRaw.maxHistoryChars)), 400, 24000),
+          maxHistoryChars: clamp(Math.round(num(memRaw.maxHistoryChars) === null ? 8000 : num(memRaw.maxHistoryChars)), 400, 48000),
+          historyExtractTags: str(memRaw.historyExtractTags).slice(0, 200),
           enableBaiBai: memRaw.enableBaiBai !== false,
           enableHorae: memRaw.enableHorae !== false,
           enableShujuku: memRaw.enableShujuku !== false,
@@ -6552,14 +6553,14 @@ export function createCyberPhoneUI(callbacks) {
     const ms = vm.memoryStatus || {};
     const quickDepths = [0, 1, 2, 5, 10, 20];
     const quickBudgets = [
-      { value: '2000', label: '2千字' },
       { value: '4000', label: '4千字' },
       { value: '8000', label: '8千字' },
       { value: '15000', label: '1.5万字' },
+      { value: '40000', label: '4万字' },
     ];
     const activeBudgetStr = quickBudgets.some((b) => Number(b.value) === mc.maxHistoryChars)
       ? String(mc.maxHistoryChars)
-      : '4000';
+      : '8000';
 
     const statusBadge = (label, ok, detail) => h('span', {
       class: `st-cp-wb-pill ${ok ? 'st-cp-wb-pill--key' : 'st-cp-wb-pill--role'}`,
@@ -6590,6 +6591,42 @@ export function createCyberPhoneUI(callbacks) {
         });
         return customInput;
       })());
+
+    const curExtractTagStr = str(mc.historyExtractTags).trim();
+    const tagDraft = ui.memTagDirty ? str(ui.memTagDraft) : curExtractTagStr;
+    const tagInput = h('input', {
+      class: 'st-cp-input',
+      type: 'text',
+      maxlength: '120',
+      placeholder: '例如：<content>（留空读整层；多标签逗号分隔，如 <content>, <正文>）',
+      'aria-label': '仅读取指定标签内的历史正文',
+      'data-cp-focus': 'mem-extract-tag-input',
+      value: tagDraft,
+    });
+    const commitTagDraft = (nextVal) => {
+      const clean = str(nextVal).trim();
+      ui.memTagDraft = clean;
+      ui.memTagDirty = false;
+      saveMemoryPatch(
+        { historyExtractTags: clean },
+        clean ? `历史记录仅提取 ${clean} 标签内正文` : '已恢复读取完整历史楼层'
+      );
+    };
+    tagInput.addEventListener('input', () => {
+      ui.memTagDraft = tagInput.value;
+      ui.memTagDirty = tagInput.value.trim() !== curExtractTagStr;
+    });
+    tagInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitTagDraft(tagInput.value);
+      }
+    });
+    const quickTagPresets = [
+      { label: '整层（不限标签）', val: '' },
+      { label: '仅 <content>', val: '<content>' },
+      { label: '仅 <正文>', val: '<正文>' },
+    ];
 
     const macroDraft = ui.memMacroDirty ? str(ui.memMacroDraft) : str(mc.customMacroTemplate);
     const macroInput = h('input', {
@@ -6627,9 +6664,33 @@ export function createCyberPhoneUI(callbacks) {
           text: '自动剔除 <think>、状态栏 CSS/脚本、番外隐藏楼与小手机标签，完整保留每层头尾剧情；你也可以在各 App 独立预设里用 {{cp_history::层数}} 单独覆盖。',
         })),
       h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('span', { class: 'st-cp-row__label', text: '仅读取指定标签内正文（过滤状态头与小剧场）' }),
+        h('div', { class: 'st-cp-mem-depths' },
+          ...quickTagPresets.map((qp) => {
+            const isHit = curExtractTagStr.toLowerCase() === qp.val.toLowerCase();
+            return h('button', {
+              type: 'button',
+              class: `st-cp-chip${isHit ? ' is-active' : ''}`,
+              'data-cp-focus': `mem-tag-preset:${qp.val || 'all'}`,
+              onclick: () => commitTagDraft(qp.val),
+            }, qp.label);
+          })),
+        h('div', { class: 'st-cp-mem-macro-bar' },
+          tagInput,
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+            'data-cp-focus': 'mem-extract-tag-save',
+            onclick: () => commitTagDraft(tagInput.value),
+          }, '应用')),
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: '比如填 <content> 后，AI 楼层只会提取 <content>...</content> 之间的纯正文，自动丢弃外面的状态栏、<draft> 摘要与 <sidestory> 小剧场（玩家自己发的无标签消息仍正常保留）。',
+        })),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
         h('span', { class: 'st-cp-row__label', text: '历史原文总字数上限' }),
         segmented(quickBudgets, activeBudgetStr, (val) => {
-          const n = Number(val) || 4000;
+          const n = Number(val) || 8000;
           saveMemoryPatch({ maxHistoryChars: n }, `历史字数预算已设为 ${n} 字`);
         }, '历史原文总字数上限', 'mem-budget', 'st-cp-seg--block st-cp-seg--sm')),
       row(

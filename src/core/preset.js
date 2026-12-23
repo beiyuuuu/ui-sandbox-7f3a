@@ -8,8 +8,8 @@ const VALID_SCOPE_IDS = new Set(PRESET_SCOPE_IDS);
 const VALID_ROLES = new Set(['system', 'user', 'assistant']);
 const VALID_POSITIONS = new Set(['before', 'after']);
 const MAX_ENTRIES_PER_PRESET = 120;
-const MAX_ENTRY_CONTENT_LEN = 24000;
-const MAX_TOTAL_INJECTED_CHARS = 24000;
+const MAX_ENTRY_CONTENT_LEN = 64000;
+const MAX_TOTAL_INJECTED_CHARS = 120000;
 
 const PROTOCOL_ANCHOR_TAGS = {
   weibo: '<weibo>...</weibo>（兼容旧版 CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END）',
@@ -616,7 +616,7 @@ function substituteMacros(content, charName, userName) {
   return out;
 }
 
-const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,2}))?\s*\}\}/gi;
+const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi;
 const NO_HISTORY_SLOT_RE = /\{\{\s*cp_no_history\s*\}\}/gi;
 const MEMORY_SLOT_RE =
   /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
@@ -625,7 +625,7 @@ const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
 const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
-const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}\s*$/i;
+const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
 /**
@@ -799,15 +799,17 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return '';
   });
 
-  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?\s*\}\}/gi, (m, depthStr) => {
+  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
-    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+    const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
+    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';
     record(normalizeSlotBadge(m), val);
     return val;
   });
-  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}/gi, (m, depthStr) => {
+  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
-    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+    const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
+    const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';
     record(normalizeSlotBadge(m), val);
     return val;
   });
@@ -997,8 +999,9 @@ export function applyOnlinePresetToOrderedPrompts(
     if (pureTurnsMatch) {
       const slotBadge = normalizeSlotBadge(pureTurnsMatch[0]);
       const overrideDepth = pureTurnsMatch[1] !== undefined ? Number(pureTurnsMatch[1]) : undefined;
+      const overrideTags = pureTurnsMatch[2] !== undefined ? String(pureTurnsMatch[2]).trim() : null;
       const turns = typeof memorySnapshot.getHistoryTurns === 'function'
-        ? memorySnapshot.getHistoryTurns(overrideDepth)
+        ? memorySnapshot.getHistoryTurns(overrideDepth, overrideTags)
         : [];
       const insertedTurnParts = [];
       for (const turn of turns) {

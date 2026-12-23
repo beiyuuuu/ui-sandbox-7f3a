@@ -150,12 +150,13 @@ function formatPresetSummary(presetApplied) {
 function formatMemorySummary(memorySnapshot, slotInfo, enabledForContext = true) {
   if (!enabledForContext) return '当前会话已关闭上下文注入';
   const parts = [];
+  const tagNote = memorySnapshot?.historyExtractTags ? `（仅取 ${memorySnapshot.historyExtractTags}）` : '';
   if (slotInfo?.suppressesHistory) {
     parts.push('历史：已由预设 {{cp_no_history}} 屏蔽');
   } else if (slotInfo?.usesHistorySlot) {
-    parts.push('历史：由预设插口精准定位');
+    parts.push(`历史：由预设插口精准定位${tagNote}`);
   } else {
-    parts.push(`历史：最近 ${memorySnapshot.defaultHistoryFloorsCount}/${memorySnapshot.defaultHistoryDepth} 层`);
+    parts.push(`历史：最近 ${memorySnapshot.defaultHistoryFloorsCount}/${memorySnapshot.defaultHistoryDepth} 层${tagNote}`);
   }
 
   if (slotInfo?.suppressesMemory) {

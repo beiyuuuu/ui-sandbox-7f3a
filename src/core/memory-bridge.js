@@ -8,22 +8,20 @@ import { stripWeChatBlockForDisplay } from './wechat-protocol.js';
 import { stripContactsBlockForDisplay } from './contacts-protocol.js';
 
 export const DEFAULT_HISTORY_DEPTH = 2;
-export const MAX_HISTORY_SCAN_DEPTH = 50;
-export const DEFAULT_MAX_HISTORY_CHARS = 8000;
-export const MAX_MEMORY_SECTION_CHARS = 12000;
-export const MAX_COMBINED_MEMORY_CHARS = 28000;
+export const MAX_HISTORY_SCAN_DEPTH = 200;
+export const DEFAULT_FLOOR_SUMMARY_DEPTH = 20;
 
 /**
  * Copyable preset slot catalog shown in Settings UI so preset authors can
  * one-click copy and place history & plugin memory anywhere in per-app presets.
  */
 export const PRESET_SLOT_CATALOG = Object.freeze([
-  { token: '{{cp_history}}', label: '近期聊天历史（按默认层数与提取标签，初始 2 层）', group: 'history' },
+  { token: '{{cp_history}}', label: '近期聊天历史（按默认层数与正文标签完整提取，零截断）', group: 'history' },
   { token: '{{cp_history::5}}', label: '指定层数聊天历史（也可写 {{cp_history::2::content}} 指定标签）', group: 'history' },
   { token: '{{cp_history_turns}}', label: '多轮消息块历史（独立条目写此项将展开为 user/assistant 多轮消息）', group: 'history' },
   { token: '{{cp_no_history}}', label: '禁止注入聊天历史（该预设彻底不带线下历史楼层）', group: 'history' },
-  { token: '{{cp_memory}}', label: '全部已启用记忆插件汇总（柏宝书 + Horae + 表格库 + 变量 + 附加宏）', group: 'memory' },
-  { token: '{{cp_no_memory}}', label: '禁止注入记忆插件（该预设不带任何记忆库，防路人天眼）', group: 'memory' },
+  { token: '{{cp_memory}}', label: '全部已开启记忆模式汇总（柏宝书 / Horae / 龙血玄黄 / 楼层摘要）', group: 'memory' },
+  { token: '{{cp_no_memory}}', label: '禁止注入长期记忆（该预设不带任何记忆库，防路人天眼）', group: 'memory' },
   { token: '{{cp_baibai}}', label: '柏宝书全部记忆（状态 + NPC 内外态度 + 压缩历史摘要）', group: 'plugin' },
   { token: '{{cp_baibai_state}}', label: '仅柏宝书当前状态（时间/地点/主角穿搭状态/剧情变量）', group: 'plugin' },
   { token: '{{cp_baibai_npcs}}', label: '仅柏宝书人物名册（NPC 内心好感/外在态度 + 生活小档案）', group: 'plugin' },
@@ -35,11 +33,9 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_shujuku_summary}}', label: '仅龙血玄黄「纪要表 / 总结表 / 总体大纲」（适合微博/X/论坛省 Token）', group: 'plugin' },
   { token: '{{cp_shujuku_chars}}', label: '仅龙血玄黄「重要角色表 / 重要人物表 / 主角信息」（适合私聊/朋友圈）', group: 'plugin' },
   { token: '{{cp_shujuku_sheet::重要角色表}}', label: '按表名精准点菜（把表名改成任意表，多张表可用逗号分隔）', group: 'plugin' },
-  { token: '{{cp_tables}}', label: '酒馆注入池 + 数据库表格汇总（总结 / 向量库 / 记忆增强 / 龙血玄黄）', group: 'plugin' },
-  { token: '{{cp_vars}}', label: '酒馆助手 / MVU 聊天变量数据库', group: 'plugin' },
-  { token: '{{cp_custom_macro}}', label: '设置中填写的附加记忆宏模板展开结果', group: 'plugin' },
+  { token: '{{cp_floor_summary}}', label: '历史楼层内嵌摘要（按设置的摘要标签提取，也可写 {{cp_floor_summary::draft}}）', group: 'plugin' },
   { token: '{{cp_worldbook}}', label: '当前 App 在小手机挂载的世界书命中文本', group: 'context' },
-  { token: '{{cp_persona}}', label: '当前玩家（User）人设描述', group: 'context' },
+  { token: '{{cp_persona}}', label: '当前玩家（User）完整人设描述', group: 'context' },
   { token: '{{cp_contacts}}', label: '小手机通讯录已知熟人池摘要', group: 'context' },
 ]);
 
@@ -77,23 +73,8 @@ function clampInt(value, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.round(num)));
 }
 
-function clampText(text, maxChars) {
-  const s = String(text || '').trim();
-  if (!s) return '';
-  if (s.length <= maxChars) return s;
-  return `${s.slice(0, Math.max(32, maxChars - 1))}…`;
-}
-
-function smartHeadTailClip(text, budget) {
-  const s = String(text || '').trim();
-  if (!s || budget <= 0) return '';
-  if (s.length <= budget) return s;
-  if (budget < 120) return `${s.slice(0, Math.max(16, budget - 1))}…`;
-  const marker = '\n…[中间省略]…\n';
-  const usable = Math.max(40, budget - marker.length);
-  const headLen = Math.ceil(usable * 0.45);
-  const tailLen = Math.max(20, usable - headLen);
-  return `${s.slice(0, headLen).trimEnd()}${marker}${s.slice(s.length - tailLen).trimStart()}`;
+function clampText(text) {
+  return String(text || '').trim();
 }
 
 export function estimateTokenCount(rawText) {
@@ -217,13 +198,16 @@ function extractInnerBlocksByTags(cleanedText, tags, { isUser = false } = {}) {
 export function createDefaultMemoryConfig() {
   return {
     historyDepth: DEFAULT_HISTORY_DEPTH,
-    maxHistoryChars: DEFAULT_MAX_HISTORY_CHARS,
     historyExtractTags: '',
     enableBaiBai: true,
     enableHorae: true,
     enableShujuku: true,
-    enableExtPrompts: true,
-    enableChatVars: true,
+    enableFloorSummary: false,
+    floorSummaryTags: '<draft>',
+    floorSummaryDepth: DEFAULT_FLOOR_SUMMARY_DEPTH,
+    // Kept intact for backward/advanced compatibility; inactive & hidden from main UI by default
+    enableExtPrompts: false,
+    enableChatVars: false,
     customMacroTemplate: '',
     autoInjectWhenNoSlot: true,
   };
@@ -232,15 +216,20 @@ export function createDefaultMemoryConfig() {
 export function sanitizeMemoryConfig(raw) {
   const defaults = createDefaultMemoryConfig();
   if (!isPlainObject(raw)) return defaults;
+  const rawSummaryTags = typeof raw.floorSummaryTags === 'string'
+    ? sanitizeHistoryExtractTags(raw.floorSummaryTags)
+    : defaults.floorSummaryTags;
   return {
     historyDepth: clampInt(raw.historyDepth, 0, MAX_HISTORY_SCAN_DEPTH, defaults.historyDepth),
-    maxHistoryChars: clampInt(raw.maxHistoryChars, 400, 48000, defaults.maxHistoryChars),
     historyExtractTags: sanitizeHistoryExtractTags(raw.historyExtractTags),
     enableBaiBai: raw.enableBaiBai !== false,
     enableHorae: raw.enableHorae !== false,
     enableShujuku: raw.enableShujuku !== false,
-    enableExtPrompts: raw.enableExtPrompts !== false,
-    enableChatVars: raw.enableChatVars !== false,
+    enableFloorSummary: raw.enableFloorSummary === true,
+    floorSummaryTags: rawSummaryTags,
+    floorSummaryDepth: clampInt(raw.floorSummaryDepth, 0, 500, defaults.floorSummaryDepth),
+    enableExtPrompts: raw.enableExtPrompts === true,
+    enableChatVars: raw.enableChatVars === true,
     customMacroTemplate: redactSecrets(typeof raw.customMacroTemplate === 'string' ? raw.customMacroTemplate : '')
       .trim()
       .slice(0, 2000),
@@ -313,7 +302,6 @@ export function extractCleanChatHistory(
   {
     defaultDepth = DEFAULT_HISTORY_DEPTH,
     maxScanDepth = MAX_HISTORY_SCAN_DEPTH,
-    maxChars = DEFAULT_MAX_HISTORY_CHARS,
     extractTags = '',
     charName = '角色',
     userName = '玩家',
@@ -324,7 +312,6 @@ export function extractCleanChatHistory(
   const baibaiApi = globalObj?.STBaiBaiBook || null;
   const safeDefaultDepth = clampInt(defaultDepth, 0, MAX_HISTORY_SCAN_DEPTH, DEFAULT_HISTORY_DEPTH);
   const safeScanLimit = clampInt(Math.max(maxScanDepth, safeDefaultDepth), 0, MAX_HISTORY_SCAN_DEPTH, MAX_HISTORY_SCAN_DEPTH);
-  const safeMaxChars = clampInt(maxChars, 400, 48000, DEFAULT_MAX_HISTORY_CHARS);
   const defaultParsedTags = parseHistoryExtractTags(extractTags);
 
   const collectedRev = [];
@@ -356,7 +343,10 @@ export function extractCleanChatHistory(
 
   const allCleanFloors = collectedRev.reverse();
 
-  function sliceFloors(requestedDepth = safeDefaultDepth, requestedBudget = safeMaxChars, overrideExtractTags = null) {
+  function sliceFloors(requestedDepth = safeDefaultDepth, _unusedBudget = null, overrideExtractTags = null) {
+    const customTags = overrideExtractTags !== null && overrideExtractTags !== undefined && String(overrideExtractTags).trim() !== ''
+      ? parseHistoryExtractTags(overrideExtractTags)
+      : (typeof _unusedBudget === 'string' && _unusedBudget.trim() ? parseHistoryExtractTags(_unusedBudget) : null);
     const depth = clampInt(requestedDepth, 0, MAX_HISTORY_SCAN_DEPTH, safeDefaultDepth);
     if (depth <= 0 || allCleanFloors.length === 0) {
       return {
@@ -369,32 +359,12 @@ export function extractCleanChatHistory(
       };
     }
 
-    const customTags = overrideExtractTags !== null && overrideExtractTags !== undefined && String(overrideExtractTags).trim() !== ''
-      ? parseHistoryExtractTags(overrideExtractTags)
-      : null;
-    const candidates = allCleanFloors.slice(-depth).map((item) => {
+    // Zero character-cap clipping: every user-selected floor is preserved 100% intact!
+    const floors = allCleanFloors.slice(-depth).map((item) => {
       if (!customTags || customTags.length === 0) return item;
       const customText = extractInnerBlocksByTags(item.rawCleaned || item.text, customTags, { isUser: item.is_user });
       return { ...item, text: customText || item.text };
     });
-    const totalBudget = clampInt(requestedBudget, 400, 64000, safeMaxChars);
-    const perFloorGuarantee = Math.max(220, Math.floor(totalBudget / Math.max(1, candidates.length)));
-
-    let remaining = totalBudget;
-    const fittedRev = [];
-    for (let i = candidates.length - 1; i >= 0; i -= 1) {
-      if (remaining <= 60) break;
-      const item = candidates[i];
-      const floorsLeft = i;
-      const reserveForEarlier = Math.min(remaining - 80, floorsLeft * Math.min(220, perFloorGuarantee));
-      const allowForThis = Math.max(120, remaining - Math.max(0, reserveForEarlier));
-      const clippedText = smartHeadTailClip(item.text, allowForThis);
-      if (!clippedText) continue;
-      remaining -= clippedText.length;
-      fittedRev.push({ ...item, text: clippedText });
-    }
-
-    const floors = fittedRev.reverse();
     const earliestMesid = floors.length > 0 ? floors[0].mesid : list.length;
     const bodyText = floors
       .map((f) => `[#${f.floor} ${f.speaker}]\n${f.text}`)
@@ -424,6 +394,99 @@ export function extractCleanChatHistory(
       .slice(-Math.max(safeDefaultDepth, 4))
       .map((f) => f.text)
       .join('\n'),
+  };
+}
+
+/**
+ * Mode 4: Per-floor embedded summary tag extraction (e.g. `<draft>`, `<摘要>`, `<summary>`, `<memory>`).
+ * Reads summaries directly from chat floors without any third-party database plugin.
+ */
+function cleanExtractedSummaryFragment(rawInner, targetTags) {
+  let s = String(rawInner || '');
+  if (!s) return '';
+  const targetsSummaryItself = Array.isArray(targetTags)
+    && targetTags.some((t) => String(t || '').toLowerCase() === 'summary');
+  // Strip collapsible `<details><summary>🌀摘要</summary>...</details>` header label unless user explicitly targeted `<summary>`
+  if (!targetsSummaryItself) {
+    s = s.replace(/<summary\b[^>]*>[\s\S]{0,80}?<\/summary\s*>/gi, '');
+  }
+  s = s
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\/?(?:details|div|span|p|section|article|header|footer|br|hr)\b[^>]*>/gi, '\n')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return redactSecrets(s);
+}
+
+export function extractFloorSummaryMemory(
+  chatArray,
+  {
+    summaryTags = '<draft>',
+    maxFloors = DEFAULT_FLOOR_SUMMARY_DEPTH,
+    globalObj = globalThis,
+  } = {}
+) {
+  const parsedTags = parseHistoryExtractTags(summaryTags);
+  const tagsLabel = parsedTags.map((t) => `<${t}>`).join(', ');
+  const empty = {
+    configured: parsedTags.length > 0,
+    active: false,
+    count: 0,
+    tagsLabel,
+    text: '',
+  };
+  if (parsedTags.length === 0 || !Array.isArray(chatArray) || chatArray.length === 0) {
+    return empty;
+  }
+
+  const baibaiApi = globalObj?.STBaiBaiBook || null;
+  const limit = clampInt(maxFloors, 0, 500, DEFAULT_FLOOR_SUMMARY_DEPTH);
+  const alt = parsedTags.map(escapeTagForRegex).join('|');
+  const closedRe = new RegExp(`<(${alt})\\b[^>]*>([\\s\\S]*?)<\\/\\1[ \\t]*>`, 'gi');
+
+  const collectedRev = [];
+  for (let i = chatArray.length - 1; i >= 0; i -= 1) {
+    if (limit > 0 && collectedRev.length >= limit) break;
+    const msg = chatArray[i];
+    if (isOmittedChatFloor(msg, i, baibaiApi)) continue;
+    const rawBody = typeof msg.mes === 'string'
+      ? msg.mes
+      : (typeof msg.content === 'string' ? msg.content : (typeof msg.text === 'string' ? msg.text : ''));
+    if (!rawBody) continue;
+    // Strip <think> first so tags mentioned inside reasoning are never matched by mistake
+    const noThink = rawBody.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '');
+
+    closedRe.lastIndex = 0;
+    const parts = [];
+    let m;
+    while ((m = closedRe.exec(noThink)) !== null) {
+      const cleanedFrag = cleanExtractedSummaryFragment(m[2], parsedTags);
+      if (cleanedFrag) parts.push(cleanedFrag);
+    }
+    if (parts.length === 0) continue;
+
+    collectedRev.push({
+      floor: i + 1,
+      body: parts.join('\n'),
+    });
+  }
+
+  if (collectedRev.length === 0) {
+    return empty;
+  }
+
+  const items = collectedRev.reverse();
+  const text = `[历史楼层摘要（标签 ${tagsLabel} · 共 ${items.length} 层）]\n${items.map((it) => `[#${it.floor}]\n${it.body}`).join('\n\n')}`;
+  return {
+    configured: true,
+    active: true,
+    count: items.length,
+    tagsLabel,
+    text,
   };
 }
 
@@ -609,7 +672,7 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
       : '';
 
     const fullParts = [stateText, npcsText, historyText].filter(Boolean);
-    const fullText = fullParts.length ? clampText(fullParts.join('\n\n'), MAX_MEMORY_SECTION_CHARS) : '';
+    const fullText = fullParts.length ? clampText(fullParts.join('\n\n')) : '';
 
     return {
       detected: true,
@@ -787,7 +850,7 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
     const eventsText = evParts.length ? clampText(redactSecrets(evParts.join('\n\n')), 3000) : '';
 
     const fullParts = [stateText, eventsText].filter(Boolean);
-    const fullText = fullParts.length ? clampText(fullParts.join('\n\n'), MAX_MEMORY_SECTION_CHARS) : '';
+    const fullText = fullParts.length ? clampText(fullParts.join('\n\n')) : '';
 
     return {
       detected: true,
@@ -853,7 +916,7 @@ export function extractExtensionPromptsMemory({
   }
 
   const text = blocks.length
-    ? clampText(`[酒馆扩展记忆与数据库表格]\n${blocks.join('\n\n')}`, MAX_MEMORY_SECTION_CHARS)
+    ? clampText(`[酒馆扩展记忆与数据库表格]\n${blocks.join('\n\n')}`)
     : '';
 
   return {
@@ -1110,8 +1173,7 @@ export function extractShujukuMemory({ globalObj = globalThis } = {}) {
 
     const fullText = exportableSheets.length > 0
       ? clampText(
-          `[龙血玄黄·数据库（实时表格同步）]\n${exportableSheets.map((s) => s.markdown).join('\n\n')}`,
-          MAX_MEMORY_SECTION_CHARS
+          `[龙血玄黄·数据库（实时表格同步）]\n${exportableSheets.map((s) => s.markdown).join('\n\n')}`
         )
       : '';
 
@@ -1165,8 +1227,7 @@ export function extractShujukuMemory({ globalObj = globalThis } = {}) {
 
       if (matched.length === 0) return '';
       return clampText(
-        `[龙血玄黄·数据库 · 指定表格]\n${matched.map((s) => s.markdown).join('\n\n')}`,
-        MAX_MEMORY_SECTION_CHARS
+        `[龙血玄黄·数据库 · 指定表格]\n${matched.map((s) => s.markdown).join('\n\n')}`
       );
     };
 
@@ -1216,6 +1277,7 @@ export function probeAvailableMemorySources({
   context = null,
   tavernHelper = globalThis.TavernHelper,
   globalObj = globalThis,
+  memoryConfig = null,
 } = {}) {
   const baibaiDetected = Boolean(globalObj?.STBaiBaiBook && typeof globalObj.STBaiBaiBook.getSnapshot === 'function');
   let horaeDetected = Boolean(globalObj?.Horae);
@@ -1233,13 +1295,20 @@ export function probeAvailableMemorySources({
   }
 
   const shujukuInfo = extractShujukuMemory({ globalObj });
+  const chatArr = Array.isArray(context?.chat) ? context.chat : [];
+  const summaryProbeTag = sanitizeHistoryExtractTags(memoryConfig?.floorSummaryTags || '<draft>');
+  const floorSummaryInfo = extractFloorSummaryMemory(chatArr, {
+    summaryTags: summaryProbeTag,
+    maxFloors: memoryConfig?.floorSummaryDepth ?? DEFAULT_FLOOR_SUMMARY_DEPTH,
+    globalObj,
+  });
   const extInfo = extractExtensionPromptsMemory({
     context,
     skipBaiBaiKeys: baibaiDetected,
     skipHoraeKeys: horaeEnabled,
   });
   const varsInfo = extractChatVariablesMemory({ context, tavernHelper });
-  const totalFloors = Array.isArray(context?.chat) ? context.chat.length : 0;
+  const totalFloors = chatArr.length;
 
   return {
     baibaiDetected,
@@ -1252,6 +1321,8 @@ export function probeAvailableMemorySources({
     shujukuSheetNames: shujukuInfo.nonEmptySheetNames.length > 0
       ? shujukuInfo.nonEmptySheetNames.slice(0, 10)
       : shujukuInfo.sheetNames.slice(0, 10),
+    floorSummaryCount: floorSummaryInfo.count,
+    floorSummaryTagsLabel: floorSummaryInfo.tagsLabel,
     extPromptCount: extInfo.count,
     extPromptKeys: extInfo.keys.slice(0, 6),
     chatVarCount: varsInfo.count,
@@ -1302,6 +1373,7 @@ export function buildMemoryBridgeSnapshot({
         fullText: '',
         getSheetText: () => '',
       },
+      floorSummary: { configured: false, active: false, count: 0, tagsLabel: '', text: '', getByTags: () => '' },
       extPrompts: { count: 0, keys: [], text: '' },
       combinedTablesText: '',
       chatVars: { count: 0, text: '' },
@@ -1320,14 +1392,13 @@ export function buildMemoryBridgeSnapshot({
   const historyExtractor = extractCleanChatHistory(chatArray, {
     defaultDepth: cfg.historyDepth,
     maxScanDepth: scanDepth,
-    maxChars: cfg.maxHistoryChars,
     extractTags: cfg.historyExtractTags,
     charName,
     userName,
     globalObj,
   });
 
-  const defaultSlice = historyExtractor.sliceFloors(cfg.historyDepth, cfg.maxHistoryChars);
+  const defaultSlice = historyExtractor.sliceFloors(cfg.historyDepth);
 
   const baibai = cfg.enableBaiBai
     ? extractBaiBaiMemory({ globalObj, beforeMesid: defaultSlice.earliestMesid })
@@ -1352,6 +1423,31 @@ export function buildMemoryBridgeSnapshot({
         getSheetText: () => '',
       };
 
+  const floorSummaryBase = cfg.enableFloorSummary
+    ? extractFloorSummaryMemory(chatArray, {
+        summaryTags: cfg.floorSummaryTags,
+        maxFloors: cfg.floorSummaryDepth,
+        globalObj,
+      })
+    : { configured: false, active: false, count: 0, tagsLabel: cfg.floorSummaryTags, text: '' };
+  const floorSummary = {
+    ...floorSummaryBase,
+    getByTags: (overrideTags = null, overrideMaxFloors = null) => {
+      const tagsToUse = overrideTags && String(overrideTags).trim()
+        ? overrideTags
+        : cfg.floorSummaryTags;
+      const depthToUse = overrideMaxFloors !== null && overrideMaxFloors !== undefined
+        ? overrideMaxFloors
+        : cfg.floorSummaryDepth;
+      return extractFloorSummaryMemory(chatArray, {
+        summaryTags: tagsToUse,
+        maxFloors: depthToUse,
+        globalObj,
+      }).text;
+    },
+  };
+
+  // Kept intact for backward/advanced compatibility; only extracted when explicitly enabled
   const extPrompts = cfg.enableExtPrompts
     ? extractExtensionPromptsMemory({
         context,
@@ -1361,16 +1457,14 @@ export function buildMemoryBridgeSnapshot({
     : { count: 0, keys: [], text: '' };
 
   const combinedTablesParts = [shujuku.fullText, extPrompts.text].filter(Boolean);
-  const combinedTablesText = combinedTablesParts.length > 0
-    ? clampText(combinedTablesParts.join('\n\n'), MAX_MEMORY_SECTION_CHARS + 2000)
-    : '';
+  const combinedTablesText = combinedTablesParts.join('\n\n');
 
   const chatVars = cfg.enableChatVars
     ? extractChatVariablesMemory({ context, tavernHelper })
     : { count: 0, text: '' };
 
   const expandedCustomMacro = cfg.customMacroTemplate
-    ? clampText(expandHostMacrosSafely(cfg.customMacroTemplate, { context, charName, userName }).trim(), 2400)
+    ? expandHostMacrosSafely(cfg.customMacroTemplate, { context, charName, userName }).trim()
     : '';
   const customMacro = {
     text: expandedCustomMacro ? `[自定义记忆宏补充]\n${expandedCustomMacro}` : '',
@@ -1390,6 +1484,10 @@ export function buildMemoryBridgeSnapshot({
     activeSources.push(`龙血玄黄(${shujuku.nonEmptySheetCount}表)`);
     combinedSections.push(shujuku.fullText);
   }
+  if (floorSummary.active && floorSummary.text) {
+    activeSources.push(`楼层摘要(${floorSummary.count}层)`);
+    combinedSections.push(floorSummary.text);
+  }
   if (extPrompts.text) {
     activeSources.push(`注入池(${extPrompts.count})`);
     combinedSections.push(extPrompts.text);
@@ -1404,10 +1502,7 @@ export function buildMemoryBridgeSnapshot({
   }
 
   const combinedMemoryText = combinedSections.length > 0
-    ? clampText(
-        `【赛博小手机 · 长期记忆与数据库同步（只读提取）】\n${combinedSections.join('\n\n')}`,
-        MAX_COMBINED_MEMORY_CHARS
-      )
+    ? `【赛博小手机 · 长期记忆与数据库同步（只读提取）】\n${combinedSections.join('\n\n')}`
     : '';
 
   return {
@@ -1420,22 +1515,23 @@ export function buildMemoryBridgeSnapshot({
     keywordScanText: historyExtractor.keywordScanText,
     getHistoryBody: (overrideDepth, overrideTags = null) => {
       const d = overrideDepth === undefined || overrideDepth === null ? cfg.historyDepth : overrideDepth;
-      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars, overrideTags).bodyText;
+      return historyExtractor.sliceFloors(d, null, overrideTags).bodyText;
     },
     getHistoryTurns: (overrideDepth, overrideTags = null) => {
       const d = overrideDepth === undefined || overrideDepth === null ? cfg.historyDepth : overrideDepth;
-      return historyExtractor.sliceFloors(d, cfg.maxHistoryChars, overrideTags).turnMessages;
+      return historyExtractor.sliceFloors(d, null, overrideTags).turnMessages;
     },
     baibai,
     horae,
     shujuku,
+    floorSummary,
     extPrompts,
     combinedTablesText,
     chatVars,
     customMacro,
     combinedMemoryText,
     autoInjectWhenNoSlot: cfg.autoInjectWhenNoSlot,
-    userPersona: redactSecrets(String(userPersona || '').trim()).slice(0, 1200),
+    userPersona: redactSecrets(String(userPersona || '').trim()),
     worldbookText: String(worldbookText || '').trim(),
     contactsSummary: String(contactsSummary || '').trim(),
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),

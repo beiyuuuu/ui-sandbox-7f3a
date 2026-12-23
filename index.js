@@ -350,6 +350,7 @@ function buildViewModel() {
       context,
       tavernHelper: globalThis.TavernHelper,
       globalObj: globalThis,
+      memoryConfig: runtimeState.prefs.memoryConfig,
     }),
     desktop: {
       installedApps: runtimeState.chatState.desktop.installedApps.slice(),

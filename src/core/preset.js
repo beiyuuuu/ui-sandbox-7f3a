@@ -7,9 +7,7 @@ export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
 const VALID_SCOPE_IDS = new Set(PRESET_SCOPE_IDS);
 const VALID_ROLES = new Set(['system', 'user', 'assistant']);
 const VALID_POSITIONS = new Set(['before', 'after']);
-const MAX_ENTRIES_PER_PRESET = 120;
-const MAX_ENTRY_CONTENT_LEN = 64000;
-const MAX_TOTAL_INJECTED_CHARS = 120000;
+const MAX_ENTRIES_PER_PRESET = 200;
 
 const PROTOCOL_ANCHOR_TAGS = {
   weibo: '<weibo>...</weibo>（兼容旧版 CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END）',
@@ -97,7 +95,7 @@ function sanitizeRole(rawRole) {
 function sanitizeEntry(raw, fallbackIndex = 0) {
   if (!isPlainObject(raw)) return null;
   const rawContent = typeof raw.content === 'string' ? raw.content : '';
-  const cleanContent = redactSecretStrings(rawContent).slice(0, MAX_ENTRY_CONTENT_LEN);
+  const cleanContent = redactSecretStrings(rawContent);
   if (!cleanContent.trim()) return null;
 
   const identifier = clampString(
@@ -225,7 +223,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,2})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,3})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -616,16 +614,16 @@ function substituteMacros(content, charName, userName) {
   return out;
 }
 
-const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi;
+const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi;
 const NO_HISTORY_SLOT_RE = /\{\{\s*cp_no_history\s*\}\}/gi;
 const MEMORY_SLOT_RE =
-  /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
+  /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|(?:floor_summary|summary_tag)(?:::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
 const SHUJUKU_SLOT_RE = /\{\{\s*cp_(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?\s*\}\}/gi;
 const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
 const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
-const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}\s*$/i;
+const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
 /**
@@ -664,7 +662,7 @@ export function inspectPresetSlots(presetsState, appId) {
       if (hm[1] !== undefined) {
         const n = Number(hm[1]);
         if (Number.isFinite(n) && n > info.maxRequestedHistoryDepth) {
-          info.maxRequestedHistoryDepth = Math.min(50, n);
+          info.maxRequestedHistoryDepth = Math.min(200, n);
         }
       }
     }
@@ -799,14 +797,14 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return '';
   });
 
-  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
+  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
     const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
     const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';
     record(normalizeSlotBadge(m), val);
     return val;
   });
-  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
+  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
     const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
     const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';
@@ -874,6 +872,30 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     const val = typeof memorySnapshot.shujuku?.getSheetText === 'function'
       ? memorySnapshot.shujuku.getSheetText(q)
       : '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_(?:floor_summary|summary_tag)(?:::([^}]+))?\s*\}\}/gi, (m, argRaw) => {
+    let val = '';
+    if (argRaw !== undefined && String(argRaw).trim()) {
+      const parts = String(argRaw).split('::').map((p) => p.trim()).filter(Boolean);
+      let overrideDepth = null;
+      let overrideTags = null;
+      if (parts.length >= 2 && /^\d+$/.test(parts[0])) {
+        overrideDepth = Number(parts[0]);
+        overrideTags = parts.slice(1).join(',');
+      } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
+        overrideDepth = Number(parts[0]);
+      } else {
+        overrideTags = parts.join(',');
+      }
+      val = typeof memorySnapshot.floorSummary?.getByTags === 'function'
+        ? memorySnapshot.floorSummary.getByTags(overrideTags, overrideDepth)
+        : (memorySnapshot.floorSummary?.text || '');
+    } else {
+      val = memorySnapshot.floorSummary?.text
+        || (typeof memorySnapshot.floorSummary?.getByTags === 'function' ? memorySnapshot.floorSummary.getByTags(null, null) : '');
+    }
     record(normalizeSlotBadge(m), val);
     return val;
   });
@@ -986,7 +1008,6 @@ export function applyOnlinePresetToOrderedPrompts(
 
   const beforeMsgs = [];
   const afterMsgs = [];
-  let injectedChars = 0;
   let hadEnabledPresetAttempt = false;
 
   for (const entry of effective.preset.entries) {
@@ -1005,14 +1026,9 @@ export function applyOnlinePresetToOrderedPrompts(
         : [];
       const insertedTurnParts = [];
       for (const turn of turns) {
-        if (!turn || !turn.content || injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
-        const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
-        const clipped = turn.content.length <= remaining
-          ? turn.content
-          : `${turn.content.slice(0, Math.max(24, remaining - 1))}…`;
-        injectedChars += clipped.length;
-        insertedTurnParts.push(clipped);
-        targetBucket.push({ role: sanitizeRole(turn.role), content: clipped });
+        if (!turn || !turn.content) continue;
+        insertedTurnParts.push(turn.content);
+        targetBucket.push({ role: sanitizeRole(turn.role), content: turn.content });
       }
       slotRecorder.record(slotBadge, insertedTurnParts.join('\n\n'));
       continue;
@@ -1031,13 +1047,8 @@ export function applyOnlinePresetToOrderedPrompts(
       if (hadSlotToken) continue;
       continue;
     }
-    if (injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
 
-    const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
-    const clipped = text.length <= remaining ? text : `${text.slice(0, Math.max(24, remaining - 1))}…`;
-    injectedChars += clipped.length;
-
-    targetBucket.push({ role: sanitizeRole(entry.role), content: clipped });
+    targetBucket.push({ role: sanitizeRole(entry.role), content: text });
   }
 
   const slotStats = slotRecorder.finalize();

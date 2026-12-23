@@ -370,14 +370,17 @@ export function createCyberPhoneUI(callbacks) {
           reasoningEffort: oneOf(aiApi.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
         },
         memoryConfig: {
-          historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 50),
-          maxHistoryChars: clamp(Math.round(num(memRaw.maxHistoryChars) === null ? 8000 : num(memRaw.maxHistoryChars)), 400, 48000),
+          historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 200),
           historyExtractTags: str(memRaw.historyExtractTags).slice(0, 200),
           enableBaiBai: memRaw.enableBaiBai !== false,
           enableHorae: memRaw.enableHorae !== false,
           enableShujuku: memRaw.enableShujuku !== false,
-          enableExtPrompts: memRaw.enableExtPrompts !== false,
-          enableChatVars: memRaw.enableChatVars !== false,
+          enableFloorSummary: memRaw.enableFloorSummary === true,
+          floorSummaryTags: typeof memRaw.floorSummaryTags === 'string' ? str(memRaw.floorSummaryTags).slice(0, 200) : '<draft>',
+          floorSummaryDepth: clamp(Math.round(num(memRaw.floorSummaryDepth) === null ? 20 : num(memRaw.floorSummaryDepth)), 0, 500),
+          // Preserved in data layer for backward compatibility, hidden from main UI
+          enableExtPrompts: memRaw.enableExtPrompts === true,
+          enableChatVars: memRaw.enableChatVars === true,
           customMacroTemplate: str(memRaw.customMacroTemplate).slice(0, 2000),
           autoInjectWhenNoSlot: memRaw.autoInjectWhenNoSlot !== false,
         },
@@ -391,6 +394,8 @@ export function createCyberPhoneUI(callbacks) {
         shujukuSheetCount: Math.max(0, Math.floor(num(memStatusRaw.shujukuSheetCount) || 0)),
         shujukuNonEmptyCount: Math.max(0, Math.floor(num(memStatusRaw.shujukuNonEmptyCount) || 0)),
         shujukuSheetNames: arr(memStatusRaw.shujukuSheetNames).map((k) => str(k)).filter(Boolean).slice(0, 10),
+        floorSummaryCount: Math.max(0, Math.floor(num(memStatusRaw.floorSummaryCount) || 0)),
+        floorSummaryTagsLabel: str(memStatusRaw.floorSummaryTagsLabel),
         extPromptCount: Math.max(0, Math.floor(num(memStatusRaw.extPromptCount) || 0)),
         extPromptKeys: arr(memStatusRaw.extPromptKeys).map((k) => str(k)).filter(Boolean).slice(0, 6),
         chatVarCount: Math.max(0, Math.floor(num(memStatusRaw.chatVarCount) || 0)),
@@ -6552,15 +6557,6 @@ export function createCyberPhoneUI(callbacks) {
     const mc = vm.prefs.memoryConfig;
     const ms = vm.memoryStatus || {};
     const quickDepths = [0, 1, 2, 5, 10, 20];
-    const quickBudgets = [
-      { value: '4000', label: '4千字' },
-      { value: '8000', label: '8千字' },
-      { value: '15000', label: '1.5万字' },
-      { value: '40000', label: '4万字' },
-    ];
-    const activeBudgetStr = quickBudgets.some((b) => Number(b.value) === mc.maxHistoryChars)
-      ? String(mc.maxHistoryChars)
-      : '8000';
 
     const statusBadge = (label, ok, detail) => h('span', {
       class: `st-cp-wb-pill ${ok ? 'st-cp-wb-pill--key' : 'st-cp-wb-pill--role'}`,
@@ -6579,13 +6575,13 @@ export function createCyberPhoneUI(callbacks) {
           class: 'st-cp-input st-cp-mem-depth-input',
           type: 'number',
           min: '0',
-          max: '50',
+          max: '200',
           value: String(mc.historyDepth),
           'aria-label': '自定义读取历史楼层数',
           'data-cp-focus': 'mem-depth-custom',
         });
         customInput.addEventListener('change', () => {
-          const parsed = Math.max(0, Math.min(50, Math.round(Number(customInput.value) || 0)));
+          const parsed = Math.max(0, Math.min(200, Math.round(Number(customInput.value) || 0)));
           customInput.value = String(parsed);
           saveMemoryPatch({ historyDepth: parsed }, `默认读取最近 ${parsed} 层聊天历史`);
         });
@@ -6598,7 +6594,7 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-input',
       type: 'text',
       maxlength: '120',
-      placeholder: '例如：<content>（留空读整层；多标签逗号分隔，如 <content>, <正文>）',
+      placeholder: '例如：<content>（留空读整层；多标签用逗号分隔）',
       'aria-label': '仅读取指定标签内的历史正文',
       'data-cp-focus': 'mem-extract-tag-input',
       value: tagDraft,
@@ -6609,7 +6605,7 @@ export function createCyberPhoneUI(callbacks) {
       ui.memTagDirty = false;
       saveMemoryPatch(
         { historyExtractTags: clean },
-        clean ? `历史记录仅提取 ${clean} 标签内正文` : '已恢复读取完整历史楼层'
+        clean ? `历史原文仅提取 ${clean} 标签` : '已恢复读取完整历史楼层'
       );
     };
     tagInput.addEventListener('input', () => {
@@ -6623,48 +6619,69 @@ export function createCyberPhoneUI(callbacks) {
       }
     });
     const quickTagPresets = [
-      { label: '整层（不限标签）', val: '' },
+      { label: '整层（不限）', val: '' },
       { label: '仅 <content>', val: '<content>' },
       { label: '仅 <正文>', val: '<正文>' },
     ];
 
-    const macroDraft = ui.memMacroDirty ? str(ui.memMacroDraft) : str(mc.customMacroTemplate);
-    const macroInput = h('input', {
+    const curSummaryTagStr = str(mc.floorSummaryTags).trim();
+    const sumTagDraft = ui.memSumTagDirty ? str(ui.memSumTagDraft) : curSummaryTagStr;
+    const sumTagInput = h('input', {
       class: 'st-cp-input',
       type: 'text',
-      maxlength: '2000',
-      placeholder: '可选：如 {{tableData}} 或 {{getvar::状态表}}',
-      'aria-label': '附加记忆宏模板',
-      'data-cp-focus': 'mem-macro-input',
-      value: macroDraft,
+      maxlength: '120',
+      placeholder: '填入摘要标签，如 <draft>、<摘要>、<summary>',
+      'aria-label': '楼层摘要提取标签',
+      'data-cp-focus': 'mem-sum-tag-input',
+      value: sumTagDraft,
     });
-    macroInput.addEventListener('input', () => {
-      ui.memMacroDraft = macroInput.value;
-      ui.memMacroDirty = macroInput.value.trim() !== str(mc.customMacroTemplate).trim();
+    const commitSumTagDraft = (nextVal) => {
+      const clean = str(nextVal).trim();
+      ui.memSumTagDraft = clean;
+      ui.memSumTagDirty = false;
+      saveMemoryPatch(
+        { floorSummaryTags: clean },
+        clean ? `楼层摘要标签已设为 ${clean}` : '已清空楼层摘要标签'
+      );
+    };
+    sumTagInput.addEventListener('input', () => {
+      ui.memSumTagDraft = sumTagInput.value;
+      ui.memSumTagDirty = sumTagInput.value.trim() !== curSummaryTagStr;
     });
+    sumTagInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitSumTagDraft(sumTagInput.value);
+      }
+    });
+    const quickSumTagPresets = [
+      { label: '<draft>', val: '<draft>' },
+      { label: '<摘要>', val: '<摘要>' },
+      { label: '<summary>', val: '<summary>' },
+      { label: '<memory>', val: '<memory>' },
+    ];
+    const quickSumDepths = [
+      { label: '最近 10 层', val: 10 },
+      { label: '最近 20 层', val: 20 },
+      { label: '最近 50 层', val: 50 },
+      { label: '全部楼层', val: 0 },
+    ];
 
     const slotsExpanded = Boolean(ui.memSlotsOpen);
     const slotList = Array.isArray(PRESET_SLOT_CATALOG) ? PRESET_SLOT_CATALOG : [];
 
     const rows = [
       h('div', { class: 'st-cp-row st-cp-row--stack' },
-        h('span', { class: 'st-cp-row__label', text: '当前酒馆环境记忆源检测' }),
+        h('span', { class: 'st-cp-row__label', text: '当前环境状态' }),
         h('div', { class: 'st-cp-insp-meta' },
           statusBadge('柏宝书', ms.baibaiDetected, ms.baibaiDetected ? '已就绪' : '未检出'),
           statusBadge('Horae', ms.horaeEnabled, ms.horaeEnabled ? '已就绪' : (ms.horaeDetected ? '已装未启' : '未检出')),
           statusBadge('龙血玄黄', ms.shujukuDetected, ms.shujukuActive ? `已就绪(${ms.shujukuNonEmptyCount}表)` : (ms.shujukuDetected ? '已装空表' : '未检出')),
-          statusBadge('注入池/表格', ms.extPromptCount > 0, ms.extPromptCount > 0 ? `${ms.extPromptCount} 项` : '空'),
-          statusBadge('聊天变量', ms.chatVarCount > 0, ms.chatVarCount > 0 ? `${ms.chatVarCount} 项` : '空'),
+          statusBadge('楼层摘要', mc.enableFloorSummary && ms.floorSummaryCount > 0, mc.enableFloorSummary ? (ms.floorSummaryCount > 0 ? `命中 ${ms.floorSummaryCount} 层` : '待匹配') : '未开启'),
           statusBadge('当前聊天', ms.totalChatFloors > 0, `${ms.totalChatFloors} 层`))),
       h('div', { class: 'st-cp-row st-cp-row--stack' },
-        h('span', { class: 'st-cp-row__label', text: '默认读取历史聊天层数' }),
+        h('span', { class: 'st-cp-row__label', text: '近期历史原文层数（完整发送 · 零字数截断）' }),
         depthChips,
-        h('span', {
-          class: 'st-cp-row__desc',
-          text: '自动剔除 <think>、状态栏 CSS/脚本、番外隐藏楼与小手机标签，完整保留每层头尾剧情；你也可以在各 App 独立预设里用 {{cp_history::层数}} 单独覆盖。',
-        })),
-      h('div', { class: 'st-cp-row st-cp-row--stack' },
-        h('span', { class: 'st-cp-row__label', text: '仅读取指定标签内正文（过滤状态头与小剧场）' }),
         h('div', { class: 'st-cp-mem-depths' },
           ...quickTagPresets.map((qp) => {
             const isHit = curExtractTagStr.toLowerCase() === qp.val.toLowerCase();
@@ -6685,14 +6702,8 @@ export function createCyberPhoneUI(callbacks) {
           }, '应用')),
         h('span', {
           class: 'st-cp-row__desc',
-          text: '比如填 <content> 后，AI 楼层只会提取 <content>...</content> 之间的纯正文，自动丢弃外面的状态栏、<draft> 摘要与 <sidestory> 小剧场（玩家自己发的无标签消息仍正常保留）。',
+          text: '选几层就完整发送几层（绝不半截掐断）；填 <content> 可只取正文标签内部，干净过滤掉状态头与小剧场。',
         })),
-      h('div', { class: 'st-cp-row st-cp-row--stack' },
-        h('span', { class: 'st-cp-row__label', text: '历史原文总字数上限' }),
-        segmented(quickBudgets, activeBudgetStr, (val) => {
-          const n = Number(val) || 8000;
-          saveMemoryPatch({ maxHistoryChars: n }, `历史字数预算已设为 ${n} 字`);
-        }, '历史原文总字数上限', 'mem-budget', 'st-cp-seg--block st-cp-seg--sm')),
       row(
         '柏宝书 (ST-BaiBai-Book)',
         switchEl(mc.enableBaiBai, '适配柏宝书记忆', (next) => saveMemoryPatch({ enableBaiBai: next }), 'mem-baibai'),
@@ -6707,48 +6718,66 @@ export function createCyberPhoneUI(callbacks) {
         '龙血玄黄·数据库 (shujuku / ACU)',
         switchEl(mc.enableShujuku, '适配龙血玄黄数据库', (next) => saveMemoryPatch({ enableShujuku: next }), 'mem-shujuku'),
         ms.shujukuSheetNames && ms.shujukuSheetNames.length
-          ? `当前可读表：${ms.shujukuSheetNames.join('、')}（支持 {{cp_shujuku}} 全表、纪要/人物分表及 {{cp_shujuku_sheet::表名}} 按表点菜）`
+          ? `当前可读表：${ms.shujukuSheetNames.join('、')}（支持 {{cp_shujuku}} 全表、纪要/人物分表及 {{cp_shujuku_sheet::表名}}）`
           : '只读读取 window.AutoCardUpdaterAPI 实时合并表格（大纲/纪要/重要角色/自定义表），不改表、不触发自动填表。',
       ),
       row(
-        '酒馆注入池（总结 / 向量 / 记忆表格数据库）',
-        switchEl(mc.enableExtPrompts, '读取酒馆注入池记忆与表格', (next) => saveMemoryPatch({ enableExtPrompts: next }), 'mem-ext'),
-        ms.extPromptKeys && ms.extPromptKeys.length
-          ? `当前已捕获：${ms.extPromptKeys.join('、')}（自动过滤小手机自身摘要，绝不套娃）`
-          : '自动兼容酒馆总结 (1_memory)、向量知识库与各类注入型 Markdown 表格数据库插件。',
+        '读取楼层内嵌摘要（自填标签）',
+        switchEl(mc.enableFloorSummary, '开启读取楼层内嵌摘要', (next) => saveMemoryPatch(
+          { enableFloorSummary: next },
+          next ? `已开启读取楼层摘要（${curSummaryTagStr || '<draft>'}）` : '已关闭楼层摘要提取'
+        ), 'mem-floor-sum'),
+        '适合不挂外部记忆插件、靠主预设每楼自带折叠摘要块（如 <draft>、<摘要>）记剧情的卡片。',
       ),
-      row(
-        '酒馆助手 / MVU 聊天变量',
-        switchEl(mc.enableChatVars, '读取聊天变量数据库', (next) => saveMemoryPatch({ enableChatVars: next }), 'mem-vars'),
-        '只读提取当前聊天的结构化状态变量（TavernHelper / chatMetadata.variables）。',
-      ),
+      ...(mc.enableFloorSummary ? [
+        h('div', { class: 'st-cp-row st-cp-row--stack' },
+          h('span', { class: 'st-cp-row__label', text: '摘要标签与回溯层数' }),
+          h('div', { class: 'st-cp-mem-depths' },
+            ...quickSumTagPresets.map((qp) => {
+              const isHit = curSummaryTagStr.toLowerCase() === qp.val.toLowerCase();
+              return h('button', {
+                type: 'button',
+                class: `st-cp-chip${isHit ? ' is-active' : ''}`,
+                'data-cp-focus': `mem-sum-preset:${qp.val}`,
+                onclick: () => commitSumTagDraft(qp.val),
+              }, qp.label);
+            })),
+          h('div', { class: 'st-cp-mem-macro-bar' },
+            sumTagInput,
+            h('button', {
+              type: 'button',
+              class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+              'data-cp-focus': 'mem-sum-tag-save',
+              onclick: () => commitSumTagDraft(sumTagInput.value),
+            }, '保存')),
+          h('div', { class: 'st-cp-mem-depths' },
+            ...quickSumDepths.map((qd) => {
+              const isHit = mc.floorSummaryDepth === qd.val;
+              return h('button', {
+                type: 'button',
+                class: `st-cp-chip${isHit ? ' is-active' : ''}`,
+                'data-cp-focus': `mem-sum-depth:${qd.val}`,
+                onclick: () => saveMemoryPatch(
+                  { floorSummaryDepth: qd.val },
+                  qd.val === 0 ? '已设为读取全部楼层的摘要' : `已设为读取最近 ${qd.val} 层摘要`
+                ),
+              }, qd.label);
+            })),
+          h('span', {
+            class: 'st-cp-row__desc',
+            text: ms.floorSummaryCount > 0
+              ? `当前聊天已匹配到 ${ms.floorSummaryCount} 层 ${ms.floorSummaryTagsLabel || curSummaryTagStr} 摘要（自动剥离 <details> 折叠外壳，可通过 {{cp_memory}} 或 {{cp_floor_summary}} 插入）。`
+              : `当前聊天暂未扫到 ${curSummaryTagStr || '指定标签'} 摘要块；请确认标签名与正文源码中的摘要标签一致。`,
+          })),
+      ] : []),
       row(
         '未写插口时自动附加记忆',
         switchEl(mc.autoInjectWhenNoSlot, '未写插口时自动附加记忆', (next) => saveMemoryPatch(
           { autoInjectWhenNoSlot: next },
           next ? '已开启默认自动附加记忆' : '已设为仅按预设插口注入记忆'
         ), 'mem-autoinject'),
-        '开启时：没挂预设或预设里没写记忆插口的 App 会自动带上记忆；关闭时：只有你在预设里写了 {{cp_memory}} 等插口的 App 才注入记忆。',
+        '开启时：没写记忆插口的 App 会自动带上已开启的记忆；关闭时：仅在预设写了 {{cp_memory}} 等插口处按位插入。',
       ),
-      h('div', { class: 'st-cp-row st-cp-row--stack' },
-        h('span', { class: 'st-cp-row__label', text: '附加记忆宏模板（可选，通吃任意冷门数据库宏）' }),
-        h('div', { class: 'st-cp-mem-macro-bar' },
-          macroInput,
-          h('button', {
-            type: 'button',
-            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
-            'data-cp-focus': 'mem-macro-save',
-            onclick: () => {
-              const cleanVal = str(macroInput.value).trim();
-              ui.memMacroDirty = false;
-              ui.memMacroDraft = cleanVal;
-              saveMemoryPatch({ customMacroTemplate: cleanVal }, cleanVal ? '附加记忆宏已保存' : '已清空附加记忆宏');
-            },
-          }, '保存')),
-        h('span', {
-          class: 'st-cp-row__desc',
-          text: '预设条目里也可以直接写酒馆原生宏或第三方数据库宏（如 {{bbsVars}}、{{getvar::...}}），发送前会自动调用酒馆宏引擎展开。',
-        })),
       h('div', { class: 'st-cp-row st-cp-row--stack' },
         h('div', { class: 'st-cp-mem-slots-head' },
           h('div', { class: 'st-cp-row__text' },

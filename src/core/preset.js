@@ -7,7 +7,7 @@ export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
 const VALID_SCOPE_IDS = new Set(PRESET_SCOPE_IDS);
 const VALID_ROLES = new Set(['system', 'user', 'assistant']);
 const VALID_POSITIONS = new Set(['before', 'after']);
-const MAX_ENTRIES_PER_PRESET = 200;
+const MAX_ENTRIES_PER_PRESET = 1000;
 
 const PROTOCOL_ANCHOR_TAGS = {
   weibo: '<weibo>...</weibo>（兼容旧版 CYBER_PHONE_WEIBO_START ... CYBER_PHONE_WEIBO_END）',
@@ -223,7 +223,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,3})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -614,7 +614,7 @@ function substituteMacros(content, charName, userName) {
   return out;
 }
 
-const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi;
+const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}/gi;
 const NO_HISTORY_SLOT_RE = /\{\{\s*cp_no_history\s*\}\}/gi;
 const MEMORY_SLOT_RE =
   /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|(?:floor_summary|summary_tag)(?:::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
@@ -623,7 +623,7 @@ const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
 const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
-const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}\s*$/i;
+const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
 /**
@@ -662,7 +662,7 @@ export function inspectPresetSlots(presetsState, appId) {
       if (hm[1] !== undefined) {
         const n = Number(hm[1]);
         if (Number.isFinite(n) && n > info.maxRequestedHistoryDepth) {
-          info.maxRequestedHistoryDepth = Math.min(200, n);
+          info.maxRequestedHistoryDepth = Math.min(2000, n);
         }
       }
     }
@@ -797,14 +797,14 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return '';
   });
 
-  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
+  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
     const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
     const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';
     record(normalizeSlotBadge(m), val);
     return val;
   });
-  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,3}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
+  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}/gi, (m, depthStr, tagStr) => {
     const d = depthStr !== undefined ? Number(depthStr) : undefined;
     const overrideTags = tagStr !== undefined ? String(tagStr).trim() : null;
     const val = memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d, overrideTags) : '';

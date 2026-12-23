@@ -8,7 +8,7 @@ import { stripWeChatBlockForDisplay } from './wechat-protocol.js';
 import { stripContactsBlockForDisplay } from './contacts-protocol.js';
 
 export const DEFAULT_HISTORY_DEPTH = 2;
-export const MAX_HISTORY_SCAN_DEPTH = 200;
+export const MAX_HISTORY_SCAN_DEPTH = 2000;
 export const DEFAULT_FLOOR_SUMMARY_DEPTH = 20;
 
 /**
@@ -227,12 +227,10 @@ export function sanitizeMemoryConfig(raw) {
     enableShujuku: raw.enableShujuku !== false,
     enableFloorSummary: raw.enableFloorSummary === true,
     floorSummaryTags: rawSummaryTags,
-    floorSummaryDepth: clampInt(raw.floorSummaryDepth, 0, 500, defaults.floorSummaryDepth),
+    floorSummaryDepth: clampInt(raw.floorSummaryDepth, 0, 100000, defaults.floorSummaryDepth),
     enableExtPrompts: raw.enableExtPrompts === true,
     enableChatVars: raw.enableChatVars === true,
-    customMacroTemplate: redactSecrets(typeof raw.customMacroTemplate === 'string' ? raw.customMacroTemplate : '')
-      .trim()
-      .slice(0, 2000),
+    customMacroTemplate: redactSecrets(typeof raw.customMacroTemplate === 'string' ? raw.customMacroTemplate : '').trim(),
     autoInjectWhenNoSlot: raw.autoInjectWhenNoSlot !== false,
   };
 }
@@ -406,9 +404,9 @@ function cleanExtractedSummaryFragment(rawInner, targetTags) {
   if (!s) return '';
   const targetsSummaryItself = Array.isArray(targetTags)
     && targetTags.some((t) => String(t || '').toLowerCase() === 'summary');
-  // Strip collapsible `<details><summary>🌀摘要</summary>...</details>` header label unless user explicitly targeted `<summary>`
-  if (!targetsSummaryItself) {
-    s = s.replace(/<summary\b[^>]*>[\s\S]{0,80}?<\/summary\s*>/gi, '');
+  // Strip collapsible `<details><summary>🌀摘要</summary>...</details>` header label when inside `<details>`
+  if (!targetsSummaryItself && /<details\b/i.test(s)) {
+    s = s.replace(/<summary\b[^>]*>[\s\S]{0,120}?<\/summary\s*>/gi, '');
   }
   s = s
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
@@ -444,7 +442,7 @@ export function extractFloorSummaryMemory(
   }
 
   const baibaiApi = globalObj?.STBaiBaiBook || null;
-  const limit = clampInt(maxFloors, 0, 500, DEFAULT_FLOOR_SUMMARY_DEPTH);
+  const limit = clampInt(maxFloors, 0, 100000, DEFAULT_FLOOR_SUMMARY_DEPTH);
   const alt = parsedTags.map(escapeTagForRegex).join('|');
   const closedRe = new RegExp(`<(${alt})\\b[^>]*>([\\s\\S]*?)<\\/\\1[ \\t]*>`, 'gi');
 
@@ -506,13 +504,13 @@ const BAIBAI_OUTER_LABELS = {
   2: '2(明显亲近)',
 };
 
-function formatCompactValue(val, maxLen = 180) {
+function formatCompactValue(val) {
   if (val === null || val === undefined || val === '') return '';
   if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-    return String(val).trim().slice(0, maxLen);
+    return String(val).trim();
   }
   try {
-    return JSON.stringify(val).slice(0, maxLen);
+    return JSON.stringify(val);
   } catch {
     return '';
   }
@@ -520,6 +518,7 @@ function formatCompactValue(val, maxLen = 180) {
 
 /**
  * Adapter 1: ST-BaiBai-Book (`globalThis.STBaiBaiBook` Public Read-Only API v1).
+ * Zero item-count or character-length caps: preserves all vars, plans, items, scenes, NPCs, lifeDetails, and history.
  */
 export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null } = {}) {
   const empty = {
@@ -537,13 +536,13 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
     const snap = api.getSnapshot();
     if (!isPlainObject(snap)) return { ...empty, detected: true };
 
-    // 1. State & Protagonist & Vars & Items/Plans/Scenes
+    // 1. State & Protagonist & Vars & Items/Plans/Scenes (100% preserved, no slice caps)
     const stateLines = [];
     if (isPlainObject(snap.state)) {
-      const time = formatCompactValue(snap.state.time, 80);
+      const time = formatCompactValue(snap.state.time);
       const locPath = Array.isArray(snap.state.locationPath) && snap.state.locationPath.length
         ? snap.state.locationPath.filter(Boolean).join(' / ')
-        : formatCompactValue(snap.state.location, 100);
+        : formatCompactValue(snap.state.location);
       if (time || locPath) {
         stateLines.push(`- 当前时间与地点：${[time, locPath].filter(Boolean).join(' ｜ ')}`);
       }
@@ -558,7 +557,7 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
         ['outfit', '当前穿搭'],
         ['condition', '身体/状态'],
       ]) {
-        const v = formatCompactValue(snap.protagonist[k], 120);
+        const v = formatCompactValue(snap.protagonist[k]);
         if (v) pBits.push(`${label}：${v}`);
       }
       if (pBits.length) stateLines.push(`- 主角状态：${pBits.join('；')}`);
@@ -566,9 +565,8 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
 
     if (isPlainObject(snap.vars) && Object.keys(snap.vars).length > 0) {
       const varEntries = Object.entries(snap.vars)
-        .slice(0, 20)
         .map(([k, v]) => {
-          const fv = formatCompactValue(v, 100);
+          const fv = formatCompactValue(v);
           return fv ? `${k}=${fv}` : '';
         })
         .filter(Boolean);
@@ -577,20 +575,18 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
 
     if (Array.isArray(snap.plans) && snap.plans.length > 0) {
       const planBits = snap.plans
-        .slice(0, 8)
-        .map((p) => (typeof p === 'string' ? p.trim() : formatCompactValue(p?.title || p?.text || p?.summary || p?.name, 100)))
+        .map((p) => (typeof p === 'string' ? p.trim() : formatCompactValue(p?.title || p?.text || p?.summary || p?.name)))
         .filter(Boolean);
       if (planBits.length) stateLines.push(`- 当前计划/约定：${planBits.join('；')}`);
     }
 
     if (Array.isArray(snap.items) && snap.items.length > 0) {
       const itemBits = snap.items
-        .slice(0, 12)
         .map((it) => {
           if (typeof it === 'string') return it.trim();
           if (!isPlainObject(it)) return '';
-          const name = formatCompactValue(it.name || it.title, 48);
-          const desc = formatCompactValue(it.status || it.holder || it.description || it.note, 60);
+          const name = formatCompactValue(it.name || it.title);
+          const desc = formatCompactValue(it.status || it.holder || it.description || it.note);
           return name ? (desc ? `${name}(${desc})` : name) : '';
         })
         .filter(Boolean);
@@ -599,25 +595,24 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
 
     if (Array.isArray(snap.scenes) && snap.scenes.length > 0) {
       const sceneBits = snap.scenes
-        .slice(-5)
-        .map((sc) => (typeof sc === 'string' ? sc.trim() : formatCompactValue(sc?.summary || sc?.text || sc?.name || sc?.location, 110)))
+        .map((sc) => (typeof sc === 'string' ? sc.trim() : formatCompactValue(sc?.summary || sc?.text || sc?.name || sc?.location)))
         .filter(Boolean);
       if (sceneBits.length) stateLines.push(`- 场景记忆：${sceneBits.join(' / ')}`);
     }
 
     const stateText = stateLines.length
-      ? clampText(`[柏宝书 · 当前剧情状态]\n${stateLines.join('\n')}`, 2200)
+      ? clampText(`[柏宝书 · 当前剧情状态]\n${redactSecrets(stateLines.join('\n'))}`)
       : '';
 
-    // 2. NPCs (with inner affinity vs outer attitude) + Life Details
+    // 2. NPCs (with inner affinity vs outer attitude) + Life Details (all kept intact)
     const npcLines = [];
     if (Array.isArray(snap.npcs) && snap.npcs.length > 0) {
-      for (const npc of snap.npcs.slice(0, 18)) {
+      for (const npc of snap.npcs) {
         if (!isPlainObject(npc)) continue;
-        const name = formatCompactValue(npc.name || npc.id, 40);
+        const name = formatCompactValue(npc.name || npc.id);
         if (!name) continue;
-        const role = formatCompactValue(npc.identity || npc.role || npc.title || npc.relation, 70);
-        const status = formatCompactValue(npc.status || npc.condition || npc.location || npc.summary, 90);
+        const role = formatCompactValue(npc.identity || npc.role || npc.title || npc.relation);
+        const status = formatCompactValue(npc.status || npc.condition || npc.location || npc.summary);
         const affParts = [];
         if (npc.affinityInner !== null && npc.affinityInner !== undefined && BAIBAI_INNER_LABELS[String(npc.affinityInner)]) {
           affParts.push(`内心:${BAIBAI_INNER_LABELS[String(npc.affinityInner)]}`);
@@ -625,7 +620,7 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
         if (npc.affinityOuter !== null && npc.affinityOuter !== undefined && BAIBAI_OUTER_LABELS[String(npc.affinityOuter)]) {
           affParts.push(`外在:${BAIBAI_OUTER_LABELS[String(npc.affinityOuter)]}`);
         }
-        const affNote = formatCompactValue(npc.affinityNote, 90);
+        const affNote = formatCompactValue(npc.affinityNote);
         if (affNote) affParts.push(affNote);
         const detail = [role, status, affParts.join(' · ')].filter(Boolean).join(' ｜ ');
         npcLines.push(`- ${name}${detail ? `：${detail}` : ''}`);
@@ -635,10 +630,9 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
     if (Array.isArray(snap.lifeDetails) && snap.lifeDetails.length > 0) {
       const detailBits = snap.lifeDetails
         .filter((d) => isPlainObject(d) && d.text && d.tier !== 'archived')
-        .slice(0, 16)
         .map((d) => {
-          const subj = d.subject === 'user' || !d.subject ? '主角' : formatCompactValue(d.subject, 32);
-          return `${subj}：${formatCompactValue(d.text, 90)}`;
+          const subj = d.subject === 'user' || !d.subject ? '主角' : formatCompactValue(d.subject);
+          return `${subj}：${formatCompactValue(d.text)}`;
         });
       if (detailBits.length) {
         npcLines.push(`- 人物生活习惯小档案：${detailBits.join('；')}`);
@@ -646,7 +640,7 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
     }
 
     const npcsText = npcLines.length
-      ? clampText(`[柏宝书 · 人物关系与小档案]\n${npcLines.join('\n')}`, 2400)
+      ? clampText(`[柏宝书 · 人物关系与小档案]\n${redactSecrets(npcLines.join('\n'))}`)
       : '';
 
     // 3. Compressed Historical Plot Summary (up to beforeMesid if available, else getInjectedHistory)
@@ -668,7 +662,7 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
       }
     }
     const historyText = rawHistory
-      ? clampText(`[柏宝书 · 历史剧情脉络摘要]\n${redactSecrets(rawHistory)}`, 3400)
+      ? clampText(`[柏宝书 · 历史剧情脉络摘要]\n${redactSecrets(rawHistory)}`)
       : '';
 
     const fullParts = [stateText, npcsText, historyText].filter(Boolean);
@@ -688,7 +682,102 @@ export function extractBaiBaiMemory({ globalObj = globalThis, beforeMesid = null
 }
 
 /**
- * Adapter 2: SillyTavern-Horae (`window.Horae` Public Read-Only API + `horae_meta.customTables`).
+ * Renders a Horae custom/global/character table in read-only text form.
+ * Supports Horae's native `"r-c"` coordinate dictionary (`rows`/`cols` numbers + `data["0-0"]`)
+ * with template header (row 0 / col 0) overlay sync, plus array-table fallback. Zero cell/row truncation.
+ */
+function cleanHoraeCell(val) {
+  const s = formatCompactValue(val);
+  if (!s) return '';
+  return redactSecrets(s).replace(/\r?\n+/g, ' ').trim();
+}
+
+function renderHoraeGridTable(tbl, overlayData = null) {
+  if (!isPlainObject(tbl)) return '';
+  const tName = cleanHoraeCell(tbl.name || tbl.title || tbl.id) || '自定义表';
+
+  // Merge template row-0/col-0 header labels onto per-chat/per-card overlay data (matching Horae _getResolved*Tables)
+  let dataObj = null;
+  if (isPlainObject(overlayData?.data)) {
+    dataObj = { ...overlayData.data };
+    if (isPlainObject(tbl.data)) {
+      for (const [key, val] of Object.entries(tbl.data)) {
+        const parts = key.split('-');
+        if (parts.length === 2 && (Number(parts[0]) === 0 || Number(parts[1]) === 0) && val !== undefined && val !== '') {
+          dataObj[key] = val;
+        }
+      }
+    }
+  } else if (isPlainObject(tbl.data)) {
+    dataObj = tbl.data;
+  }
+
+  const rowCount = Number(overlayData?.rows ?? tbl.rows);
+  const colCount = Number(overlayData?.cols ?? tbl.cols);
+
+  if (dataObj && Number.isFinite(rowCount) && Number.isFinite(colCount) && rowCount >= 1 && colCount >= 1) {
+    let lastDataRow = 0;
+    for (let r = rowCount - 1; r >= 1; r -= 1) {
+      for (let c = 0; c < colCount; c += 1) {
+        if (String(dataObj[`${r}-${c}`] || '').trim()) {
+          lastDataRow = r;
+          break;
+        }
+      }
+      if (lastDataRow > 0) break;
+    }
+    if (lastDataRow === 0) return '';
+
+    const headers = [];
+    for (let c = 0; c < colCount; c += 1) {
+      headers.push(cleanHoraeCell(dataObj[`0-${c}`]) || (c === 0 ? '项目' : `列${c}`));
+    }
+    const bodyRows = [];
+    for (let r = 1; r <= lastDataRow; r += 1) {
+      const cells = [];
+      let hasAny = false;
+      for (let c = 0; c < colCount; c += 1) {
+        const cell = cleanHoraeCell(dataObj[`${r}-${c}`]);
+        if (cell) hasAny = true;
+        cells.push(cell);
+      }
+      if (hasAny) bodyRows.push(cells.join(' | '));
+    }
+    if (bodyRows.length === 0) return '';
+    return `【${tName}】\n表头：${headers.join(' | ')}\n${bodyRows.join('\n')}`;
+  }
+
+  // Fallback for array-based table structures (`columns` + `rows` array)
+  if (Array.isArray(tbl.rows) && tbl.rows.length > 0) {
+    const cols = Array.isArray(tbl.columns)
+      ? tbl.columns.map((c) => (typeof c === 'string' ? cleanHoraeCell(c) : cleanHoraeCell(c?.name || c?.label || c?.key))).filter(Boolean)
+      : [];
+    const renderedRows = tbl.rows.map((row) => {
+      if (Array.isArray(row)) return row.map((cell) => cleanHoraeCell(cell)).join(' | ');
+      if (isPlainObject(row)) return Object.values(row).map((cell) => cleanHoraeCell(cell)).join(' | ');
+      return cleanHoraeCell(row);
+    }).filter(Boolean);
+    if (renderedRows.length > 0) {
+      return `【${tName}】${cols.length ? `\n表头：${cols.join(' | ')}` : ''}\n${renderedRows.join('\n')}`;
+    }
+  }
+  return '';
+}
+
+function resolveHoraeOverlay(overlayMap, template) {
+  if (!isPlainObject(overlayMap) || !isPlainObject(template)) return null;
+  if (template.id && isPlainObject(overlayMap[template.id])) return overlayMap[template.id];
+  const nameKey = String(template.name || '').trim();
+  if (nameKey && isPlainObject(overlayMap[nameKey])) return overlayMap[nameKey];
+  return null;
+}
+
+/**
+ * Adapter 2: SillyTavern-Horae (`window.Horae` Public Read-Only API + `horae_meta`).
+ * Aligns 1:1 with Horae's native `getEvents(0, 'all')` full scan, `autoSummaries` / `_compressedBy`
+ * non-destructive compression, tiered timeline retention (100% of 摘要/关键/重要 + recent 一般 per `contextDepth`),
+ * full `latest.npcs` / `locationMemory` / cross-floor `agenda` / `relationships`, and all 3 coordinate table layers
+ * (`globalTables`, character `charTables`, and chat `customTables`) with zero character/row truncation.
  */
 export function extractHoraeMemory({ globalObj = globalThis, context = null } = {}) {
   const empty = {
@@ -699,11 +788,12 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
     fullText: '',
   };
   const horae = globalObj?.Horae;
-  const firstMsgTables = Array.isArray(context?.chat) && isPlainObject(context.chat[0]?.horae_meta)
-    ? context.chat[0].horae_meta.customTables
-    : null;
+  const chat = (typeof horae?.getChat === 'function' ? horae.getChat() : null)
+    || (Array.isArray(context?.chat) ? context.chat : []);
+  const hasAnyHoraeMeta = Array.isArray(chat) && chat.some((m) => isPlainObject(m?.horae_meta));
+  const firstMeta = isPlainObject(chat?.[0]?.horae_meta) ? chat[0].horae_meta : null;
 
-  if (!horae && !firstMsgTables) return empty;
+  if (!horae && !firstMeta && !hasAnyHoraeMeta) return empty;
   if (horae && typeof horae.isEnabled === 'function') {
     try {
       if (!horae.isEnabled()) {
@@ -715,32 +805,41 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
   }
 
   try {
+    const horaeSettings = typeof horae?.getSettings === 'function' ? horae.getSettings() : null;
     const stateLines = [];
     const latest = typeof horae?.getLatestState === 'function' ? horae.getLatestState() : null;
     if (isPlainObject(latest)) {
       if (isPlainObject(latest.timestamp)) {
         const dt = [latest.timestamp.story_date, latest.timestamp.story_time, latest.timestamp.absolute]
-          .map((x) => formatCompactValue(x, 60))
+          .map((x) => formatCompactValue(x))
           .filter(Boolean)
           .join(' ');
         if (dt) stateLines.push(`- 剧情时间：${dt}`);
       }
       if (isPlainObject(latest.scene)) {
-        const loc = formatCompactValue(latest.scene.location, 80);
+        const loc = formatCompactValue(latest.scene.location);
         const present = Array.isArray(latest.scene.characters_present)
           ? latest.scene.characters_present.filter(Boolean).join('、')
           : '';
-        const atm = formatCompactValue(latest.scene.atmosphere, 80);
+        const atm = formatCompactValue(latest.scene.atmosphere);
         const sceneStr = [loc && `地点：${loc}`, present && `在场：${present}`, atm && `氛围：${atm}`]
           .filter(Boolean)
           .join(' ｜ ');
         if (sceneStr) stateLines.push(`- 当前场景：${sceneStr}`);
+
+        // Include locationMemory description for current location if recorded in firstMeta
+        if (loc && isPlainObject(firstMeta?.locationMemory)) {
+          const locMem = firstMeta.locationMemory;
+          const exactLocDesc = formatCompactValue(locMem[loc]?.desc);
+          if (exactLocDesc) {
+            stateLines.push(`- 场景记忆（${loc}）：${exactLocDesc}`);
+          }
+        }
       }
       if (isPlainObject(latest.costumes) && Object.keys(latest.costumes).length > 0) {
         const cBits = Object.entries(latest.costumes)
-          .slice(0, 8)
           .map(([who, outfit]) => {
-            const v = formatCompactValue(outfit, 80);
+            const v = formatCompactValue(outfit);
             return v ? `${who}(${v})` : '';
           })
           .filter(Boolean);
@@ -748,9 +847,8 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
       }
       if (isPlainObject(latest.mood) && Object.keys(latest.mood).length > 0) {
         const mBits = Object.entries(latest.mood)
-          .slice(0, 8)
           .map(([who, m]) => {
-            const v = formatCompactValue(m, 60);
+            const v = formatCompactValue(m);
             return v ? `${who}:${v}` : '';
           })
           .filter(Boolean);
@@ -758,11 +856,11 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
       }
       if (isPlainObject(latest.affection) && Object.keys(latest.affection).length > 0) {
         const aBits = Object.entries(latest.affection)
-          .slice(0, 12)
           .map(([who, val]) => {
-            if (typeof val === 'number' || typeof val === 'string') return `${who}:${val}`;
+            if (typeof val === 'number') return val === 0 ? '' : `${who}:${val > 0 ? `+${val}` : val}`;
+            if (typeof val === 'string' && val.trim()) return `${who}:${val.trim()}`;
             if (isPlainObject(val)) {
-              const v = formatCompactValue(val.value ?? val.level ?? val.label ?? val.note, 60);
+              const v = formatCompactValue(val.value ?? val.level ?? val.label ?? val.note);
               return v ? `${who}:${v}` : '';
             }
             return '';
@@ -770,84 +868,282 @@ export function extractHoraeMemory({ globalObj = globalThis, context = null } = 
           .filter(Boolean);
         if (aBits.length) stateLines.push(`- 好感与关系度：${aBits.join('；')}`);
       }
-      if (Array.isArray(latest.relationships) && latest.relationships.length > 0) {
-        const rBits = latest.relationships
-          .slice(0, 10)
-          .map((r) => (typeof r === 'string' ? r.trim() : formatCompactValue(r?.summary || r?.label || r?.relation || r, 80)))
-          .filter(Boolean);
-        if (rBits.length) stateLines.push(`- 人物关系链：${rBits.join('；')}`);
+      // Horae Known NPCs (`latest.npcs`)
+      if (isPlainObject(latest.npcs) && Object.keys(latest.npcs).length > 0) {
+        const npcBits = [];
+        for (const [npcName, info] of Object.entries(latest.npcs)) {
+          const cleanName = String(npcName || '').trim();
+          if (!cleanName || !isPlainObject(info)) continue;
+          const parts = [];
+          if (info.job) parts.push(`职业:${formatCompactValue(info.job)}`);
+          if (info.relationship) parts.push(`关系:${formatCompactValue(info.relationship)}`);
+          if (info.gender) parts.push(`性别:${formatCompactValue(info.gender)}`);
+          if (info.age) parts.push(`年龄:${formatCompactValue(info.age)}`);
+          if (info.race) parts.push(`种族:${formatCompactValue(info.race)}`);
+          if (info.birthday) parts.push(`生日:${formatCompactValue(info.birthday)}`);
+          if (Array.isArray(info._aliases) && info._aliases.length > 0) {
+            parts.push(`曾用名:${info._aliases.filter(Boolean).join('/')}`);
+          }
+          if (info.appearance) parts.push(`外貌:${formatCompactValue(info.appearance)}`);
+          if (info.personality) parts.push(`性格:${formatCompactValue(info.personality)}`);
+          if (info.note) parts.push(`补充:${formatCompactValue(info.note)}`);
+          npcBits.push(parts.length > 0 ? `  · ${cleanName}（${parts.join(' ｜ ')}）` : `  · ${cleanName}`);
+        }
+        if (npcBits.length > 0) {
+          stateLines.push(`- 已知人物档案：\n${npcBits.join('\n')}`);
+        }
       }
+      // Relationship network (`firstMeta.relationships` + `latest.relationships`)
+      const relSet = new Set();
+      const relSources = [
+        ...(Array.isArray(firstMeta?.relationships) ? firstMeta.relationships : []),
+        ...(Array.isArray(latest.relationships) ? latest.relationships : []),
+      ];
+      for (const r of relSources) {
+        if (!r) continue;
+        if (typeof r === 'string' && r.trim()) {
+          relSet.add(r.trim());
+        } else if (isPlainObject(r)) {
+          if (r.from && r.to) {
+            const relType = formatCompactValue(r.type || r.relation || r.label);
+            const relNote = formatCompactValue(r.note || r.summary);
+            relSet.add(`${r.from}→${r.to}${relType ? `:${relType}` : ''}${relNote ? `(${relNote})` : ''}`);
+          } else {
+            const fallbackRel = formatCompactValue(r.summary || r.label || r.relation);
+            if (fallbackRel) relSet.add(fallbackRel);
+          }
+        }
+      }
+      if (relSet.size > 0) {
+        stateLines.push(`- 人物关系链：${[...relSet].join('；')}`);
+      }
+      // Items (`latest.items`)
       if (isPlainObject(latest.items) && Object.keys(latest.items).length > 0) {
         const iBits = Object.entries(latest.items)
-          .slice(0, 12)
           .map(([name, meta]) => {
             if (!isPlainObject(meta)) return name;
-            const holder = formatCompactValue(meta.holder || meta.location, 36);
-            const desc = formatCompactValue(meta.description, 48);
-            const sub = [holder, desc].filter(Boolean).join('·');
-            return sub ? `${name}(${sub})` : name;
+            const imp = (meta.importance === '!!' || meta.importance === '关键' || meta.importance === '關鍵')
+              ? '[关键]'
+              : ((meta.importance === '!' || meta.importance === '重要') ? '[重要]' : '');
+            const holder = formatCompactValue(meta.holder);
+            const loc = formatCompactValue(meta.location);
+            const ownerLoc = [holder, loc && `@${loc}`].filter(Boolean).join('');
+            const desc = formatCompactValue(meta.description);
+            const sub = [ownerLoc, desc].filter(Boolean).join(' · ');
+            return sub ? `${name}${imp}(${sub})` : `${name}${imp}`;
           })
           .filter(Boolean);
         if (iBits.length) stateLines.push(`- 随身/关键物品：${iBits.join('、')}`);
       }
-      if (Array.isArray(latest.agenda) && latest.agenda.length > 0) {
-        const agBits = latest.agenda
-          .slice(0, 8)
-          .map((a) => (typeof a === 'string' ? a.trim() : formatCompactValue(a?.text || a?.title || a?.summary, 90)))
-          .filter(Boolean);
-        if (agBits.length) stateLines.push(`- 待办与行程：${agBits.join('；')}`);
+    }
+
+    // Cross-floor Agenda (`chat[0..N].horae_meta.agenda` + `latest.agenda`, excluding done & deleted)
+    const deletedAgendaSet = new Set(Array.isArray(firstMeta?._deletedAgendaTexts) ? firstMeta._deletedAgendaTexts : []);
+    const seenAgendaTexts = new Set();
+    const agendaBits = [];
+    const pushAgendaItem = (item) => {
+      if (!item) return;
+      if (typeof item === 'string') {
+        const t = item.trim();
+        if (t && !deletedAgendaSet.has(t) && !seenAgendaTexts.has(t)) {
+          seenAgendaTexts.add(t);
+          agendaBits.push(t);
+        }
+        return;
       }
+      if (!isPlainObject(item) || item.done || item._deleted) return;
+      const t = formatCompactValue(item.text || item.title || item.summary);
+      if (!t || deletedAgendaSet.has(t) || seenAgendaTexts.has(t)) return;
+      seenAgendaTexts.add(t);
+      const datePrefix = formatCompactValue(item.date);
+      agendaBits.push(datePrefix ? `[${datePrefix}] ${t}` : t);
+    };
+    if (Array.isArray(chat)) {
+      for (let i = 0; i < chat.length; i += 1) {
+        const msgAgenda = chat[i]?.horae_meta?.agenda;
+        if (Array.isArray(msgAgenda)) msgAgenda.forEach(pushAgendaItem);
+      }
+    }
+    if (Array.isArray(latest?.agenda)) {
+      latest.agenda.forEach(pushAgendaItem);
+    }
+    if (agendaBits.length > 0) {
+      stateLines.push(`- 待办与行程：${agendaBits.join('；')}`);
     }
 
     const stateText = stateLines.length
-      ? clampText(`[Horae · 实时剧情状态]\n${stateLines.join('\n')}`, 2200)
+      ? clampText(`[Horae · 实时剧情状态]\n${redactSecrets(stateLines.join('\n'))}`)
       : '';
 
-    const eventLines = [];
-    const rawEvents = typeof horae?.getEvents === 'function' ? horae.getEvents(20) : (Array.isArray(latest?.events) ? latest.events.slice(-20) : []);
-    if (Array.isArray(rawEvents) && rawEvents.length > 0) {
-      for (const item of rawEvents.slice(-18)) {
-        if (!item) continue;
-        if (typeof item === 'string') {
-          eventLines.push(`- ${item.trim().slice(0, 140)}`);
-          continue;
+    // 1. Pull ALL timeline events (`limit = 0` is mandatory in Horae; `getEvents` iterates ascending from floor 0!)
+    let allEvents = [];
+    if (typeof horae?.getEvents === 'function') {
+      allEvents = horae.getEvents(0, 'all') || [];
+    } else if (Array.isArray(chat) && chat.length > 0) {
+      for (let i = 0; i < chat.length; i += 1) {
+        const meta = chat[i]?.horae_meta;
+        if (!isPlainObject(meta) || meta._skipHorae) continue;
+        const evts = Array.isArray(meta.events) ? meta.events : (meta.event ? [meta.event] : []);
+        evts.forEach((evt, j) => {
+          if (evt?.summary || evt?.text) {
+            allEvents.push({ messageIndex: i, eventIndex: j, timestamp: meta.timestamp, event: evt });
+          }
+        });
+      }
+    } else if (Array.isArray(latest?.events)) {
+      allEvents = latest.events;
+    }
+
+    // 2. Read `chat[0].horae_meta.autoSummaries` single source of truth & filter `_compressedBy` raw events
+    const rawAutoSums = Array.isArray(firstMeta?.autoSummaries) ? firstMeta.autoSummaries : [];
+    const activeSumMap = new Map();
+    const sumDateRanges = new Map();
+    for (const s of rawAutoSums) {
+      if (!isPlainObject(s) || !s.id || s.active === false) continue;
+      activeSumMap.set(s.id, s);
+      if (Array.isArray(s.originalEvents) && s.originalEvents.length > 0) {
+        const dates = s.originalEvents.map((oe) => oe?.timestamp?.story_date).filter(Boolean);
+        if (dates.length > 0) {
+          const first = dates[0];
+          const last = dates[dates.length - 1];
+          sumDateRanges.set(s.id, first === last ? first : `${first}~${last}`);
         }
+      }
+    }
+
+    const seenProjectedSumIds = new Set();
+    const filteredEvents = [];
+    for (const item of allEvents) {
+      if (typeof item === 'string') {
+        if (item.trim()) filteredEvents.push(item);
+        continue;
+      }
+      if (!isPlainObject(item)) continue;
+      const evt = isPlainObject(item.event) ? item.event : item;
+      if (evt._compressedBy && activeSumMap.has(evt._compressedBy)) continue;
+      if (evt._summaryId) {
+        if (!activeSumMap.has(evt._summaryId)) continue;
+        seenProjectedSumIds.add(evt._summaryId);
+      }
+      filteredEvents.push(item);
+    }
+
+    // Backfill any active autoSummary not yet projected onto a floor's virtual `events`
+    for (const [sumId, s] of activeSumMap.entries()) {
+      if (seenProjectedSumIds.has(sumId)) continue;
+      const sumText = formatCompactValue(s.summaryText || s.summary || s.title);
+      if (!sumText) continue;
+      const startFloor = Array.isArray(s.range) && Number.isFinite(Number(s.range[0])) ? Number(s.range[0]) : 1;
+      filteredEvents.push({
+        messageIndex: startFloor,
+        timestamp: s.timestamp || null,
+        event: { level: '摘要', isSummary: true, _summaryId: sumId, summary: sumText },
+      });
+    }
+
+    filteredEvents.sort((a, b) => ((isPlainObject(a) ? a.messageIndex : 0) ?? 0) - ((isPlainObject(b) ? b.messageIndex : 0) ?? 0));
+
+    // 3. Match Horae's native tiered retention: 100% of [摘要 + 关键 + 重要] kept intact; [一般] obeys Horae `contextDepth`
+    const depthRaw = Number.parseInt(horaeSettings?.contextDepth, 10);
+    const contextDepth = Number.isFinite(depthRaw) ? Math.max(0, depthRaw) : 15;
+    const pinnedEvents = [];
+    const normalEvents = [];
+    for (const item of filteredEvents) {
+      if (typeof item === 'string') {
+        normalEvents.push(item);
+        continue;
+      }
+      const evt = isPlainObject(item.event) ? item.event : item;
+      const lvl = String(evt.level || '').trim();
+      const isSum = Boolean(evt.isSummary || lvl === '摘要' || evt._summaryId);
+      const isHigh = isSum
+        || lvl === '关键'
+        || lvl === '關鍵'
+        || lvl === '重要'
+        || lvl === 'critical'
+        || lvl === 'major';
+      if (isHigh) pinnedEvents.push(item);
+      else normalEvents.push(item);
+    }
+    const keptNormals = contextDepth > 0 ? normalEvents.slice(-contextDepth) : [];
+    const finalTimeline = [...pinnedEvents, ...keptNormals]
+      .sort((a, b) => ((isPlainObject(a) ? a.messageIndex : 0) ?? 0) - ((isPlainObject(b) ? b.messageIndex : 0) ?? 0));
+
+    const eventLines = [];
+    for (const item of finalTimeline) {
+      if (typeof item === 'string') {
+        const s = item.trim();
+        if (s) eventLines.push(`- ${s}`);
+        continue;
+      }
+      const evt = isPlainObject(item.event) ? item.event : item;
+      const sumId = evt._summaryId;
+      const isSum = Boolean(evt.isSummary || evt.level === '摘要' || sumId);
+      if (isSum) {
+        const sumRecord = sumId ? activeSumMap.get(sumId) : null;
+        const fullSumText = formatCompactValue(
+          sumRecord?.summaryText || sumRecord?.summary || evt.summary || evt.text
+        );
+        if (!fullSumText) continue;
+        const dateSpan = (sumId && sumDateRanges.get(sumId))
+          || (isPlainObject(item.timestamp) ? [item.timestamp.story_date, item.timestamp.story_time].filter(Boolean).join(' ') : '');
+        const rangeTag = Array.isArray(sumRecord?.range) && sumRecord.range.length >= 2
+          ? `#${sumRecord.range[0]}~#${sumRecord.range[1]}`
+          : (item.messageIndex !== undefined ? `#${item.messageIndex}` : '');
+        const depthBadge = sumRecord?.depth ? `L${sumRecord.depth}` : '';
+        const metaTag = [depthBadge, rangeTag, dateSpan].filter(Boolean).join(' · ');
+        eventLines.push(`- 📋 [阶段总结${metaTag ? ` ${metaTag}` : ''}] ${fullSumText}`);
+      } else {
+        const lvl = String(evt.level || '').trim();
+        const mark = (lvl === '关键' || lvl === '關鍵' || lvl === 'critical')
+          ? '★'
+          : ((lvl === '重要' || lvl === 'major') ? '●' : '○');
         const dt = isPlainObject(item.timestamp)
           ? [item.timestamp.story_date, item.timestamp.story_time].filter(Boolean).join(' ')
           : '';
-        const summary = formatCompactValue(item.event?.summary ?? item.summary ?? item.text, 150);
-        if (summary) {
-          eventLines.push(`- ${dt ? `[${dt}] ` : ''}${summary}`);
-        }
+        const floorTag = item.messageIndex !== undefined ? `#${item.messageIndex}` : '';
+        const summary = formatCompactValue(evt.summary ?? evt.text);
+        if (!summary) continue;
+        const head = [floorTag, dt].filter(Boolean).join(' ');
+        eventLines.push(`- ${mark}${head ? ` [${head}]` : ''} ${summary}`);
       }
     }
 
-    // Horae custom memory tables stored on chat[0].horae_meta.customTables
+    // 4. Read all 3 Horae custom table layers: Global tables + Character-card tables + Chat-local tables
     const tableLines = [];
-    if (Array.isArray(firstMsgTables) && firstMsgTables.length > 0) {
-      for (const tbl of firstMsgTables.slice(0, 8)) {
-        if (!isPlainObject(tbl)) continue;
-        const tName = formatCompactValue(tbl.name || tbl.title || tbl.id, 48) || '自定义表';
-        const cols = Array.isArray(tbl.columns)
-          ? tbl.columns.map((c) => (typeof c === 'string' ? c : formatCompactValue(c?.name || c?.label || c?.key, 24))).filter(Boolean)
-          : [];
-        const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
-        if (rows.length === 0) continue;
-        const renderedRows = rows.slice(-15).map((row) => {
-          if (Array.isArray(row)) return row.map((cell) => formatCompactValue(cell, 60)).join(' | ');
-          if (isPlainObject(row)) return Object.values(row).map((cell) => formatCompactValue(cell, 60)).join(' | ');
-          return formatCompactValue(row, 120);
-        }).filter(Boolean);
-        if (renderedRows.length > 0) {
-          tableLines.push(`【${tName}】${cols.length ? `\n表头：${cols.join(' | ')}` : ''}\n${renderedRows.join('\n')}`);
-        }
-      }
+    const globalTemplates = Array.isArray(horaeSettings?.globalTables) ? horaeSettings.globalTables : [];
+    const globalOverlays = isPlainObject(firstMeta?.globalTableData) ? firstMeta.globalTableData : {};
+    for (const tpl of globalTemplates) {
+      if (!isPlainObject(tpl) || !String(tpl.name || '').trim()) continue;
+      const ov = resolveHoraeOverlay(globalOverlays, tpl);
+      const rendered = renderHoraeGridTable(tpl, ov);
+      if (rendered) tableLines.push(rendered);
+    }
+
+    const charId = context?.characterId;
+    const charTemplates = (charId !== null && charId !== undefined && Array.isArray(context?.characters?.[charId]?.data?.extensions?.horae?.charTables))
+      ? context.characters[charId].data.extensions.horae.charTables
+      : [];
+    const charOverlays = isPlainObject(firstMeta?.charTableData) ? firstMeta.charTableData : {};
+    for (const tpl of charTemplates) {
+      if (!isPlainObject(tpl) || !String(tpl.name || '').trim()) continue;
+      const ov = resolveHoraeOverlay(charOverlays, tpl);
+      const rendered = renderHoraeGridTable(tpl, ov);
+      if (rendered) tableLines.push(rendered);
+    }
+
+    const localTables = Array.isArray(firstMeta?.customTables)
+      ? firstMeta.customTables
+      : (Array.isArray(chat?.horae_tables) ? chat.horae_tables : []);
+    for (const tbl of localTables) {
+      const rendered = renderHoraeGridTable(tbl);
+      if (rendered) tableLines.push(rendered);
     }
 
     const evParts = [];
-    if (eventLines.length) evParts.push(`[Horae · 历史重要事件]\n${eventLines.join('\n')}`);
+    if (eventLines.length) evParts.push(`[Horae · 剧情轨迹与阶段总结]\n${eventLines.join('\n')}`);
     if (tableLines.length) evParts.push(`[Horae · 自定义记忆表格]\n${tableLines.join('\n\n')}`);
-    const eventsText = evParts.length ? clampText(redactSecrets(evParts.join('\n\n')), 3000) : '';
+    const eventsText = evParts.length ? clampText(redactSecrets(evParts.join('\n\n'))) : '';
 
     const fullParts = [stateText, eventsText].filter(Boolean);
     const fullText = fullParts.length ? clampText(fullParts.join('\n\n')) : '';
@@ -911,8 +1207,7 @@ export function extractExtensionPromptsMemory({
       : lower.includes('vector')
         ? `向量记忆检索 (${key})`
         : key;
-    blocks.push(`【${friendlyLabel}】\n${clampText(cleaned, 2800)}`);
-    if (blocks.length >= 10) break;
+    blocks.push(`【${friendlyLabel}】\n${clampText(cleaned)}`);
   }
 
   const text = blocks.length
@@ -952,21 +1247,20 @@ export function extractChatVariablesMemory({ context = null, tavernHelper = null
     if (val === null || val === undefined || val === '') continue;
     let formatted = '';
     if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-      formatted = String(val).trim().slice(0, 400);
+      formatted = String(val).trim();
     } else {
       try {
-        formatted = JSON.stringify(val, null, 2).slice(0, 900);
+        formatted = JSON.stringify(val, null, 2);
       } catch {
         formatted = '';
       }
     }
     if (!formatted) continue;
     lines.push(formatted.includes('\n') ? `- ${k}：\n${formatted}` : `- ${k}：${formatted}`);
-    if (lines.length >= 24) break;
   }
 
   const text = lines.length
-    ? clampText(`[聊天状态变量 / MVU 数据库]\n${redactSecrets(lines.join('\n'))}`, 3200)
+    ? clampText(`[聊天状态变量 / MVU 数据库]\n${redactSecrets(lines.join('\n'))}`)
     : '';
 
   return {
@@ -1033,23 +1327,22 @@ function isShujukuCharacterTableName(name) {
   return /(?:人物|角色|主角|人脉|好感|关系|羁绊|社交|感情|npc|character|protagonist|person)/i.test(String(name || ''));
 }
 
-function escapeMarkdownCell(cell, maxLen = 220) {
+function escapeMarkdownCell(cell) {
   if (cell === null || cell === undefined) return '';
   const raw = typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean'
     ? String(cell)
-    : formatCompactValue(cell, maxLen);
+    : formatCompactValue(cell);
   return redactSecrets(raw)
     .replace(/\r?\n+/g, ' ')
     .replace(/\|/g, '｜')
-    .trim()
-    .slice(0, maxLen);
+    .trim();
 }
 
-function formatShujukuSheetMarkdown(sheet, { maxRows = 24, maxCellLen = 220 } = {}) {
+function formatShujukuSheetMarkdown(sheet) {
   if (!isPlainObject(sheet) || !Array.isArray(sheet.content) || sheet.content.length === 0) {
     return null;
   }
-  const sheetName = redactSecrets(String(sheet.name || sheet.uid || '未命名表').trim()).slice(0, 60) || '未命名表';
+  const sheetName = redactSecrets(String(sheet.name || sheet.uid || '未命名表').trim()) || '未命名表';
   const headerRow = Array.isArray(sheet.content[0]) ? sheet.content[0] : [];
   let dataRows = sheet.content.slice(1).filter((r) => Array.isArray(r));
   if (dataRows.length === 0 && Array.isArray(sheet.seedRows) && sheet.seedRows.length > 0) {
@@ -1084,23 +1377,19 @@ function formatShujukuSheetMarkdown(sheet, { maxRows = 24, maxCellLen = 220 } = 
       ? String(physicalCols[colIdx] || '').toLowerCase()
       : '';
     if (physName && hiddenSet.has(physName)) continue;
-    const headerLabel = escapeMarkdownCell(headerRow[colIdx] ?? `列${colIdx}`, 48) || `列${colIdx}`;
+    const headerLabel = escapeMarkdownCell(headerRow[colIdx] ?? `列${colIdx}`) || `列${colIdx}`;
     visibleCols.push({ colIdx, headerLabel });
   }
   if (visibleCols.length === 0) return null;
 
   const isChronicle = isShujukuSummaryTableName(sheetName);
-  const cellBudget = isChronicle ? Math.max(maxCellLen, 360) : maxCellLen;
-  const rowLimit = isChronicle ? Math.min(maxRows, 18) : maxRows;
-  // Take latest rows so recent chronicle events / newly met characters are never truncated off
-  const slicedRows = dataRows.length > rowLimit ? dataRows.slice(-rowLimit) : dataRows;
-  const omittedCount = dataRows.length - slicedRows.length;
 
-  const lines = [`### 【${sheetName}】${omittedCount > 0 ? `（最近 ${slicedRows.length}/${dataRows.length} 条）` : ''}`];
+  // Zero row-count or cell-length truncation: keep 100% of every table row and cell intact
+  const lines = [`### 【${sheetName}】（共 ${dataRows.length} 条）`];
   lines.push(`| ${visibleCols.map((c) => c.headerLabel).join(' | ')} |`);
   lines.push(`| ${visibleCols.map(() => '---').join(' | ')} |`);
-  for (const row of slicedRows) {
-    const cells = visibleCols.map((c) => escapeMarkdownCell(row[c.colIdx], cellBudget));
+  for (const row of dataRows) {
+    const cells = visibleCols.map((c) => escapeMarkdownCell(row[c.colIdx]));
     lines.push(`| ${cells.join(' | ')} |`);
   }
 
@@ -1179,15 +1468,13 @@ export function extractShujukuMemory({ globalObj = globalThis } = {}) {
 
     const summaryText = summarySheets.length > 0
       ? clampText(
-          `[龙血玄黄·数据库 · 剧情大纲与纪要]\n${summarySheets.map((s) => s.markdown).join('\n\n')}`,
-          4200
+          `[龙血玄黄·数据库 · 剧情大纲与纪要]\n${summarySheets.map((s) => s.markdown).join('\n\n')}`
         )
       : '';
 
     const charsText = charSheets.length > 0
       ? clampText(
-          `[龙血玄黄·数据库 · 角色与人物档案]\n${charSheets.map((s) => s.markdown).join('\n\n')}`,
-          4200
+          `[龙血玄黄·数据库 · 角色与人物档案]\n${charSheets.map((s) => s.markdown).join('\n\n')}`
         )
       : '';
 
@@ -1289,7 +1576,7 @@ export function probeAvailableMemorySources({
       horaeEnabled = false;
     }
   }
-  if (!horaeEnabled && Array.isArray(context?.chat) && isPlainObject(context.chat[0]?.horae_meta?.customTables)) {
+  if (!horaeEnabled && Array.isArray(context?.chat) && context.chat.some((m) => isPlainObject(m?.horae_meta))) {
     horaeDetected = true;
     horaeEnabled = true;
   }
@@ -1345,6 +1632,7 @@ export function buildMemoryBridgeSnapshot({
   worldbookText = '',
   contactsSummary = '',
   maxRequestedHistoryDepth = 0,
+  suppressHistory = false,
   enabledForContext = true,
 } = {}) {
   const cfg = sanitizeMemoryConfig(memoryConfig);
@@ -1399,9 +1687,10 @@ export function buildMemoryBridgeSnapshot({
   });
 
   const defaultSlice = historyExtractor.sliceFloors(cfg.historyDepth);
+  const effectiveBeforeMesid = suppressHistory ? chatArray.length : defaultSlice.earliestMesid;
 
   const baibai = cfg.enableBaiBai
-    ? extractBaiBaiMemory({ globalObj, beforeMesid: defaultSlice.earliestMesid })
+    ? extractBaiBaiMemory({ globalObj, beforeMesid: effectiveBeforeMesid })
     : { detected: false, active: false, stateText: '', npcsText: '', historyText: '', fullText: '' };
 
   const horae = cfg.enableHorae

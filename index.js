@@ -482,6 +482,7 @@ function prepareAppPromptContext(appId, context, { enabledForContext = true, inc
     worldbookText: wbEval.text,
     contactsSummary,
     maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
+    suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
   });
 

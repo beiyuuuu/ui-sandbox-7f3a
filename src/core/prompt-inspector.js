@@ -223,6 +223,7 @@ export function inspectActionPrompt({
     worldbookText: wbEval.text,
     contactsSummary,
     maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
+    suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
   });
 

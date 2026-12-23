@@ -4,8 +4,8 @@ export const LOCAL_WORLDBOOK_KEY = 'st_cyber_phone_wb_v1';
 
 const VALID_APP_IDS = new Set(SUPPORTED_APP_IDS);
 const VALID_MODES = new Set(['append', 'override']);
-const MAX_BOOKS_PER_APP = 12;
-const MAX_ENTRIES_PER_BOOK = 200;
+const MAX_BOOKS_PER_APP = 50;
+const MAX_ENTRIES_PER_BOOK = 2000;
 const MAX_REGEX_PATTERN_LEN = 240;
 
 function isPlainObject(value) {
@@ -325,7 +325,7 @@ function substituteMacros(content, charName, userName) {
 
 export function evaluateAppWorldbooks(
   appWbConfig,
-  { recentText = '', charName = '', userName = '', maxChars = 12000 } = {}
+  { recentText = '', charName = '', userName = '', maxChars = 0 } = {}
 ) {
   const mode = 'append';
   if (!appWbConfig || appWbConfig.enabled === false || !Array.isArray(appWbConfig.books)) {
@@ -354,13 +354,20 @@ export function evaluateAppWorldbooks(
 
   triggered.sort((a, b) => (a.order - b.order) || (a.bookIdx - b.bookIdx) || (a.entryIdx - b.entryIdx));
 
-  const safeMax = clampInt(maxChars, 200, 60000, 12000);
+  const explicitCap = Number(maxChars);
+  const hasExplicitCap = Number.isFinite(explicitCap) && explicitCap > 0;
+  const safeMax = hasExplicitCap ? Math.max(200, Math.round(explicitCap)) : Infinity;
   const chunks = [];
   let totalLen = 0;
   let activeEntriesCount = 0;
 
   for (const item of triggered) {
     if (!item.content) continue;
+    if (!hasExplicitCap) {
+      chunks.push(item.content);
+      activeEntriesCount += 1;
+      continue;
+    }
     const sepLen = chunks.length > 0 ? 2 : 0;
     if (totalLen + sepLen >= safeMax) break;
     const remaining = safeMax - totalLen - sepLen;

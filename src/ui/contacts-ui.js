@@ -876,7 +876,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     if (item.company) {
       const compRow = makeEl(doc, 'div', 'st-cp-ct-info-row');
-      compRow.appendChild(makeEl(doc, 'span', 'st-cp-ct-info-label', '所属单位 / 剧组'));
+      compRow.appendChild(makeEl(doc, 'span', 'st-cp-ct-info-label', '所属单位 / 机构'));
       compRow.appendChild(makeEl(doc, 'span', 'st-cp-ct-info-value', item.company));
       relGroup.appendChild(compRow);
     }
@@ -1048,7 +1048,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     appendField('姓名/备注名', 'name', '必填，如：黎曜 / Chris', 'form-name', 'text', 60);
     appendField('电话号码', 'phone', '如：139 0601 8821', 'form-phone', 'tel', 40);
     appendField('关系标签', 'relation', '如：对手戏男主 / 执行经纪人', 'form-relation', 'text', 80);
-    appendField('单位/剧组', 'company', '如：星耀影业 / 秦王宫 A 组', 'form-company', 'text', 80);
+    appendField('单位/机构', 'company', '如：某某集团 / 研究院 / 工作室', 'form-company', 'text', 80);
     appendField('账号/微信号', 'handle', '如：@liyao_official / wxid_...', 'form-handle', 'text', 80);
 
     const noteRow = makeEl(doc, 'label', 'st-cp-ct-field-row st-cp-ct-field-row--stack');

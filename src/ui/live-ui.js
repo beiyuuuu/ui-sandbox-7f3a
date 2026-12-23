@@ -26,7 +26,7 @@ const AMBIENT_COMMENTS = [
   '今晚的灯光氛围也太温柔了吧',
   '前排报道！刚收工还开播辛苦了',
   '这个镜头构图电影感拉满',
-  '蹲一个剧组幕后小故事',
+  '蹲一个幕后日常小故事',
   '窗外好像在下雨，声音好治愈',
   '台本上密密麻麻全是批注吗',
   '刚刚抬头看镜头那一下心跳漏拍了',
@@ -1426,7 +1426,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const lobbyDirInput = doc.createElement('input');
     lobbyDirInput.type = 'text';
     lobbyDirInput.className = 'st-cp-live-lobby-dir-input';
-    lobbyDirInput.placeholder = '输入想刷的方向，如：深夜片场后台…';
+    lobbyDirInput.placeholder = '输入想刷的方向，如：深夜电台闲聊…';
     lobbyDirInput.maxLength = 100;
     lobbyDirInput.autocomplete = 'off';
     lobbyDirInput.setAttribute('aria-label', '直播刷新方向');

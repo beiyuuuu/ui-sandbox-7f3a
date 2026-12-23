@@ -346,7 +346,7 @@ export function inspectActionPrompt({
     let playerParts = ['（示例预览：玩家刚发出的 iMessage 文字）'];
     let isFaceTime = false;
     if (resolvedActionId === 'send_photo') {
-      playerParts = ['[图片：深夜片场保姆车里的半杯芋泥奶茶]'];
+      playerParts = ['[图片：深夜桌边刚买来的半杯冰美式]'];
     } else if (resolvedActionId === 'facetime') {
       playerParts = [];
       isFaceTime = true;
@@ -374,7 +374,7 @@ export function inspectActionPrompt({
     } else if (resolvedActionId === 'create_post') {
       action = {
         type: 'create_post',
-        community: firstPost?.community || 'r/CpopGossip',
+        community: firstPost?.community || 'r/CasualConversation',
         title: '（示例预览：玩家新发帖子标题）',
         body: '（示例预览：帖子正文）',
       };

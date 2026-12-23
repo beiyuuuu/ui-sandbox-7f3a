@@ -7,7 +7,7 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const COMMUNITY_COLORS = ['#8ba8b6', '#a88bb6', '#91b88b', '#b69b79', '#7f9fc2', '#ae8992'];
 const AVATAR_COLORS = ['#607d8c', '#7d6c91', '#547d72', '#956f61', '#657fa1', '#8c687f'];
-const QUICK_COMMUNITIES = ['r/CpopGossip', 'r/Cdrama', 'r/AsianEntertainment'];
+const QUICK_COMMUNITIES = ['r/CasualConversation', 'r/relationship_advice', 'r/offmychest'];
 
 const ICON_SHAPES = {
   back: [['path', { d: 'M15 18l-6-6 6-6' }]],
@@ -63,7 +63,7 @@ function normalizeAuthorKey(author) {
 
 function normalizeCommunity(input) {
   const clean = str(input).trim().replace(/\s+/g, '');
-  if (!clean) return 'r/CpopGossip';
+  if (!clean) return 'r/CasualConversation';
   return /^r\//i.test(clean) ? `r/${clean.slice(2)}` : `r/${clean}`;
 }
 
@@ -165,7 +165,7 @@ function normalizeForumState(vm) {
         .filter(isObj)
         .map((p, idx) => ({
           id: str(p.id).trim() || `p_${idx}`,
-          community: str(p.community).trim() || 'r/CpopGossip',
+          community: str(p.community).trim() || 'r/CasualConversation',
           author: str(p.author).trim() || 'u/anonymous',
           time: str(p.time).trim() || 'now',
           votes: str(p.votes, '0').trim() || '0',
@@ -373,7 +373,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     commentSearchByPost: new Map(),
     createOpen: false,
     createDraft: {
-      community: 'r/CpopGossip',
+      community: 'r/CasualConversation',
       title: '',
       body: '',
     },
@@ -438,7 +438,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.homeSearchDirty = false;
     local.commentSearchByPost.clear();
     local.createOpen = false;
-    local.createDraft = { community: 'r/CpopGossip', title: '', body: '' };
+    local.createDraft = { community: 'r/CasualConversation', title: '', body: '' };
     local.replyDrafts.clear();
     local.replyTargets.clear();
     local.collapsedIds.clear();

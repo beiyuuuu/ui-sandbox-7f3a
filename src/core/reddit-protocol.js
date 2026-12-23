@@ -5,6 +5,8 @@ export const REDDIT_POST_CLOSE = '</reddit_post>';
 
 const REDDIT_HOME_REGEX = /<reddit_home>([\s\S]*?)<\/reddit_home>/gi;
 const REDDIT_POST_REGEX = /<reddit_post>([\s\S]*?)<\/reddit_post>/gi;
+const THINK_BLOCK_REGEX =
+  /<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi;
 
 const DISPLAY_STRIP_PATTERNS = [
   /<reddit_home>[\s\S]*?<\/reddit_home>/gi,
@@ -365,16 +367,22 @@ export function extractRedditPayload(rawText) {
     return { found: false, ok: false, homes: [], posts: [], error: null };
   }
 
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  const cleanedText = rawText.replace(THINK_BLOCK_REGEX, '');
+  if (!cleanedText.trim()) {
+    return { found: false, ok: false, homes: [], posts: [], error: null };
+  }
+
   const rawHomes = [];
   REDDIT_HOME_REGEX.lastIndex = 0;
   let match;
-  while ((match = REDDIT_HOME_REGEX.exec(rawText)) !== null) {
+  while ((match = REDDIT_HOME_REGEX.exec(cleanedText)) !== null) {
     rawHomes.push(match[1]);
   }
 
   const rawPosts = [];
   REDDIT_POST_REGEX.lastIndex = 0;
-  while ((match = REDDIT_POST_REGEX.exec(rawText)) !== null) {
+  while ((match = REDDIT_POST_REGEX.exec(cleanedText)) !== null) {
     rawPosts.push(match[1]);
   }
 
@@ -425,7 +433,9 @@ export function extractRedditPayload(rawText) {
 
 export function hasRedditBlockMarkup(text) {
   if (typeof text !== 'string' || !text) return false;
-  return /<reddit_home>/i.test(text) || /<reddit_post>/i.test(text);
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  const cleaned = text.replace(THINK_BLOCK_REGEX, '');
+  return /<reddit_home>/i.test(cleaned) || /<reddit_post>/i.test(cleaned);
 }
 
 /**
@@ -555,12 +565,12 @@ export function buildRedditTurnPrompt({
     '2. 触发原则：当玩家刷论坛首页、打开指定帖子或发表回复时，请在正文最末尾附带标准块（正文不要出现标签字样）：',
     '   - 首页列表格式（<reddit_home>）：每行用竖线 | 分隔，正文换行写成 \\n，支持 ⟡中文翻译⟡ 与 [Photo: 描述]/[Video: 描述]：',
     '     <reddit_home>',
-    '     P|p101|r/CpopGossip|u/melon_hunter|2h|1.4k|328|Original English Title⟡中文标题翻译⟡',
+    '     P|p101|r/CasualConversation|u/night_owl|2h|1.4k|328|Original English Title⟡中文标题翻译⟡',
     '     B|p101|Post body text [Photo: scene description]⟡中文正文翻译 [Photo: 中文画面描述]⟡',
     '     </reddit_home>',
     '   - 帖子详情与楼中楼格式（<reddit_post>）：只能包含 1 条 P|、可选 1 条 B|，以及多条 C| 评论（顶级评论 parent 填 -，回复某条评论填该评论 id，禁止循环引用）：',
     '     <reddit_post>',
-    '     P|p101|r/CpopGossip|u/melon_hunter|2h|1.4k|328|Original English Title⟡中文标题翻译⟡',
+    '     P|p101|r/CasualConversation|u/night_owl|2h|1.4k|328|Original English Title⟡中文标题翻译⟡',
     '     B|p101|Full post body⟡中文正文翻译⟡',
     '     C|c1|-|u/tea_lover|1h|412|Top-level comment⟡中文评论翻译⟡',
     '     C|c2|c1|u/melon_hunter|42m|128|Nested reply to c1⟡楼中楼回复翻译⟡',
@@ -698,7 +708,7 @@ export function buildStandaloneRedditPrompt({
       targetCommunity
         ? `【本次触发：玩家在 Reddit 刷新了 ${targetCommunity} 版块首页】`
         : '【本次触发：玩家刷新了 Reddit 匿名论坛首页】',
-      '请结合近期剧情与人物动态，输出 3–5 条风格鲜明、立场多元的 Reddit 帖子（P| 与 B| 成对出现，post_id 唯一且不与已有重复），可包含路透讨论、八卦扒皮、剧集测评与跨语种热议。'
+      '请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的 r/... 社区版块，输出 3–5 条风格鲜明、立场多元的 Reddit 帖子（P| 与 B| 成对出现，post_id 唯一且不与已有重复），混排圈层热议、树洞吐槽、日常求助与背景奇闻。'
     );
   } else if (actionType === 'open_post') {
     const targetPost = isPlainObject(act.post)
@@ -719,7 +729,7 @@ export function buildStandaloneRedditPrompt({
       );
     }
   } else if (actionType === 'create_post') {
-    const community = clampString(act.community, 64, 'r/CpopGossip') || 'r/CpopGossip';
+    const community = clampString(act.community, 64, 'r/CasualConversation') || 'r/CasualConversation';
     const title = clampString(act.title, 240, 'Untitled thread');
     const body = clampString(act.body, 1200, '');
     const userHandle = `u/${shortAuthor(userName).replace(/\s+/g, '_') || 'player'}`;

@@ -392,7 +392,7 @@ function normalizeForumPost(raw, fallbackIdx = 0) {
   const title = clampString(raw.title, 400, '');
   if (!title) return null;
   const id = clampString(raw.id, 64, '') || `fp_${fallbackIdx}`;
-  const rawCommunity = clampString(raw.community, 64, 'r/CpopGossip') || 'r/CpopGossip';
+  const rawCommunity = clampString(raw.community, 64, 'r/CasualConversation') || 'r/CasualConversation';
   const community = /^r\//i.test(rawCommunity) ? rawCommunity : `r/${rawCommunity.replace(/^\/+/, '')}`;
   const rawComments = Array.isArray(raw.comments) ? raw.comments : [];
   const comments = [];
@@ -432,7 +432,7 @@ function normalizeForumState(raw) {
   }
   const joinedCommunities = Array.isArray(src.joinedCommunities)
     ? [...new Set(src.joinedCommunities.map((c) => clampString(c, 64, '')).filter(Boolean))].slice(0, 40)
-    : ['r/CpopGossip', 'r/Cdrama'];
+    : ['r/CasualConversation', 'r/relationship_advice'];
   const activePostId = clampString(src.activePostId, 64, '');
   return {
     activePostId: activePostId && seenIds.has(activePostId) ? activePostId : '',
@@ -496,7 +496,7 @@ export function createDefaultChatState() {
         activePostId: '',
         tab: 'for_you',
         searchQuery: '',
-        joinedCommunities: ['r/CpopGossip', 'r/Cdrama'],
+        joinedCommunities: ['r/CasualConversation', 'r/relationship_advice'],
         unreadCount: 0,
         lastError: null,
         posts: [],
@@ -1897,12 +1897,12 @@ export function toggleJoinForumCommunity(chatState, { community = '' } = {}) {
 
 export function appendPlayerForumPost(
   chatState,
-  { community = 'r/CpopGossip', title = '', body = '', fallbackUserName = 'player' } = {}
+  { community = 'r/CasualConversation', title = '', body = '', fallbackUserName = 'player' } = {}
 ) {
   const next = normalizeChatState(chatState);
   const cleanTitle = clampString(title, 400, '');
   if (!cleanTitle) return { state: next, post: null };
-  const rawComm = clampString(community, 64, 'r/CpopGossip') || 'r/CpopGossip';
+  const rawComm = clampString(community, 64, 'r/CasualConversation') || 'r/CasualConversation';
   const cleanCommunity = /^r\//i.test(rawComm) ? rawComm : `r/${rawComm.replace(/^\/+/, '')}`;
   const authorSlug = String(fallbackUserName || 'player').trim().replace(/^u\//i, '').replace(/\s+/g, '_') || 'player';
 

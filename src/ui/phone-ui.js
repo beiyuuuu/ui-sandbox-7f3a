@@ -5162,7 +5162,7 @@ export function createCyberPhoneUI(callbacks) {
           class: 'st-cp-input',
           type: 'text',
           maxlength: '140',
-          placeholder: '画面描述，如：片场深夜的半杯芋泥奶茶',
+          placeholder: '画面描述，如：深夜桌边的半杯冰美式',
           'aria-label': '照片画面描述',
           'data-cp-focus': 'im-photo-caption',
           value: str(draft.photoCaption),
@@ -6039,7 +6039,7 @@ export function createCyberPhoneUI(callbacks) {
     };
 
     const appCatalog = [
-      ['weibo', '微博', '内娱广场、热搜榜、大小号互关吃瓜'],
+      ['weibo', '微博', '全网广场、热搜榜、大小号互关冲浪'],
       ['wechat', '微信', '朋友圈动态、配图九宫格、好友赞评'],
       ['forum', 'Reddit', '海外双语论坛、社区热帖与楼中楼'],
       ['facebook', 'Facebook', '个人主页、好友动态与互动通知'],

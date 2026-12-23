@@ -5,6 +5,8 @@ export const IMESSAGE_END_MARKER = 'CYBER_PHONE_IMESSAGE_END-->';
 
 const IMESSAGE_TAG_REGEX = /<imessage-app>([\s\S]*?)<\/imessage-app>/gi;
 const IMESSAGE_COMMENT_REGEX = /<!--\s*CYBER_PHONE_IMESSAGE_START\b([\s\S]*?)CYBER_PHONE_IMESSAGE_END\s*-->/gi;
+const THINK_BLOCK_REGEX =
+  /<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi;
 
 const DISPLAY_STRIP_PATTERNS = [
   /<imessage-app>[\s\S]*?<\/imessage-app>/gi,
@@ -614,11 +616,17 @@ export function extractIMessagePayload(rawText, { userName = '' } = {}) {
     return { found: false, ok: false, data: null, blocks: [], error: null };
   }
 
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  const cleanedText = rawText.replace(THINK_BLOCK_REGEX, '');
+  if (!cleanedText.trim()) {
+    return { found: false, ok: false, data: null, blocks: [], error: null };
+  }
+
   const rawBlocks = [];
   for (const pattern of [IMESSAGE_TAG_REGEX, IMESSAGE_COMMENT_REGEX]) {
     pattern.lastIndex = 0;
     let match;
-    while ((match = pattern.exec(rawText)) !== null) {
+    while ((match = pattern.exec(cleanedText)) !== null) {
       rawBlocks.push(match[1]);
     }
   }
@@ -659,7 +667,9 @@ export function extractIMessagePayload(rawText, { userName = '' } = {}) {
 
 export function hasIMessageBlockMarkup(text) {
   if (typeof text !== 'string' || !text) return false;
-  return /<imessage-app>/i.test(text) || /<!--\s*CYBER_PHONE_IMESSAGE_START\b/i.test(text);
+  THINK_BLOCK_REGEX.lastIndex = 0;
+  const cleaned = text.replace(THINK_BLOCK_REGEX, '');
+  return /<imessage-app>/i.test(cleaned) || /<!--\s*CYBER_PHONE_IMESSAGE_START\b/i.test(cleaned);
 }
 
 /**

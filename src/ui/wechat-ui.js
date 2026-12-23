@@ -626,7 +626,7 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
       doc,
       'div',
       'st-cp-wx-signature-bar',
-      state.signature || '记录片场与生活碎片'
+      state.signature || '记录日常与生活碎片'
     );
     sig.style.cursor = 'pointer';
     sig.title = '点击编辑个性签名';
@@ -1027,7 +1027,7 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const textField = makeEl(doc, 'div', 'st-cp-wx-field');
     textField.appendChild(makeEl(doc, 'label', 'st-cp-wx-label', '这一刻的想法'));
     const textarea = makeEl(doc, 'textarea', 'st-cp-wx-textarea');
-    textarea.placeholder = '记录此刻的片场日常或碎碎念…';
+    textarea.placeholder = '记录此刻的生活日常或碎碎念…';
     textarea.value = pub.text;
     textarea.setAttribute('aria-label', '朋友圈正文');
     textarea.setAttribute('data-wx-focus', 'publish-text');

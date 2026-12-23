@@ -8,8 +8,14 @@ import { buildStandaloneWeChatPrompt } from './wechat-protocol.js';
 import { buildStandaloneContactsPrompt } from './contacts-protocol.js';
 import { buildStandaloneAiPrompt } from './ai-protocol.js';
 import { evaluateAppWorldbooks } from './worldbook.js';
-import { applyOnlinePresetToOrderedPrompts } from './preset.js';
+import {
+  applyOnlinePresetToOrderedPrompts,
+  inspectPresetSlots,
+} from './preset.js';
 import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
+import {
+  buildMemoryBridgeSnapshot,
+} from './memory-bridge.js';
 import {
   describeApiConfig,
   describeAiApiConfig,
@@ -139,6 +145,33 @@ function formatPresetSummary(presetApplied) {
   return `${srcLabel}「${presetApplied.presetName || '未命名'}」${samplingLabel}`;
 }
 
+function formatMemorySummary(memorySnapshot, slotInfo, enabledForContext = true) {
+  if (!enabledForContext) return '当前会话已关闭上下文注入';
+  const parts = [];
+  if (slotInfo?.suppressesHistory) {
+    parts.push('历史：已由预设 {{cp_no_history}} 屏蔽');
+  } else if (slotInfo?.usesHistorySlot) {
+    parts.push('历史：由预设插口精准定位');
+  } else {
+    parts.push(`历史：最近 ${memorySnapshot.defaultHistoryFloorsCount}/${memorySnapshot.defaultHistoryDepth} 层`);
+  }
+
+  if (slotInfo?.suppressesMemory) {
+    parts.push('记忆：已由预设 {{cp_no_memory}} 屏蔽');
+  } else if (memorySnapshot.activeSources.length > 0) {
+    parts.push(
+      `${slotInfo?.usesMemorySlot ? '插口记忆' : (memorySnapshot.autoInjectWhenNoSlot ? '自动记忆' : '待插口调用')}：${memorySnapshot.activeSources.join('、')}`
+    );
+  } else {
+    parts.push('记忆插件：当前无激活数据');
+  }
+
+  if (Array.isArray(slotInfo?.activeSlotNames) && slotInfo.activeSlotNames.length > 0) {
+    parts.push(`生效插口：${slotInfo.activeSlotNames.join(' ')}`);
+  }
+  return parts.join(' · ');
+}
+
 /**
  * Dry-runs the exact prompt assembly pipeline for any of the 9 generative apps + actions
  * without firing any network request. All returned text is redacted via `redactSensitiveText`.
@@ -154,6 +187,9 @@ export function inspectActionPrompt({
   userName = '玩家',
   userPersona = '',
   recentMessages = [],
+  context = null,
+  tavernHelper = globalThis.TavernHelper,
+  globalObj = globalThis,
 } = {}) {
   const appDef = PROMPT_INSPECTOR_CATALOG.find((item) => item.appId === appId)
     || PROMPT_INSPECTOR_CATALOG[0];
@@ -162,12 +198,36 @@ export function inspectActionPrompt({
   const resolvedActionId = actionDef.id;
 
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
-  const recentText = summarizeRecentText(recentMessages);
+  const effectiveContext = context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null);
+  const slotInfo = inspectPresetSlots(presets, resolvedAppId);
+  const contactsSummary = buildContactsPoolSummary(apps.contacts);
+  const recentText = summarizeRecentText(
+    Array.isArray(effectiveContext?.chat) ? effectiveContext.chat : recentMessages
+  );
   const wbEval = evaluateAppWorldbooks(worldbooks?.[resolvedAppId], {
     recentText,
     charName,
     userName,
   });
+  const memorySnapshot = buildMemoryBridgeSnapshot({
+    context: effectiveContext,
+    tavernHelper,
+    globalObj,
+    memoryConfig: prefs?.memoryConfig,
+    charName,
+    userName,
+    userPersona,
+    worldbookText: wbEval.text,
+    contactsSummary,
+    maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
+    enabledForContext: true,
+  });
+
+  const effectivePersona = slotInfo.usesPersonaSlot ? '' : userPersona;
+  const effectiveWbText = slotInfo.usesWorldbookSlot ? '' : wbEval.text;
+  const maybeInjectContacts = (prompts) => (
+    slotInfo.usesContactsSlot ? prompts : injectContactsPool(prompts, apps.contacts)
+  );
 
   let baseOrderedPrompts = [];
 
@@ -201,12 +261,12 @@ export function inspectActionPrompt({
     baseOrderedPrompts = buildStandaloneSquarePrompt({
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       weiboState: wbState,
       topicTag,
       playerAction,
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'wechat') {
@@ -227,18 +287,17 @@ export function inspectActionPrompt({
         content: '（示例预览：玩家的朋友圈评论）',
       };
     }
-    baseOrderedPrompts = injectContactsPool(
+    baseOrderedPrompts = maybeInjectContacts(
       buildStandaloneWeChatPrompt({
         charName,
         userName,
-        userPersona,
-        recentMessages,
+        userPersona: effectivePersona,
+        recentMessages: [],
         wechatState: wxState,
         action,
-        worldbookText: wbEval.text,
+        worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
-      }),
-      apps.contacts
+      })
     );
   } else if (resolvedAppId === 'imessage') {
     const imState = apps.imessage || {};
@@ -251,20 +310,19 @@ export function inspectActionPrompt({
       playerParts = [];
       isFaceTime = true;
     }
-    baseOrderedPrompts = injectContactsPool(
+    baseOrderedPrompts = maybeInjectContacts(
       buildStandaloneIMessagePrompt({
         charName,
         userName,
-        userPersona,
-        recentMessages,
+        userPersona: effectivePersona,
+        recentMessages: [],
         imessageState: imState,
         contactName: targetContact,
         playerParts,
         isFaceTime,
-        worldbookText: wbEval.text,
+        worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
-      }),
-      apps.contacts
+      })
     );
   } else if (resolvedAppId === 'forum') {
     const forumState = apps.forum || {};
@@ -290,11 +348,11 @@ export function inspectActionPrompt({
     baseOrderedPrompts = buildStandaloneRedditPrompt({
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       forumState,
       action,
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'facebook') {
@@ -313,11 +371,11 @@ export function inspectActionPrompt({
     baseOrderedPrompts = buildStandaloneFacebookPrompt({
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       fbState,
       request,
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'live') {
@@ -326,34 +384,34 @@ export function inspectActionPrompt({
       baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
         charName,
         userName,
-        userPersona,
-        recentMessages,
+        userPersona: effectivePersona,
+        recentMessages: [],
         liveState,
         direction: liveState.directionDraft || '',
-        worldbookText: wbEval.text,
+        worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
       });
     } else if (resolvedActionId === 'send_gift') {
       baseOrderedPrompts = buildStandaloneLivePrompt({
         charName,
         userName,
-        userPersona,
-        recentMessages,
+        userPersona: effectivePersona,
+        recentMessages: [],
         liveState,
         action: 'interact',
         playerInteraction: { type: 'gift', giftName: '心动玫瑰', qty: 10, text: '主播今晚状态绝了！' },
-        worldbookText: wbEval.text,
+        worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
       });
     } else {
       baseOrderedPrompts = buildStandaloneLivePrompt({
         charName,
         userName,
-        userPersona,
-        recentMessages,
+        userPersona: effectivePersona,
+        recentMessages: [],
         liveState,
         action: 'continue',
-        worldbookText: wbEval.text,
+        worldbookText: effectiveWbText,
         includeBuiltinFormat: true,
       });
     }
@@ -378,22 +436,22 @@ export function inspectActionPrompt({
     baseOrderedPrompts = buildStandaloneXPrompt({
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       xState,
       action,
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'contacts') {
     baseOrderedPrompts = buildStandaloneContactsPrompt({
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       contactsState: apps.contacts || {},
       reason: 'preview_inspect',
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'ai') {
@@ -410,18 +468,19 @@ export function inspectActionPrompt({
       brand: chatState?.desktop?.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
       charName,
       userName,
-      userPersona,
-      recentMessages,
+      userPersona: effectivePersona,
+      recentMessages: [],
       phoneSummary: buildAiPhoneSummary(chatState, { userName }),
       threadMessages,
       includeContext: true,
-      worldbookText: wbEval.text,
+      worldbookText: effectiveWbText,
     });
   }
 
   const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, resolvedAppId, {
     charName,
     userName,
+    memorySnapshot,
   });
 
   const orderedPrompts = (Array.isArray(presetApplied.orderedPrompts) ? presetApplied.orderedPrompts : []).map((m) => ({
@@ -440,6 +499,7 @@ export function inspectActionPrompt({
     actionId: resolvedActionId,
     actionLabel: `${appDef.appLabel} · ${actionDef.label}`,
     routeSummary,
+    memorySummary: formatMemorySummary(memorySnapshot, slotInfo, true),
     worldbookSummary: formatWorldbookSummary(wbEval),
     presetSummary: formatPresetSummary(presetApplied),
     totalChars,

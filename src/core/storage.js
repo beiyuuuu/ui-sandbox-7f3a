@@ -72,6 +72,10 @@ import {
   replaceLastAssistantAiMessage,
   setAiLastError,
 } from './ai-protocol.js';
+import {
+  createDefaultMemoryConfig,
+  sanitizeMemoryConfig,
+} from './memory-bridge.js';
 
 export const EXTENSION_SETTINGS_KEY = 'st_cyber_phone';
 export const CHAT_METADATA_KEY = 'cyber_phone';
@@ -150,6 +154,7 @@ export function createDefaultPrefs() {
       customModel: '',
       proxyPreset: '',
     },
+    memoryConfig: createDefaultMemoryConfig(),
   };
 }
 
@@ -200,6 +205,7 @@ export function sanitizePrefs(raw) {
       customModel: clampString(aiApiRaw.customModel, 120, ''),
       proxyPreset: clampString(aiApiRaw.proxyPreset, 120, ''),
     },
+    memoryConfig: sanitizeMemoryConfig(raw.memoryConfig),
   };
 }
 

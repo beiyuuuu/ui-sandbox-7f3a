@@ -249,7 +249,10 @@ function extractEntriesFromStandardPrompts(parsed) {
       if (!identifier || !byId.has(identifier)) continue;
 
       const prompt = byId.get(identifier);
-      const rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+      let rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+      if (!rawContent.trim() && /^cp_(?:(?:chat_)?history(?:_turns)?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i.test(identifier)) {
+        rawContent = `{{${identifier}}}`;
+      }
       if (prompt.marker === true && !rawContent.trim()) continue;
       if (!rawContent.trim()) continue;
 
@@ -292,11 +295,15 @@ function extractEntriesFromStandardPrompts(parsed) {
   for (let i = 0; i < promptList.length && extracted.length < MAX_ENTRIES_PER_PRESET; i += 1) {
     const prompt = promptList[i];
     if (!isPlainObject(prompt)) continue;
-    const rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+    const rawId = clampString(String(prompt.identifier ?? prompt.uid ?? prompt.id ?? `prompt_${i}`), 80, `prompt_${i}`);
+    let rawContent = typeof prompt.content === 'string' ? prompt.content : '';
+    if (!rawContent.trim() && /^cp_(?:(?:chat_)?history(?:_turns)?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i.test(rawId)) {
+      rawContent = `{{${rawId}}}`;
+    }
     if (prompt.marker === true && !rawContent.trim()) continue;
     if (!rawContent.trim()) continue;
 
-    const identifier = clampString(String(prompt.identifier ?? prompt.uid ?? prompt.id ?? `prompt_${i}`), 80, `prompt_${i}`);
+    const identifier = rawId;
     const position = chatHistoryIdx >= 0
       ? (i > chatHistoryIdx ? 'after' : 'before')
       : inferPositionWithoutChatHistory(prompt, identifier);
@@ -602,18 +609,170 @@ function substituteMacros(content, charName, userName) {
   return out;
 }
 
+const HISTORY_SLOT_RE = /\{\{\s*cp_(?:chat_)?history(?:_turns)?(?:::(\d{1,2}))?\s*\}\}/gi;
+const NO_HISTORY_SLOT_RE = /\{\{\s*cp_no_history\s*\}\}/gi;
+const MEMORY_SLOT_RE =
+  /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
+const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
+const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
+const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
+const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
+const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}\s*$/i;
+const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::\d{1,2})?\s*\}\}/i;
+
+/**
+ * Inspects the active online preset for `appId` so callers know whether the preset
+ * explicitly places history, memory plugins, worldbook, or contacts via `{{cp_*}}` slots.
+ */
+export function inspectPresetSlots(presetsState, appId) {
+  const effective = resolveEffectiveOnlinePreset(presetsState, appId);
+  const info = {
+    hasPreset: Boolean(effective.source !== 'none' && effective.preset),
+    effectiveSource: effective.source,
+    presetName: effective.preset?.name || '',
+    usesHistorySlot: false,
+    suppressesHistory: false,
+    maxRequestedHistoryDepth: 0,
+    usesMemorySlot: false,
+    suppressesMemory: false,
+    usesWorldbookSlot: false,
+    usesContactsSlot: false,
+    usesPersonaSlot: false,
+    activeSlotNames: [],
+  };
+  if (!info.hasPreset) return info;
+
+  const slotSet = new Set();
+  for (const entry of effective.preset.entries) {
+    if (!entry || entry.enabled === false || typeof entry.content !== 'string') continue;
+    const txt = entry.content;
+
+    let hm;
+    HISTORY_SLOT_RE.lastIndex = 0;
+    while ((hm = HISTORY_SLOT_RE.exec(txt)) !== null) {
+      info.usesHistorySlot = true;
+      slotSet.add(hm[0].replace(/\s+/g, ''));
+      if (hm[1] !== undefined) {
+        const n = Number(hm[1]);
+        if (Number.isFinite(n) && n > info.maxRequestedHistoryDepth) {
+          info.maxRequestedHistoryDepth = Math.min(50, n);
+        }
+      }
+    }
+    NO_HISTORY_SLOT_RE.lastIndex = 0;
+    if (NO_HISTORY_SLOT_RE.test(txt)) {
+      info.suppressesHistory = true;
+      slotSet.add('{{cp_no_history}}');
+    }
+
+    let mm;
+    MEMORY_SLOT_RE.lastIndex = 0;
+    while ((mm = MEMORY_SLOT_RE.exec(txt)) !== null) {
+      info.usesMemorySlot = true;
+      slotSet.add(mm[0].replace(/\s+/g, ''));
+    }
+    NO_MEMORY_SLOT_RE.lastIndex = 0;
+    if (NO_MEMORY_SLOT_RE.test(txt)) {
+      info.suppressesMemory = true;
+      slotSet.add('{{cp_no_memory}}');
+    }
+
+    WORLDBOOK_SLOT_RE.lastIndex = 0;
+    if (WORLDBOOK_SLOT_RE.test(txt)) {
+      info.usesWorldbookSlot = true;
+      slotSet.add('{{cp_worldbook}}');
+    }
+    CONTACTS_SLOT_RE.lastIndex = 0;
+    if (CONTACTS_SLOT_RE.test(txt)) {
+      info.usesContactsSlot = true;
+      slotSet.add('{{cp_contacts}}');
+    }
+    PERSONA_SLOT_RE.lastIndex = 0;
+    if (PERSONA_SLOT_RE.test(txt)) {
+      info.usesPersonaSlot = true;
+      slotSet.add('{{cp_persona}}');
+    }
+  }
+  info.activeSlotNames = [...slotSet];
+  return info;
+}
+
+function expandPresetSlotTokens(rawContent, memorySnapshot) {
+  if (!memorySnapshot) return String(rawContent || '');
+  let out = String(rawContent || '');
+
+  out = out.replace(/\{\{\s*cp_no_history\s*\}\}/gi, '');
+  out = out.replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
+
+  out = out.replace(/\{\{\s*cp_(?:chat_)?history(?:::(\d{1,2}))?\s*\}\}/gi, (_m, depthStr) => {
+    const d = depthStr !== undefined ? Number(depthStr) : undefined;
+    return memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+  });
+  out = out.replace(/\{\{\s*cp_history_turns(?:::(\d{1,2}))?\s*\}\}/gi, (_m, depthStr) => {
+    const d = depthStr !== undefined ? Number(depthStr) : undefined;
+    return memorySnapshot.getHistoryBody ? memorySnapshot.getHistoryBody(d) : '';
+  });
+
+  out = out.replace(/\{\{\s*cp_(?:all_)?memory\s*\}\}/gi, () => memorySnapshot.combinedMemoryText || '');
+  out = out.replace(/\{\{\s*cp_baibai\s*\}\}/gi, () => memorySnapshot.baibai?.fullText || '');
+  out = out.replace(/\{\{\s*cp_baibai_state\s*\}\}/gi, () => memorySnapshot.baibai?.stateText || '');
+  out = out.replace(/\{\{\s*cp_baibai_npcs\s*\}\}/gi, () => memorySnapshot.baibai?.npcsText || '');
+  out = out.replace(/\{\{\s*cp_baibai_history\s*\}\}/gi, () => memorySnapshot.baibai?.historyText || '');
+  out = out.replace(/\{\{\s*cp_horae\s*\}\}/gi, () => memorySnapshot.horae?.fullText || '');
+  out = out.replace(/\{\{\s*cp_horae_state\s*\}\}/gi, () => memorySnapshot.horae?.stateText || '');
+  out = out.replace(/\{\{\s*cp_horae_events\s*\}\}/gi, () => memorySnapshot.horae?.eventsText || '');
+  out = out.replace(/\{\{\s*cp_(?:tables|ext_prompts)\s*\}\}/gi, () => memorySnapshot.extPrompts?.text || '');
+  out = out.replace(/\{\{\s*cp_vars\s*\}\}/gi, () => memorySnapshot.chatVars?.text || '');
+  out = out.replace(/\{\{\s*cp_custom_macro\s*\}\}/gi, () => memorySnapshot.customMacro?.text || '');
+  out = out.replace(/\{\{\s*cp_persona\s*\}\}/gi, () => memorySnapshot.userPersona || '');
+  out = out.replace(/\{\{\s*cp_worldbook\s*\}\}/gi, () => memorySnapshot.worldbookText || '');
+  out = out.replace(/\{\{\s*cp_contacts\s*\}\}/gi, () => memorySnapshot.contactsSummary || '');
+
+  return out;
+}
+
+function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInfo) {
+  if (!memorySnapshot) return basePrompts;
+  const autoBlocks = [];
+  if (
+    !slotInfo.usesMemorySlot
+    && !slotInfo.suppressesMemory
+    && memorySnapshot.autoInjectWhenNoSlot
+    && memorySnapshot.combinedMemoryText
+  ) {
+    autoBlocks.push({ role: 'system', content: memorySnapshot.combinedMemoryText });
+  }
+  if (
+    !slotInfo.usesHistorySlot
+    && !slotInfo.suppressesHistory
+    && memorySnapshot.defaultHistoryBlockText
+  ) {
+    autoBlocks.push({ role: 'system', content: memorySnapshot.defaultHistoryBlockText });
+  }
+  if (autoBlocks.length === 0) return basePrompts;
+
+  const list = basePrompts.slice();
+  const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
+  const insertAt = firstNonSystem < 0 ? list.length : firstNonSystem;
+  list.splice(insertAt, 0, ...autoBlocks);
+  return list;
+}
+
 export function applyOnlinePresetToOrderedPrompts(
   orderedPrompts,
   presetsState,
   appId,
-  { charName = '', userName = '' } = {}
+  { charName = '', userName = '', memorySnapshot = null } = {}
 ) {
-  const basePrompts = Array.isArray(orderedPrompts)
+  const rawBasePrompts = Array.isArray(orderedPrompts)
     ? orderedPrompts.filter((m) => isPlainObject(m) && typeof m.content === 'string').map((m) => ({
         role: sanitizeRole(m.role),
         content: m.content,
       }))
     : [];
+
+  const slotInfo = inspectPresetSlots(presetsState, appId);
+  const basePrompts = injectAutoMemoryAndHistoryIntoBase(rawBasePrompts, memorySnapshot, slotInfo);
 
   const effective = resolveEffectiveOnlinePreset(presetsState, appId);
   if (effective.source === 'none' || !effective.preset) {
@@ -622,6 +781,7 @@ export function applyOnlinePresetToOrderedPrompts(
       sampling: null,
       effectiveSource: 'none',
       presetName: '',
+      slotInfo,
     };
   }
 
@@ -632,23 +792,60 @@ export function applyOnlinePresetToOrderedPrompts(
   const beforeMsgs = [];
   const afterMsgs = [];
   let injectedChars = 0;
+  let hadEnabledPresetAttempt = false;
 
   for (const entry of effective.preset.entries) {
     if (!entry || entry.enabled === false) continue;
-    const text = substituteMacros(entry.content, charName, userName).trim();
-    if (!text) continue;
+    hadEnabledPresetAttempt = true;
+    const targetBucket = entry.position === 'after' ? afterMsgs : beforeMsgs;
+
+    // Special multi-turn expansion when an entry is purely `{{cp_history_turns}}` or `{{cp_history_turns::N}}`
+    const pureTurnsMatch = memorySnapshot ? PURE_HISTORY_TURNS_RE.exec(entry.content) : null;
+    if (pureTurnsMatch) {
+      const overrideDepth = pureTurnsMatch[1] !== undefined ? Number(pureTurnsMatch[1]) : undefined;
+      const turns = typeof memorySnapshot.getHistoryTurns === 'function'
+        ? memorySnapshot.getHistoryTurns(overrideDepth)
+        : [];
+      for (const turn of turns) {
+        if (!turn || !turn.content || injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
+        const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
+        const clipped = turn.content.length <= remaining
+          ? turn.content
+          : `${turn.content.slice(0, Math.max(24, remaining - 1))}…`;
+        injectedChars += clipped.length;
+        targetBucket.push({ role: sanitizeRole(turn.role), content: clipped });
+      }
+      continue;
+    }
+
+    const hadSlotToken = ANY_CP_SLOT_RE.test(entry.content);
+    let expanded = memorySnapshot ? expandPresetSlotTokens(entry.content, memorySnapshot) : entry.content;
+    expanded = substituteMacros(expanded, charName, userName);
+    if (memorySnapshot && typeof memorySnapshot.expandHostMacros === 'function') {
+      expanded = memorySnapshot.expandHostMacros(expanded);
+    }
+    const text = redactSecretStrings(expanded).replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) {
+      if (hadSlotToken) continue;
+      continue;
+    }
     if (injectedChars >= MAX_TOTAL_INJECTED_CHARS) break;
 
     const remaining = MAX_TOTAL_INJECTED_CHARS - injectedChars;
     const clipped = text.length <= remaining ? text : `${text.slice(0, Math.max(24, remaining - 1))}…`;
     injectedChars += clipped.length;
 
-    const msg = { role: sanitizeRole(entry.role), content: clipped };
-    if (entry.position === 'after') {
-      afterMsgs.push(msg);
-    } else {
-      beforeMsgs.push(msg);
-    }
+    targetBucket.push({ role: sanitizeRole(entry.role), content: clipped });
+  }
+
+  if (beforeMsgs.length === 0 && afterMsgs.length === 0 && !hadEnabledPresetAttempt) {
+    return {
+      orderedPrompts: basePrompts,
+      sampling,
+      effectiveSource: effective.source,
+      presetName: effective.preset.name,
+      slotInfo,
+    };
   }
 
   if (beforeMsgs.length === 0 && afterMsgs.length === 0) {
@@ -657,6 +854,7 @@ export function applyOnlinePresetToOrderedPrompts(
       sampling,
       effectiveSource: effective.source,
       presetName: effective.preset.name,
+      slotInfo,
     };
   }
 
@@ -682,6 +880,7 @@ export function applyOnlinePresetToOrderedPrompts(
     sampling,
     effectiveSource: effective.source,
     presetName: effective.preset.name,
+    slotInfo,
   };
 }
 

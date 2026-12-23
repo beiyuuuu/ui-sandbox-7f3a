@@ -26,6 +26,7 @@ import {
   parseIMessageMoneyContent,
   parseIMessageMoneyReceipt,
 } from '../core/imessage-protocol.js';
+import { PRESET_SLOT_CATALOG } from '../core/memory-bridge.js';
 
 export function createCyberPhoneUI(callbacks) {
   const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
@@ -272,6 +273,8 @@ export function createCyberPhoneUI(callbacks) {
     const orbPos = isObj(prefs.orbPosition) ? prefs.orbPosition : {};
     const api = isObj(prefs.apiConfig) ? prefs.apiConfig : {};
     const aiApi = isObj(prefs.aiApiConfig) ? prefs.aiApiConfig : {};
+    const memRaw = isObj(prefs.memoryConfig) ? prefs.memoryConfig : {};
+    const memStatusRaw = isObj(r.memoryStatus) ? r.memoryStatus : {};
     const deskRaw = isObj(r.desktop) ? r.desktop : (isObj(prefs.desktop) ? prefs.desktop : {});
     const rawInstalled = Array.isArray(deskRaw.installedApps)
       ? deskRaw.installedApps.filter((id) => TOGGLEABLE_APPS.includes(id))
@@ -362,6 +365,25 @@ export function createCyberPhoneUI(callbacks) {
           customModel: str(aiApi.customModel),
           proxyPreset: str(aiApi.proxyPreset),
         },
+        memoryConfig: {
+          historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 50),
+          maxHistoryChars: clamp(Math.round(num(memRaw.maxHistoryChars) === null ? 4000 : num(memRaw.maxHistoryChars)), 400, 24000),
+          enableBaiBai: memRaw.enableBaiBai !== false,
+          enableHorae: memRaw.enableHorae !== false,
+          enableExtPrompts: memRaw.enableExtPrompts !== false,
+          enableChatVars: memRaw.enableChatVars !== false,
+          customMacroTemplate: str(memRaw.customMacroTemplate).slice(0, 2000),
+          autoInjectWhenNoSlot: memRaw.autoInjectWhenNoSlot !== false,
+        },
+      },
+      memoryStatus: {
+        baibaiDetected: memStatusRaw.baibaiDetected === true,
+        horaeDetected: memStatusRaw.horaeDetected === true,
+        horaeEnabled: memStatusRaw.horaeEnabled === true,
+        extPromptCount: Math.max(0, Math.floor(num(memStatusRaw.extPromptCount) || 0)),
+        extPromptKeys: arr(memStatusRaw.extPromptKeys).map((k) => str(k)).filter(Boolean).slice(0, 6),
+        chatVarCount: Math.max(0, Math.floor(num(memStatusRaw.chatVarCount) || 0)),
+        totalChatFloors: Math.max(0, Math.floor(num(memStatusRaw.totalChatFloors) || 0)),
       },
       desktop: {
         installedApps: Array.from(new Set(rawInstalled)),
@@ -5405,7 +5427,7 @@ export function createCyberPhoneUI(callbacks) {
         }, 'preset-sampling')),
       h('div', { class: 'st-cp-row st-cp-row--actions' },
         fileInput,
-        h('span', { class: 'st-cp-row__desc', text: '仅作用于线上小手机后台生成，绝不动线下主预设' }),
+        h('span', { class: 'st-cp-row__desc', text: '支持 {{cp_history}} / {{cp_memory}} 等定位插口（见下方记忆组速查表）' }),
         h('button', {
           type: 'button',
           class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
@@ -6437,6 +6459,7 @@ export function createCyberPhoneUI(callbacks) {
           h('div', { class: 'st-cp-insp-summary' },
             res.actionLabel ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '动作：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.actionLabel })) : null,
             res.routeSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '算力路由：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.routeSummary })) : null,
+            res.memorySummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '记忆与历史：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.memorySummary })) : null,
             res.worldbookSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '世界书：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.worldbookSummary })) : null,
             res.presetSummary ? h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '线上预设：' }), h('span', { class: 'st-cp-insp-summary__v', text: res.presetSummary })) : null,
             h('div', { class: 'st-cp-insp-summary__row' }, h('span', { class: 'st-cp-insp-summary__k', text: '总规模：' }), h('span', { class: 'st-cp-insp-summary__v', text: `${res.totalChars} 字 · ${res.orderedPrompts.length} 段消息` }))),
@@ -6478,6 +6501,181 @@ export function createCyberPhoneUI(callbacks) {
     }
 
     return group('提示词透视镜（实时查看）', rows, '透明查看小手机注入主聊天的公开摘要、每个按钮将发出的完整提示词与最近一次实发记录。');
+  }
+
+  /* ---------------------------- 记忆插件适配 & 预设插口速查 ---------------------------- */
+  function saveMemoryPatch(patch, toastText = '') {
+    const cur = vm.prefs.memoryConfig || {};
+    const merged = { ...cur, ...(isObj(patch) ? patch : {}) };
+    vm.prefs.memoryConfig = merged;
+    ui.inspectorResult = null;
+    ui.inspectorKey = '';
+    emit('onSaveMemoryConfig', patch);
+    if (toastText) notifyIsland(toastText, 'info');
+    paint(true);
+  }
+
+  function buildMemoryBridgeSection(group, row) {
+    const mc = vm.prefs.memoryConfig;
+    const ms = vm.memoryStatus || {};
+    const quickDepths = [0, 1, 2, 5, 10, 20];
+    const quickBudgets = [
+      { value: '2000', label: '2千字' },
+      { value: '4000', label: '4千字' },
+      { value: '8000', label: '8千字' },
+      { value: '15000', label: '1.5万字' },
+    ];
+    const activeBudgetStr = quickBudgets.some((b) => Number(b.value) === mc.maxHistoryChars)
+      ? String(mc.maxHistoryChars)
+      : '4000';
+
+    const statusBadge = (label, ok, detail) => h('span', {
+      class: `st-cp-wb-pill ${ok ? 'st-cp-wb-pill--key' : 'st-cp-wb-pill--role'}`,
+      text: `${label}：${detail}`,
+    });
+
+    const depthChips = h('div', { class: 'st-cp-mem-depths' },
+      ...quickDepths.map((d) => h('button', {
+        type: 'button',
+        class: `st-cp-chip${mc.historyDepth === d ? ' is-active' : ''}`,
+        'data-cp-focus': `mem-depth:${d}`,
+        onclick: () => saveMemoryPatch({ historyDepth: d }, d === 0 ? '默认历史层数已设为 0 层' : `默认读取最近 ${d} 层聊天历史`),
+      }, d === 2 ? '2 层（默认）' : `${d} 层`)),
+      (() => {
+        const customInput = h('input', {
+          class: 'st-cp-input st-cp-mem-depth-input',
+          type: 'number',
+          min: '0',
+          max: '50',
+          value: String(mc.historyDepth),
+          'aria-label': '自定义读取历史楼层数',
+          'data-cp-focus': 'mem-depth-custom',
+        });
+        customInput.addEventListener('change', () => {
+          const parsed = Math.max(0, Math.min(50, Math.round(Number(customInput.value) || 0)));
+          customInput.value = String(parsed);
+          saveMemoryPatch({ historyDepth: parsed }, `默认读取最近 ${parsed} 层聊天历史`);
+        });
+        return customInput;
+      })());
+
+    const macroDraft = ui.memMacroDirty ? str(ui.memMacroDraft) : str(mc.customMacroTemplate);
+    const macroInput = h('input', {
+      class: 'st-cp-input',
+      type: 'text',
+      maxlength: '2000',
+      placeholder: '可选：如 {{tableData}} 或 {{getvar::状态表}}',
+      'aria-label': '附加记忆宏模板',
+      'data-cp-focus': 'mem-macro-input',
+      value: macroDraft,
+    });
+    macroInput.addEventListener('input', () => {
+      ui.memMacroDraft = macroInput.value;
+      ui.memMacroDirty = macroInput.value.trim() !== str(mc.customMacroTemplate).trim();
+    });
+
+    const slotsExpanded = Boolean(ui.memSlotsOpen);
+    const slotList = Array.isArray(PRESET_SLOT_CATALOG) ? PRESET_SLOT_CATALOG : [];
+
+    const rows = [
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('span', { class: 'st-cp-row__label', text: '当前酒馆环境记忆源检测' }),
+        h('div', { class: 'st-cp-insp-meta' },
+          statusBadge('柏宝书', ms.baibaiDetected, ms.baibaiDetected ? '已就绪' : '未检出'),
+          statusBadge('Horae', ms.horaeEnabled, ms.horaeEnabled ? '已就绪' : (ms.horaeDetected ? '已装未启' : '未检出')),
+          statusBadge('注入池/表格', ms.extPromptCount > 0, ms.extPromptCount > 0 ? `${ms.extPromptCount} 项` : '空'),
+          statusBadge('聊天变量', ms.chatVarCount > 0, ms.chatVarCount > 0 ? `${ms.chatVarCount} 项` : '空'),
+          statusBadge('当前聊天', ms.totalChatFloors > 0, `${ms.totalChatFloors} 层`))),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('span', { class: 'st-cp-row__label', text: '默认读取历史聊天层数' }),
+        depthChips,
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: '自动剔除 <think>、状态栏 CSS/脚本、番外隐藏楼与小手机标签，完整保留每层头尾剧情；你也可以在各 App 独立预设里用 {{cp_history::层数}} 单独覆盖。',
+        })),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('span', { class: 'st-cp-row__label', text: '历史原文总字数上限' }),
+        segmented(quickBudgets, activeBudgetStr, (val) => {
+          const n = Number(val) || 4000;
+          saveMemoryPatch({ maxHistoryChars: n }, `历史字数预算已设为 ${n} 字`);
+        }, '历史原文总字数上限', 'mem-budget', 'st-cp-seg--block st-cp-seg--sm')),
+      row(
+        '柏宝书 (ST-BaiBai-Book)',
+        switchEl(mc.enableBaiBai, '适配柏宝书记忆', (next) => saveMemoryPatch({ enableBaiBai: next }), 'mem-baibai'),
+        '只读提取时间地点、主角穿搭状态、NPC 内心好感/外在态度、生活小档案及压缩历史摘要。',
+      ),
+      row(
+        'Horae 时间轴与自定义表格',
+        switchEl(mc.enableHorae, '适配 Horae 记忆', (next) => saveMemoryPatch({ enableHorae: next }), 'mem-horae'),
+        '只读提取剧情时间、当前场景/服装/情绪/好感、历史事件轴及第一楼自定义记忆表格。',
+      ),
+      row(
+        '酒馆注入池（总结 / 向量 / 记忆表格数据库）',
+        switchEl(mc.enableExtPrompts, '读取酒馆注入池记忆与表格', (next) => saveMemoryPatch({ enableExtPrompts: next }), 'mem-ext'),
+        ms.extPromptKeys && ms.extPromptKeys.length
+          ? `当前已捕获：${ms.extPromptKeys.join('、')}（自动过滤小手机自身摘要，绝不套娃）`
+          : '自动兼容酒馆总结 (1_memory)、向量知识库与各类注入型 Markdown 表格数据库插件。',
+      ),
+      row(
+        '酒馆助手 / MVU 聊天变量',
+        switchEl(mc.enableChatVars, '读取聊天变量数据库', (next) => saveMemoryPatch({ enableChatVars: next }), 'mem-vars'),
+        '只读提取当前聊天的结构化状态变量（TavernHelper / chatMetadata.variables）。',
+      ),
+      row(
+        '未写插口时自动附加记忆',
+        switchEl(mc.autoInjectWhenNoSlot, '未写插口时自动附加记忆', (next) => saveMemoryPatch(
+          { autoInjectWhenNoSlot: next },
+          next ? '已开启默认自动附加记忆' : '已设为仅按预设插口注入记忆'
+        ), 'mem-autoinject'),
+        '开启时：没挂预设或预设里没写记忆插口的 App 会自动带上记忆；关闭时：只有你在预设里写了 {{cp_memory}} 等插口的 App 才注入记忆。',
+      ),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('span', { class: 'st-cp-row__label', text: '附加记忆宏模板（可选，通吃任意冷门数据库宏）' }),
+        h('div', { class: 'st-cp-mem-macro-bar' },
+          macroInput,
+          h('button', {
+            type: 'button',
+            class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+            'data-cp-focus': 'mem-macro-save',
+            onclick: () => {
+              const cleanVal = str(macroInput.value).trim();
+              ui.memMacroDirty = false;
+              ui.memMacroDraft = cleanVal;
+              saveMemoryPatch({ customMacroTemplate: cleanVal }, cleanVal ? '附加记忆宏已保存' : '已清空附加记忆宏');
+            },
+          }, '保存')),
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: '预设条目里也可以直接写酒馆原生宏或第三方数据库宏（如 {{bbsVars}}、{{getvar::...}}），发送前会自动调用酒馆宏引擎展开。',
+        })),
+      h('div', { class: 'st-cp-row st-cp-row--stack' },
+        h('div', { class: 'st-cp-mem-slots-head' },
+          h('div', { class: 'st-cp-row__text' },
+            h('span', { class: 'st-cp-row__label', text: '预设自定义定位插口速查（点插口即复制）' }),
+            h('span', { class: 'st-cp-row__desc', text: '在你为各 App 编写的预设条目里放上对应插口，小手机就会把历史或插件记忆精准塞进那个位置，绝不重复注入。' })),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
+            'aria-expanded': slotsExpanded ? 'true' : 'false',
+            'data-cp-focus': 'mem-slots-toggle',
+            onclick: () => { ui.memSlotsOpen = !slotsExpanded; paint(true); },
+          }, slotsExpanded ? '收起插口表' : `展开插口表 (${slotList.length})`)),
+        slotsExpanded ? h('div', { class: 'st-cp-mem-slots' },
+          slotList.map((item) => h('button', {
+            type: 'button',
+            class: 'st-cp-mem-slot',
+            'data-cp-focus': `mem-slot:${item.token}`,
+            onclick: () => copyPlainText(item.token, `已复制插口 ${item.token}`),
+          },
+          h('code', { class: 'st-cp-mem-slot__code', text: item.token }),
+          h('span', { class: 'st-cp-mem-slot__desc', text: item.label })))) : null),
+    ];
+
+    return group(
+      '记忆插件与历史上下文',
+      rows,
+      '所有读取均为纯只读快照，绝不反向修改柏宝书、Horae 或酒馆原聊天记录；可在下方「提示词透视镜 → 按按钮预览」实时验证每个 App 预设的插口展开效果。'
+    );
   }
 
   /* ---------------------------- 数据管理与测试隔离 ---------------------------- */
@@ -6754,6 +6952,7 @@ export function createCyberPhoneUI(callbacks) {
               }, '恢复默认尺寸与位置')) : null,
           ], `现在显示为：${shellModeNow}`),
           group('刷帖模型设置', [walletEntryRow], '已在桌面「钱包」中统一管理 3 档零密钥模型分流与连通性测试。'),
+          buildMemoryBridgeSection(group, row),
           buildOnlinePresetSection(group),
           buildWorldbookSection(group),
           buildPromptInspectorSection(group))));

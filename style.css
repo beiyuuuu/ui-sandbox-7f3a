@@ -5838,3 +5838,91 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   color: #6C6C70;
   font-size: 12px;
 }
+
+/* ---------- 设置：记忆插件与预设插口速查 ---------- */
+#st-cyber-phone-root .st-cp-mem-depths {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-mem-depth-input {
+  width: 66px !important;
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+#st-cyber-phone-root .st-cp-mem-macro-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-mem-macro-bar .st-cp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-mem-slots-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-mem-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+#st-cyber-phone-root .st-cp-mem-slot {
+  -webkit-appearance: none;
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0.5px solid var(--st-cp-line);
+  border-radius: 10px;
+  background: var(--st-cp-fill2);
+  color: var(--st-cp-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+#st-cyber-phone-root .st-cp-mem-slot:hover {
+  background: var(--st-cp-fill);
+}
+
+#st-cyber-phone-root .st-cp-mem-slot:active {
+  transform: scale(0.99);
+}
+
+#st-cyber-phone-root .st-cp-mem-slot__code {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 130, 0, 0.14);
+  color: var(--st-cp-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-mem-slot__desc {
+  color: var(--st-cp-text2);
+  font-size: 12px;
+  line-height: 1.38;
+}

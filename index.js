@@ -87,7 +87,13 @@ import {
   setPresetEntryEnabled,
   buildPresetsViewModel,
   applyOnlinePresetToOrderedPrompts,
+  inspectPresetSlots,
 } from './src/core/preset.js';
+import {
+  sanitizeMemoryConfig,
+  probeAvailableMemorySources,
+  buildMemoryBridgeSnapshot,
+} from './src/core/memory-bridge.js';
 import {
   createDefaultPrefs,
   createDefaultChatState,
@@ -323,7 +329,13 @@ function buildViewModel() {
       injectMainContext: injectEnabled,
       apiConfig: { ...runtimeState.prefs.apiConfig },
       aiApiConfig: { ...runtimeState.prefs.aiApiConfig },
+      memoryConfig: { ...runtimeState.prefs.memoryConfig },
     },
+    memoryStatus: probeAvailableMemorySources({
+      context,
+      tavernHelper: globalThis.TavernHelper,
+      globalObj: globalThis,
+    }),
     desktop: {
       installedApps: runtimeState.chatState.desktop.installedApps.slice(),
       aiBrand: runtimeState.chatState.desktop.aiBrand,
@@ -431,6 +443,48 @@ function injectContactsPool(orderedPrompts, contactsState) {
   const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
   list.splice(firstNonSystem < 0 ? list.length : firstNonSystem, 0, { role: 'system', content: summary });
   return list;
+}
+
+function prepareAppPromptContext(appId, context, { enabledForContext = true, includeContactsByDefault = false } = {}) {
+  const charName = getCharName(context);
+  const userName = getUserName(context);
+  const rawPersona = getUserPersona(context);
+  const slotInfo = inspectPresetSlots(runtimeState.presets, appId);
+  const recentText = getRecentChatText(context);
+  const wbEval = evaluateAppWorldbooks(runtimeState.worldbooks[appId], { recentText, charName, userName });
+  const contactsSummary = buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
+  const memorySnapshot = buildMemoryBridgeSnapshot({
+    context,
+    tavernHelper: globalThis.TavernHelper,
+    globalObj: globalThis,
+    memoryConfig: runtimeState.prefs.memoryConfig,
+    charName,
+    userName,
+    userPersona: rawPersona,
+    worldbookText: wbEval.text,
+    contactsSummary,
+    maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
+    enabledForContext,
+  });
+
+  return {
+    charName,
+    userName,
+    userPersona: slotInfo.usesPersonaSlot ? '' : rawPersona,
+    worldbookText: slotInfo.usesWorldbookSlot ? '' : wbEval.text,
+    memorySnapshot,
+    slotInfo,
+    finalizePrompts: (baseOrderedPrompts) => {
+      const withContacts = includeContactsByDefault && !slotInfo.usesContactsSlot
+        ? injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts)
+        : baseOrderedPrompts;
+      return applyOnlinePresetToOrderedPrompts(withContacts, runtimeState.presets, appId, {
+        charName,
+        userName,
+        memorySnapshot,
+      });
+    },
+  };
 }
 
 function syncExtensionPrompt() {
@@ -871,26 +925,21 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const weiboWb = evaluateAppWorldbooks(runtimeState.worldbooks.weibo, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('weibo', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneSquarePrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       weiboState: runtimeState.chatState.apps.weibo,
       topicTag,
       playerAction,
-      worldbookText: weiboWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'weibo', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'weibo',
       label: label,
@@ -969,31 +1018,22 @@ async function runSilentIMessageUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const imsgWb = evaluateAppWorldbooks(runtimeState.worldbooks.imessage, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('imessage', context, { includeContactsByDefault: true });
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneIMessagePrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       imessageState: runtimeState.chatState.apps.imessage,
       contactName,
       playerParts,
       isFaceTime,
-      worldbookText: imsgWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(
-      injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts),
-      runtimeState.presets,
-      'imessage',
-      {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'imessage',
       label: label,
@@ -1065,25 +1105,20 @@ async function runSilentRedditUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const forumWb = evaluateAppWorldbooks(runtimeState.worldbooks.forum, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('forum', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneRedditPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       forumState: runtimeState.chatState.apps.forum,
       action,
-      worldbookText: forumWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'forum', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'forum',
       label: label,
@@ -1156,25 +1191,20 @@ async function runSilentFacebookUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const fbWb = evaluateAppWorldbooks(runtimeState.worldbooks.facebook, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('facebook', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneFacebookPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       fbState: runtimeState.chatState.apps.facebook,
       request,
-      worldbookText: fbWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'facebook', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'facebook',
       label: label,
@@ -1262,26 +1292,21 @@ async function runSilentLiveUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const liveWb = evaluateAppWorldbooks(runtimeState.worldbooks.live, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('live', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLivePrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       liveState: runtimeState.chatState.apps.live,
       action,
       playerInteraction,
-      worldbookText: liveWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'live', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'live',
       label: label,
@@ -1367,25 +1392,20 @@ async function runSilentXUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const xWb = evaluateAppWorldbooks(runtimeState.worldbooks.x, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('x', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneXPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       xState: runtimeState.chatState.apps.x,
       action,
-      worldbookText: xWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'x', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'x',
       label: label,
@@ -1456,29 +1476,20 @@ async function runSilentWeChatUpdate({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const wxWb = evaluateAppWorldbooks(runtimeState.worldbooks.wechat, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('wechat', context, { includeContactsByDefault: true });
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneWeChatPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       wechatState: runtimeState.chatState.apps.wechat,
       action,
-      worldbookText: wxWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(
-      injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts),
-      runtimeState.presets,
-      'wechat',
-      {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'wechat',
       label: label,
@@ -1554,25 +1565,20 @@ async function runSilentContactsSync({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const ctWb = evaluateAppWorldbooks(runtimeState.worldbooks.contacts, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('contacts', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneContactsPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-8) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       contactsState: runtimeState.chatState.apps.contacts,
       reason,
-      worldbookText: ctWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'contacts', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'contacts',
       label: label,
@@ -1680,32 +1686,27 @@ async function runSilentAiChat({
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
     const aiState = runtimeState.chatState.apps.ai;
     const thread = aiState.threads.find((t) => t.id === targetThreadId);
     if (!thread) throw new Error('找不到这个对话了，请新建一个再试');
 
-    const aiWb = evaluateAppWorldbooks(runtimeState.worldbooks.ai, { recentText, charName, userName });
     const useContext = includeContext !== false;
+    const ctxPack = prepareAppPromptContext('ai', context, { enabledForContext: useContext });
+    const { charName, userName } = ctxPack;
     const baseOrderedPrompts = buildStandaloneAiPrompt({
       mode: thread.mode,
       brand: runtimeState.chatState.desktop.aiBrand,
       charName,
       userName,
-      userPersona: useContext ? getUserPersona(context) : '',
-      recentMessages: useContext ? getRecentChatMessagesForAi(context) : [],
+      userPersona: useContext ? ctxPack.userPersona : '',
+      recentMessages: [],
       phoneSummary: useContext ? buildAiPhoneSummary(runtimeState.chatState, { userName }) : '',
       threadMessages: thread.messages,
       includeContext: useContext,
-      worldbookText: aiWb.text,
+      worldbookText: ctxPack.worldbookText,
       skillId,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'ai', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'ai',
       label: runtimeState.generatingLabel,
@@ -1761,25 +1762,20 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
   renderAll();
 
   try {
-    const charName = getCharName(context);
-    const userName = getUserName(context);
-    const recentText = getRecentChatText(context);
-    const liveWb = evaluateAppWorldbooks(runtimeState.worldbooks.live, { recentText, charName, userName });
+    const ctxPack = prepareAppPromptContext('live', context);
+    const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
       charName,
       userName,
-      userPersona: getUserPersona(context),
-      recentMessages: Array.isArray(context?.chat) ? context.chat.slice(-6) : [],
+      userPersona: ctxPack.userPersona,
+      recentMessages: [],
       liveState: runtimeState.chatState.apps.live,
       direction: cleanDirection,
-      worldbookText: liveWb.text,
+      worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: true,
     });
-    const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, runtimeState.presets, 'live', {
-      charName,
-      userName,
-    });
+    const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'live',
       label: runtimeState.generatingLabel,
@@ -3751,7 +3747,23 @@ function createUICallbacks() {
         userName: getUserName(context),
         userPersona: getUserPersona(context),
         recentMessages: getRecentChatMessagesForAi(context),
+        context,
+        tavernHelper: globalThis.TavernHelper,
+        globalObj: globalThis,
       });
+    },
+
+    onSaveMemoryConfig: (patch = {}) => {
+      const merged = sanitizeMemoryConfig({
+        ...runtimeState.prefs.memoryConfig,
+        ...(patch && typeof patch === 'object' ? patch : {}),
+      });
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        memoryConfig: merged,
+      });
+      renderAll();
+      return merged;
     },
 
     onSetInjectMainContext: (enabled) => {

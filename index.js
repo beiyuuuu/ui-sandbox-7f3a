@@ -58,7 +58,11 @@ import {
   stripContactsBlockForDisplay,
   buildStandaloneContactsPrompt,
 } from './src/core/contacts-protocol.js';
-import { buildStandaloneAiPrompt } from './src/core/ai-protocol.js';
+import {
+  buildStandaloneAiPrompt,
+  buildAiPublicDossierDistillPrompt,
+  normalizeAiSkillsList,
+} from './src/core/ai-protocol.js';
 import {
   buildPublicDigest,
   buildContactsPoolSummary,
@@ -190,6 +194,8 @@ import {
   appendAssistantAiReply,
   replaceAssistantAiReply,
   setAiChatError,
+  savePlayerAiPublicDossier,
+  ensurePlayerAiUserThread,
   mergeLiveLobbyUpdate,
   selectLiveRoom,
   summarizeChatStateCounts,
@@ -536,21 +542,36 @@ function injectContactsPool(orderedPrompts, contactsState) {
   return list;
 }
 
-async function prepareAppPromptContext(appId, context, { enabledForContext = true, includeContactsByDefault = false, extraActionText = '' } = {}) {
-  await refreshHostWorldbooks(context, { silentRender: true });
-  const charName = getCharName(context);
+async function prepareAppPromptContext(
+  appId,
+  context,
+  {
+    enabledForContext = true,
+    includeContactsByDefault = false,
+    extraActionText = '',
+    incognitoNoPersona = false,
+  } = {}
+) {
+  const isAiUserScope = appId === 'ai_user';
+  const wbAppId = (appId === 'ai_user' || appId === 'ai_meta') ? 'ai' : appId;
+  if (!isAiUserScope) {
+    await refreshHostWorldbooks(context, { silentRender: true });
+  }
+  const charName = isAiUserScope ? '' : getCharName(context);
   const userName = getUserName(context);
-  const rawPersona = getUserPersona(context);
+  const rawPersona = incognitoNoPersona ? '' : getUserPersona(context);
   const slotInfo = inspectPresetSlots(runtimeState.presets, appId);
-  const recentFloors = getRecentChatFloors(context, 16);
+  const recentFloors = isAiUserScope ? [] : getRecentChatFloors(context, 16);
   const recentText = recentFloors.slice(-8).join('\n');
-  const actionText = [buildAppActionScanHint(appId), extraActionText].filter(Boolean).join('\n');
-  const hostWbEval = evaluateHostWorldbooks(
-    runtimeState.loadedHostBooks,
-    runtimeState.hostWorldbookOverrides,
-    { recentText, recentFloors, actionText, charName, userName }
-  );
-  const appWbEval = evaluateAppWorldbooks(runtimeState.worldbooks[appId], {
+  const actionText = [buildAppActionScanHint(wbAppId), extraActionText].filter(Boolean).join('\n');
+  const hostWbEval = isAiUserScope
+    ? { text: '', activeEntriesCount: 0, constantHitCount: 0, selectiveHitCount: 0, hasEnabledBooks: false, totalBoundBooks: 0 }
+    : evaluateHostWorldbooks(
+        runtimeState.loadedHostBooks,
+        runtimeState.hostWorldbookOverrides,
+        { recentText, recentFloors, actionText, charName, userName }
+      );
+  const appWbEval = evaluateAppWorldbooks(runtimeState.worldbooks[wbAppId], {
     recentText,
     recentFloors,
     actionText,
@@ -558,21 +579,37 @@ async function prepareAppPromptContext(appId, context, { enabledForContext = tru
     userName,
   });
   const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
-  const contactsSummary = buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
+  const contactsSummary = isAiUserScope ? '' : buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
+  const effectiveMemoryConfig = isAiUserScope
+    ? {
+        ...runtimeState.prefs.memoryConfig,
+        historyDepth: 0,
+        enableBaiBai: false,
+        enableHorae: false,
+        enableShujuku: false,
+        enableFloorSummary: false,
+        enableExtPrompts: false,
+        enableChatVars: false,
+        customMacroTemplate: '',
+        autoInjectWhenNoSlot: false,
+      }
+    : runtimeState.prefs.memoryConfig;
   const memorySnapshot = buildMemoryBridgeSnapshot({
-    context,
-    tavernHelper: globalThis.TavernHelper,
-    globalObj: globalThis,
-    memoryConfig: runtimeState.prefs.memoryConfig,
+    context: isAiUserScope ? null : context,
+    tavernHelper: isAiUserScope ? null : globalThis.TavernHelper,
+    globalObj: isAiUserScope ? null : globalThis,
+    memoryConfig: effectiveMemoryConfig,
     charName,
     userName,
     userPersona: rawPersona,
+    incognitoNoPersona,
+    aiPublicDossierText: isAiUserScope ? String(runtimeState.chatState.apps.ai?.publicDossier?.text || '') : '',
     worldbookText: combinedWbText,
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
     contactsSummary,
-    maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
-    suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
+    maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
+    suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
   });
 
@@ -584,7 +621,7 @@ async function prepareAppPromptContext(appId, context, { enabledForContext = tru
     memorySnapshot,
     slotInfo,
     finalizePrompts: (baseOrderedPrompts) => {
-      const withContacts = includeContactsByDefault && !slotInfo.usesContactsSlot
+      const withContacts = !isAiUserScope && includeContactsByDefault && !slotInfo.usesContactsSlot
         ? injectContactsPool(baseOrderedPrompts, runtimeState.chatState.apps.contacts)
         : baseOrderedPrompts;
       const applied = applyOnlinePresetToOrderedPrompts(withContacts, runtimeState.presets, appId, {
@@ -1754,6 +1791,113 @@ function getAiBrandLabel() {
   return runtimeState.chatState.desktop?.aiBrand === 'gemini' ? 'Gemini' : 'ChatGPT';
 }
 
+function readCharacterSourceForDossier(context) {
+  if (!context || typeof context !== 'object') {
+    return { charDescription: '', charPersonality: '', scenario: '' };
+  }
+  const charId = context.characterId;
+  const charObj = (charId !== undefined && charId !== null && Array.isArray(context.characters))
+    ? context.characters[charId]
+    : null;
+  const charDescription = String(
+    context.description || charObj?.description || charObj?.data?.description || ''
+  ).trim();
+  const charPersonality = String(
+    context.personality || charObj?.personality || charObj?.data?.personality || ''
+  ).trim();
+  const scenario = String(
+    context.scenario || charObj?.scenario || charObj?.data?.scenario || ''
+  ).trim();
+  return { charDescription, charPersonality, scenario };
+}
+
+async function distillAiPublicDossierIfNeeded({ context = getHostContext(), force = false } = {}) {
+  const existing = String(runtimeState.chatState.apps.ai?.publicDossier?.text || '').trim();
+  if (!force && existing) {
+    return { distilled: false, text: existing, skippedReason: 'cached' };
+  }
+
+  await refreshHostWorldbooks(context, { silentRender: true });
+  const charName = getCharName(context);
+  const userName = getUserName(context);
+  const recentFloors = getRecentChatFloors(context, 16);
+  const hostWbEval = evaluateHostWorldbooks(
+    runtimeState.loadedHostBooks,
+    runtimeState.hostWorldbookOverrides,
+    {
+      recentText: recentFloors.slice(-8).join('\n'),
+      recentFloors,
+      actionText: charName,
+      charName,
+      userName,
+    }
+  );
+  const { charDescription, charPersonality, scenario } = readCharacterSourceForDossier(context);
+  const distillPrompts = buildAiPublicDossierDistillPrompt({
+    charName,
+    charDescription,
+    charPersonality,
+    scenario,
+    hostWorldbookText: hostWbEval.text,
+  });
+
+  if (!distillPrompts) {
+    return { distilled: false, text: '', skippedReason: 'no_source' };
+  }
+
+  const rawDossier = await runBackgroundGeneration({
+    orderedPrompts: distillPrompts,
+    apiConfig: resolveAiApiConfig(runtimeState.prefs),
+    sampling: { temperature: 0.3, topP: 0.9, maxTokens: 1400 },
+    context,
+    tavernHelper: globalThis.TavernHelper,
+  });
+
+  const saved = savePlayerAiPublicDossier(runtimeState.chatState, { text: rawDossier });
+  runtimeState.chatState = saved.state;
+  saveChatState(context, runtimeState.chatState);
+  return {
+    distilled: Boolean(saved.publicDossier.text),
+    text: saved.publicDossier.text,
+    skippedReason: saved.publicDossier.text ? '' : 'empty_reply',
+  };
+}
+
+async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    if (!silentIfNoSource) notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+  const brandLabel = getAiBrandLabel();
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = `${brandLabel} 正在蒸馏世界公共常识…`;
+  renderAll();
+  try {
+    const res = await distillAiPublicDossierIfNeeded({ context, force: !silentIfNoSource });
+    if (res.distilled) {
+      notifyIsland('AI 公共常识档案已缓存就绪', 'success');
+    } else if (!silentIfNoSource) {
+      notifyIsland(
+        res.skippedReason === 'no_source'
+          ? '当前暂无角色描述或世界书可供提取公共常识'
+          : '未能生成常识档案，请检查 AI 模型连接后重试',
+        'info'
+      );
+    }
+  } catch (error) {
+    if (!silentIfNoSource) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      setStatusBanner(errMsg, 'error', 5500);
+      notifyIsland('刷新 AI 常识档案失败', 'error');
+    }
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
+}
+
 async function runSilentAiChat({
   threadId = '',
   mode = '',
@@ -1804,21 +1948,39 @@ async function runSilentAiChat({
     const thread = aiState.threads.find((t) => t.id === targetThreadId);
     if (!thread) throw new Error('找不到这个对话了，请新建一个再试');
 
+    const isUserMode = thread.mode !== 'meta';
+    if (isUserMode && !String(aiState.publicDossier?.text || '').trim()) {
+      runtimeState.generatingLabel = `${brandLabel} 正在建立世界公共常识档案…`;
+      renderAll();
+      try {
+        await distillAiPublicDossierIfNeeded({ context, force: false });
+      } catch {
+        // Non-fatal: proceed with User-mode chat even if background dossier distillation failed.
+      }
+      runtimeState.generatingLabel = regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`;
+      renderAll();
+    }
+
     const useContext = includeContext !== false;
-    const ctxPack = await prepareAppPromptContext('ai', context, { enabledForContext: useContext });
+    const presetScopeId = isUserMode ? 'ai_user' : 'ai_meta';
+    const ctxPack = await prepareAppPromptContext(presetScopeId, context, {
+      enabledForContext: isUserMode ? true : useContext,
+      incognitoNoPersona: isUserMode && !useContext,
+    });
     const { charName, userName } = ctxPack;
     const baseOrderedPrompts = buildStandaloneAiPrompt({
       mode: thread.mode,
       brand: runtimeState.chatState.desktop.aiBrand,
-      charName,
+      charName: isUserMode ? '' : charName,
       userName,
       userPersona: useContext ? ctxPack.userPersona : '',
       recentMessages: [],
-      phoneSummary: useContext ? buildAiPhoneSummary(runtimeState.chatState, { userName }) : '',
+      phoneSummary: (!isUserMode && useContext) ? buildAiPhoneSummary(runtimeState.chatState, { userName }) : '',
       threadMessages: thread.messages,
       includeContext: useContext,
       worldbookText: ctxPack.worldbookText,
       skillId,
+      skills: runtimeState.prefs.aiSkills,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -3879,6 +4041,34 @@ function createUICallbacks() {
       runtimeState.chatState = res.state;
       saveChatState(context, runtimeState.chatState);
       notifyIsland(res.mode === 'meta' ? '已切到 Meta / 人设创作模式' : '已切到 User 随身陪聊模式', 'info');
+      renderAll();
+      if (
+        res.mode === 'user'
+        && !String(runtimeState.chatState.apps.ai?.publicDossier?.text || '').trim()
+        && !runtimeState.isGenerating
+      ) {
+        void runManualRefreshAiPublicDossier({ silentIfNoSource: true });
+      }
+    },
+
+    onEnsureAiUserThread: () => {
+      const context = getHostContext();
+      const res = ensurePlayerAiUserThread(runtimeState.chatState);
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onRefreshAiPublicDossier: async () => {
+      await runManualRefreshAiPublicDossier({ silentIfNoSource: false });
+    },
+
+    onSaveAiSkills: ({ skills } = {}) => {
+      const cleanSkills = normalizeAiSkillsList(skills);
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        aiSkills: cleanSkills,
+      });
       renderAll();
     },
 

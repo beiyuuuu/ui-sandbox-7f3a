@@ -222,23 +222,33 @@ export function inspectActionPrompt({
   const resolvedActionId = actionDef.id;
 
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
-  const effectiveContext = context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null);
-  const slotInfo = inspectPresetSlots(presets, resolvedAppId);
-  const contactsSummary = buildContactsPoolSummary(apps.contacts);
-  const rawChatList = Array.isArray(effectiveContext?.chat) ? effectiveContext.chat : recentMessages;
+  const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId !== 'chat_meta';
+  const presetScopeId = resolvedAppId === 'ai'
+    ? (isAiUserAction ? 'ai_user' : 'ai_meta')
+    : resolvedAppId;
+  const effectiveContext = isAiUserAction
+    ? null
+    : (context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null));
+  const slotInfo = inspectPresetSlots(presets, presetScopeId);
+  const contactsSummary = isAiUserAction ? '' : buildContactsPoolSummary(apps.contacts);
+  const rawChatList = isAiUserAction
+    ? []
+    : (Array.isArray(effectiveContext?.chat) ? effectiveContext.chat : recentMessages);
   const recentFloors = (Array.isArray(rawChatList) ? rawChatList : [])
     .slice(-16)
     .map((m) => cleanChatMessageForHistory(m?.mes ?? m?.content ?? m?.text ?? ''))
     .filter(Boolean);
   const recentText = summarizeRecentText(rawChatList);
   const actionHintText = [charName, userName, resolvedAppId, resolvedActionId].filter(Boolean).join(' ');
-  const hostWbEval = evaluateHostWorldbooks(hostWorldbooks, hostWorldbookOverrides, {
-    recentText,
-    recentFloors,
-    actionText: actionHintText,
-    charName,
-    userName,
-  });
+  const hostWbEval = isAiUserAction
+    ? { text: '', activeEntriesCount: 0, constantHitCount: 0, selectiveHitCount: 0, hasEnabledBooks: false, totalBoundBooks: 0 }
+    : evaluateHostWorldbooks(hostWorldbooks, hostWorldbookOverrides, {
+        recentText,
+        recentFloors,
+        actionText: actionHintText,
+        charName,
+        userName,
+      });
   const appWbEval = evaluateAppWorldbooks(worldbooks?.[resolvedAppId], {
     recentText,
     recentFloors,
@@ -247,20 +257,35 @@ export function inspectActionPrompt({
     userName,
   });
   const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+  const effectiveMemoryConfig = isAiUserAction
+    ? {
+        ...prefs?.memoryConfig,
+        historyDepth: 0,
+        enableBaiBai: false,
+        enableHorae: false,
+        enableShujuku: false,
+        enableFloorSummary: false,
+        enableExtPrompts: false,
+        enableChatVars: false,
+        customMacroTemplate: '',
+        autoInjectWhenNoSlot: false,
+      }
+    : prefs?.memoryConfig;
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: effectiveContext,
     tavernHelper,
     globalObj,
-    memoryConfig: prefs?.memoryConfig,
-    charName,
+    memoryConfig: effectiveMemoryConfig,
+    charName: isAiUserAction ? '' : charName,
     userName,
     userPersona,
     worldbookText: combinedWbText,
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
     contactsSummary,
-    maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
-    suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
+    aiPublicDossierText: isAiUserAction ? String(apps.ai?.publicDossier?.text || '') : '',
+    maxRequestedHistoryDepth: isAiUserAction ? 0 : slotInfo.maxRequestedHistoryDepth,
+    suppressHistory: isAiUserAction || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
   });
 
@@ -503,23 +528,24 @@ export function inspectActionPrompt({
     ) || aiState.threads?.[0] || null;
     const threadMessages = Array.isArray(matchingThread?.messages) && matchingThread.messages.length > 0
       ? matchingThread.messages
-      : [{ role: 'user', content: mode === 'meta' ? '帮我看看现在的互动张力或打磨一下 User 人设。' : '今晚热搜吵成这样，我该怎么回他比较好？' }];
+      : [{ role: 'user', content: mode === 'meta' ? '帮我看看现在的互动张力或打磨一下 User 人设。' : '帮我看看刚才转发给你的这段话怎么回比较得体？' }];
     baseOrderedPrompts = buildStandaloneAiPrompt({
       mode,
       brand: chatState?.desktop?.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
-      charName,
+      charName: mode === 'meta' ? charName : '',
       userName,
       userPersona: effectivePersona,
       recentMessages: [],
-      phoneSummary: buildAiPhoneSummary(chatState, { userName }),
+      phoneSummary: mode === 'meta' ? buildAiPhoneSummary(chatState, { userName }) : '',
       threadMessages,
       includeContext: true,
       worldbookText: effectiveWbText,
+      skills: prefs?.aiSkills,
     });
   }
 
-  const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, resolvedAppId, {
-    charName,
+  const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, presetScopeId, {
+    charName: isAiUserAction ? '' : charName,
     userName,
     memorySnapshot,
   });

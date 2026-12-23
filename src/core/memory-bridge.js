@@ -1635,11 +1635,14 @@ export function buildMemoryBridgeSnapshot({
   hostWorldbookText = '',
   appWorldbookText = '',
   contactsSummary = '',
+  aiPublicDossierText = '',
+  incognitoNoPersona = false,
   maxRequestedHistoryDepth = 0,
   suppressHistory = false,
   enabledForContext = true,
 } = {}) {
   const cfg = sanitizeMemoryConfig(memoryConfig);
+  const cleanPublicDossier = redactSecrets(String(aiPublicDossierText || '').trim());
 
   if (!enabledForContext) {
     return {
@@ -1673,6 +1676,8 @@ export function buildMemoryBridgeSnapshot({
       combinedMemoryText: '',
       autoInjectWhenNoSlot: false,
       userPersona: '',
+      incognitoNoPersona: Boolean(incognitoNoPersona),
+      aiPublicDossierText: cleanPublicDossier,
       worldbookText: String(worldbookText || ''),
       hostWorldbookText: String(hostWorldbookText || ''),
       appWorldbookText: String(appWorldbookText || ''),
@@ -1826,7 +1831,9 @@ export function buildMemoryBridgeSnapshot({
     customMacro,
     combinedMemoryText,
     autoInjectWhenNoSlot: cfg.autoInjectWhenNoSlot,
-    userPersona: redactSecrets(String(userPersona || '').trim()),
+    userPersona: incognitoNoPersona ? '' : redactSecrets(String(userPersona || '').trim()),
+    incognitoNoPersona: Boolean(incognitoNoPersona),
+    aiPublicDossierText: cleanPublicDossier,
     worldbookText: String(worldbookText || '').trim(),
     hostWorldbookText: String(hostWorldbookText || '').trim(),
     appWorldbookText: String(appWorldbookText || '').trim(),

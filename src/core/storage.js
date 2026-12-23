@@ -72,6 +72,10 @@ import {
   appendAssistantAiMessage,
   replaceLastAssistantAiMessage,
   setAiLastError,
+  setAiPublicDossier,
+  ensureAiUserThread,
+  createDefaultAiSkills,
+  normalizeAiSkillsList,
 } from './ai-protocol.js';
 import {
   createDefaultMemoryConfig,
@@ -156,6 +160,7 @@ export function createDefaultPrefs() {
       customModel: '',
       reasoningEffort: 'follow',
     },
+    aiSkills: createDefaultAiSkills(),
     memoryConfig: createDefaultMemoryConfig(),
   };
 }
@@ -220,6 +225,7 @@ export function sanitizePrefs(raw) {
       customModel: aiCustomModel,
       reasoningEffort: aiReasoningEffort,
     },
+    aiSkills: normalizeAiSkillsList(raw.aiSkills),
     memoryConfig: sanitizeMemoryConfig(raw.memoryConfig),
   };
 }
@@ -2392,6 +2398,20 @@ export function setAiChatError(chatState, errorInput) {
   return next;
 }
 
+export function savePlayerAiPublicDossier(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = setAiPublicDossier(next.apps.ai, payload);
+  next.apps.ai = res.state;
+  return { state: next, publicDossier: res.publicDossier };
+}
+
+export function ensurePlayerAiUserThread(chatState, options = {}) {
+  const next = normalizeChatState(chatState);
+  const res = ensureAiUserThread(next.apps.ai, options);
+  next.apps.ai = res.state;
+  return { state: next, thread: res.thread, threadId: res.threadId };
+}
+
 export function mergeLiveLobbyUpdate(
   chatState,
   extracted,
@@ -2816,6 +2836,7 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
 
   fresh.apps.ai.threads = [];
   fresh.apps.ai.activeThreadId = '';
+  fresh.apps.ai.publicDossier = { text: '', updatedAt: 0 };
 
   return normalizeChatState(fresh);
 }

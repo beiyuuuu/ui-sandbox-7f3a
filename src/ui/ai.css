@@ -1408,3 +1408,302 @@
   font-size: 12px;
   color: var(--ai-muted);
 }
+
+/* AI 公共常识档案刷新条 & 侧栏底栏 */
+#st-cyber-phone-root .st-cp-ai-dossier-bar {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--ai-border);
+}
+
+#st-cyber-phone-root .st-cp-ai-drawer-foot {
+  padding: 8px 10px 10px;
+  border-top: 0.5px solid var(--ai-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-dossier-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0.5px solid var(--ai-border);
+  border-radius: 10px;
+  background: var(--ai-elevated);
+  color: var(--ai-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.8px;
+  font-weight: 600;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-dossier-btn:hover:not(:disabled) {
+  background: var(--ai-hover);
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-dossier-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 620;
+  background: var(--ai-hover);
+  color: var(--ai-muted);
+}
+
+#st-cyber-phone-root .st-cp-ai-dossier-badge.is-ready {
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+}
+
+/* @技能菜单入口按钮与技能模板管理弹窗 */
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-entry {
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  font-size: 10.5px;
+  font-weight: 650;
+  transition: opacity 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-entry:hover {
+  opacity: 0.86;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 48;
+  background: var(--ai-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 10px 8px 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr {
+  width: 100%;
+  max-height: 88%;
+  background: var(--ai-surface);
+  border: 1px solid var(--ai-border);
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px 9px 14px;
+  border-bottom: 0.5px solid var(--ai-border);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ai-text);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 0.5px solid var(--ai-border);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-file {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-btn {
+  height: 27px;
+  padding: 0 9.5px;
+  border: 0.5px solid var(--ai-border);
+  border-radius: 999px;
+  background: var(--ai-elevated);
+  color: var(--ai-text);
+  font-size: 11.2px;
+  font-weight: 620;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-btn:hover {
+  background: var(--ai-hover);
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-btn.is-primary {
+  background: var(--ai-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-mgr-btn.is-danger {
+  color: #ef4444;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-status {
+  margin: 6px 12px 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  background: var(--ai-elevated);
+  color: var(--ai-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-status.is-ok {
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-status.is-err {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card {
+  border: 0.5px solid var(--ai-border);
+  border-radius: 13px;
+  background: var(--ai-elevated);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card-titles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card-desc {
+  font-size: 11.5px;
+  color: var(--ai-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-card-tpl {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--ai-bg);
+  border: 0.5px solid var(--ai-border);
+  color: var(--ai-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.8px;
+  line-height: 1.42;
+  max-height: 74px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-field-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-field-lbl {
+  font-size: 11.2px;
+  font-weight: 640;
+  color: var(--ai-secondary);
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-inp,
+#st-cyber-phone-root .st-cp-ai-skill-textarea {
+  --cp-inp-bg: var(--ai-bg);
+  --cp-inp-border: 0.5px solid var(--ai-border);
+  --cp-inp-radius: 10px;
+  --cp-inp-fg: var(--ai-text);
+  --cp-inp-ph: var(--ai-muted);
+  width: 100%;
+  border: 0.5px solid var(--ai-border);
+  border-radius: 10px;
+  background: var(--ai-bg);
+  color: var(--ai-text);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.42;
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-textarea {
+  resize: vertical;
+  min-height: 104px;
+}
+
+#st-cyber-phone-root .st-cp-ai-skill-mgr-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 9px 12px 12px;
+  border-top: 0.5px solid var(--ai-border);
+}

@@ -257,7 +257,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  max-width: 112px;
+  max-width: 102px;
   height: 28px;
   padding: 0 9px;
   border-radius: 999px;
@@ -272,12 +272,10 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
-#st-cyber-phone-root .st-cp-live-handle-pill--room {
-  max-width: 84px;
-  height: 26px;
-  padding: 0 7px;
-  font-size: 11px;
-  background: rgba(20, 18, 17, 0.52);
+#st-cyber-phone-root .st-cp-live-handle-pill[hidden],
+#st-cyber-phone-root .st-cp-live-handle-form[hidden],
+#st-cyber-phone-root .st-cp-live-lobby-brand[hidden] {
+  display: none !important;
 }
 
 #st-cyber-phone-root .st-cp-live-handle-pill__at {
@@ -309,13 +307,8 @@
   background: rgba(24, 20, 26, 0.88);
   border: 1px solid rgba(254, 44, 85, 0.58);
   min-width: 0;
-  max-width: 196px;
+  max-width: 210px;
   flex: 1 1 auto;
-}
-
-#st-cyber-phone-root .st-cp-live-handle-form--room {
-  height: 26px;
-  max-width: 168px;
 }
 
 #st-cyber-phone-root .st-cp-live-handle-input {
@@ -1845,21 +1838,30 @@
 
 #st-cyber-phone-root .st-cp-live-lobby-top {
   flex: none;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 6px;
   padding: calc(var(--live-safe-top) + 3px) 8px 7px;
 }
 
+#st-cyber-phone-root .st-cp-live-lobby-left {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
 #st-cyber-phone-root .st-cp-live-lobby-home-btn {
-  justify-self: start;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 34px;
-  width: 34px;
-  height: 34px;
+  min-width: 32px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -1878,11 +1880,12 @@
 }
 
 #st-cyber-phone-root .st-cp-live-lobby-brand {
-  justify-self: center;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  white-space: nowrap;
 }
 
 #st-cyber-phone-root .st-cp-live-lobby-pill {

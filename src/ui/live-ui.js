@@ -509,10 +509,10 @@ export function createDefaultLiveMockData(charName = '黎曜', userName = '夏�
 }
 
 const LOBBY_DIRECTION_PRESETS = Object.freeze([
-  Object.freeze({ label: '深夜收工', prompt: '角色深夜收工后台突击开播' }),
-  Object.freeze({ label: '雨夜电台', prompt: '深夜温柔雨声哄睡电台连麦' }),
-  Object.freeze({ label: '红毯后台', prompt: '时尚晚宴红毯后台热闹直击' }),
-  Object.freeze({ label: '围读连麦', prompt: '深夜剧本围读与好友趣味连麦' }),
+  Object.freeze({ label: '深夜电台', prompt: '深夜微光哄睡电台与轻声慢聊' }),
+  Object.freeze({ label: '雨夜闲聊', prompt: '窗外雨声白噪音与日常近况闲聊' }),
+  Object.freeze({ label: '不插电弹唱', prompt: '安静房间木吉他即兴点歌弹唱' }),
+  Object.freeze({ label: '突击连麦', prompt: '熟人好友深夜突击连麦互怼闲聊' }),
 ]);
 
 /**
@@ -1380,6 +1380,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const lobbyView = makeEl(doc, 'div', 'st-cp-live-lobby');
 
     const lobbyTop = makeEl(doc, 'header', 'st-cp-live-lobby-top');
+    const lobbyLeft = makeEl(doc, 'div', 'st-cp-live-lobby-left');
     const lobbyHomeBtn = makeEl(doc, 'button', 'st-cp-live-lobby-home-btn');
     lobbyHomeBtn.type = 'button';
     lobbyHomeBtn.setAttribute('aria-label', '返回桌面');
@@ -1388,7 +1389,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     lobbyHomeBtn.addEventListener('click', () => {
       emit('onSwitchScreen', 'home');
     });
-    lobbyTop.appendChild(lobbyHomeBtn);
+    lobbyLeft.appendChild(lobbyHomeBtn);
 
     const lobbyHandleBtn = makeEl(doc, 'button', 'st-cp-live-handle-pill');
     lobbyHandleBtn.type = 'button';
@@ -1419,8 +1420,9 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     lobbyHandleForm.appendChild(lobbyHandleSave);
     lobbyHandleForm.appendChild(lobbyHandleCancel);
 
-    lobbyTop.appendChild(lobbyHandleBtn);
-    lobbyTop.appendChild(lobbyHandleForm);
+    lobbyLeft.appendChild(lobbyHandleBtn);
+    lobbyLeft.appendChild(lobbyHandleForm);
+    lobbyTop.appendChild(lobbyLeft);
 
     const lobbyBrand = makeEl(doc, 'div', 'st-cp-live-lobby-brand');
     const lobbyPill = makeEl(doc, 'span', 'st-cp-live-lobby-pill');
@@ -1557,43 +1559,13 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     backBtn.addEventListener('click', returnToLobby);
     topLeft.appendChild(backBtn);
 
-    const roomHandleBtn = makeEl(doc, 'button', 'st-cp-live-handle-pill st-cp-live-handle-pill--room');
-    roomHandleBtn.type = 'button';
-    roomHandleBtn.setAttribute('aria-label', '设置直播网名');
-    roomHandleBtn.title = '点击自定义直播间发言网名';
-    roomHandleBtn.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@'));
-    const roomHandleName = makeEl(doc, 'span', 'st-cp-live-handle-pill__name', '我');
-    roomHandleBtn.appendChild(roomHandleName);
-    roomHandleBtn.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__edit', '✎'));
-
-    const roomHandleForm = makeEl(doc, 'form', 'st-cp-live-handle-form st-cp-live-handle-form--room');
-    roomHandleForm.hidden = true;
-    roomHandleForm.appendChild(makeEl(doc, 'span', 'st-cp-live-handle-pill__at', '@'));
-    const roomHandleInput = doc.createElement('input');
-    roomHandleInput.type = 'text';
-    roomHandleInput.className = 'st-cp-live-handle-input';
-    roomHandleInput.maxLength = 24;
-    roomHandleInput.placeholder = '直播网名';
-    roomHandleInput.setAttribute('aria-label', '自定义直播间网名');
-    const roomHandleSave = makeEl(doc, 'button', 'st-cp-live-handle-save', '✓');
-    roomHandleSave.type = 'submit';
-    const roomHandleCancel = makeEl(doc, 'button', 'st-cp-live-handle-cancel', '✕');
-    roomHandleCancel.type = 'button';
-    roomHandleForm.appendChild(roomHandleInput);
-    roomHandleForm.appendChild(roomHandleSave);
-    roomHandleForm.appendChild(roomHandleCancel);
-
     const openHandleEditor = (focusTarget) => {
       local.editingHandle = true;
       local.handleDraft = resolvePlayerName();
       lobbyHandleInput.value = local.handleDraft;
-      roomHandleInput.value = local.handleDraft;
       lobbyHandleBtn.hidden = true;
       lobbyHandleForm.hidden = false;
       if (refs?.lobbyBrand) refs.lobbyBrand.hidden = true;
-      roomHandleBtn.hidden = true;
-      roomHandleForm.hidden = false;
-      hostPill.hidden = true;
       if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
     };
     const closeHandleEditor = () => {
@@ -1601,9 +1573,6 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       lobbyHandleBtn.hidden = false;
       lobbyHandleForm.hidden = true;
       if (refs?.lobbyBrand) refs.lobbyBrand.hidden = false;
-      roomHandleBtn.hidden = false;
-      roomHandleForm.hidden = true;
-      hostPill.hidden = false;
     };
     const commitHandleEditor = (rawVal) => {
       const cleaned = str(rawVal).trim().replace(/^@+/, '');
@@ -1612,26 +1581,14 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     };
 
     lobbyHandleBtn.addEventListener('click', () => openHandleEditor(lobbyHandleInput));
-    roomHandleBtn.addEventListener('click', () => openHandleEditor(roomHandleInput));
     lobbyHandleCancel.addEventListener('click', closeHandleEditor);
-    roomHandleCancel.addEventListener('click', closeHandleEditor);
     lobbyHandleInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); closeHandleEditor(); }
-    });
-    roomHandleInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); closeHandleEditor(); }
     });
     lobbyHandleForm.addEventListener('submit', (e) => {
       e.preventDefault();
       commitHandleEditor(lobbyHandleInput.value);
     });
-    roomHandleForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      commitHandleEditor(roomHandleInput.value);
-    });
-
-    topLeft.appendChild(roomHandleBtn);
-    topLeft.appendChild(roomHandleForm);
 
     const hostPill = makeEl(doc, 'div', 'st-cp-live-host-pill');
     const hostAvatar = makeEl(doc, 'div', 'st-cp-live-avatar', '播');
@@ -2099,10 +2056,6 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       lobbyGrid,
       roomView,
       backBtn,
-      roomHandleBtn,
-      roomHandleName,
-      roomHandleForm,
-      roomHandleInput,
       hostPill,
       scene,
       hostAvatar,
@@ -2198,8 +2151,6 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refs.lobbyHandleBtn.hidden = false;
       refs.lobbyHandleForm.hidden = true;
       refs.lobbyBrand.hidden = false;
-      refs.roomHandleBtn.hidden = false;
-      refs.roomHandleForm.hidden = true;
       refs.hostPill.hidden = false;
       refs.giftBanners.replaceChildren();
       refs.hearts.replaceChildren();
@@ -2265,9 +2216,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     const effectiveViewerName = resolvePlayerName();
     refs.lobbyHandleName.textContent = effectiveViewerName;
-    refs.roomHandleName.textContent = effectiveViewerName;
     refs.lobbyHandleBtn.setAttribute('aria-label', `当前直播网名 @${effectiveViewerName}，点击修改`);
-    refs.roomHandleBtn.setAttribute('aria-label', `当前直播网名 @${effectiveViewerName}，点击修改`);
 
     if (!local.directionInputDirty && live.directionDraft !== local.directionDraft) {
       local.directionDraft = live.directionDraft;

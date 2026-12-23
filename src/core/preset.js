@@ -1,7 +1,18 @@
 import { estimateTokenCount } from './memory-bridge.js';
 import { getBuiltinPresetForApp, isBuiltinPresetId } from './builtin-presets.js';
 
-export const PRESET_SCOPE_IDS = ['weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
+export const PRESET_SCOPE_IDS = [
+  'weibo',
+  'wechat',
+  'imessage',
+  'facebook',
+  'forum',
+  'live',
+  'x',
+  'contacts',
+  'ai_user',
+  'ai_meta',
+];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
 
@@ -20,6 +31,8 @@ const PROTOCOL_ANCHOR_TAGS = {
   x: '<x-app>...</x-app>',
   contacts: '<contacts-app>...</contacts-app>（通讯录）',
   ai: '',
+  ai_user: '',
+  ai_meta: '',
 };
 
 function isPlainObject(value) {
@@ -261,7 +274,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts)$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier)$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -652,7 +665,8 @@ export function exportPresetToStJson(presetsState, scopeId) {
 
 export function resolveEffectiveOnlinePreset(presetsState, appId) {
   const safe = sanitizeOnlinePresets(presetsState);
-  const targetScope = VALID_SCOPE_IDS.has(appId) ? appId : 'weibo';
+  const mappedId = appId === 'ai' ? 'ai_user' : appId;
+  const targetScope = VALID_SCOPE_IDS.has(mappedId) ? mappedId : 'weibo';
   const appScope = safe[targetScope];
   const preset = appScope?.preset || sanitizePresetRecord(getBuiltinPresetForApp(targetScope));
   const isBuiltin = Boolean(preset.isBuiltin) || isBuiltinPresetId(preset.id);
@@ -725,6 +739,7 @@ const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
 const WORLDBOOK_SLOT_RE = /\{\{\s*cp_(?:(?:char|app)_)?worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
+const PUBLIC_DOSSIER_SLOT_RE = /\{\{\s*cp_ai_public_dossier\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
@@ -747,6 +762,7 @@ export function inspectPresetSlots(presetsState, appId) {
     usesWorldbookSlot: false,
     usesContactsSlot: false,
     usesPersonaSlot: false,
+    usesAiPublicDossierSlot: false,
     activeSlotNames: [],
   };
   if (!info.hasPreset) return info;
@@ -805,6 +821,11 @@ export function inspectPresetSlots(presetsState, appId) {
     if (PERSONA_SLOT_RE.test(txt)) {
       info.usesPersonaSlot = true;
       slotSet.add('{{cp_persona}}');
+    }
+    PUBLIC_DOSSIER_SLOT_RE.lastIndex = 0;
+    if (PUBLIC_DOSSIER_SLOT_RE.test(txt)) {
+      info.usesAiPublicDossierSlot = true;
+      slotSet.add('{{cp_ai_public_dossier}}');
     }
   }
   info.activeSlotNames = [...slotSet];
@@ -887,9 +908,27 @@ export function formatSlotTokenSummary(slotStats) {
 }
 
 function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot) {
-  if (!memorySnapshot) return String(rawContent || '');
   let out = String(rawContent || '');
+  if (!memorySnapshot) {
+    return out
+      .replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_no_history\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
+  }
   const record = typeof recordSlot === 'function' ? recordSlot : () => {};
+
+  if (memorySnapshot.incognitoNoPersona) {
+    out = out.replace(/<user_personal_memory>[\s\S]*?\{\{\s*cp_persona\s*\}\}[\s\S]*?<\/user_personal_memory>/gi, () => {
+      record('{{cp_persona}}', '');
+      return '';
+    });
+  }
+
+  out = out.replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.aiPublicDossierText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
 
   out = out.replace(/\{\{\s*cp_no_history\s*\}\}/gi, () => {
     record('{{cp_no_history}}', '', { isControl: true });
@@ -1148,9 +1187,7 @@ export function applyOnlinePresetToOrderedPrompts(
     }
 
     const hadSlotToken = ANY_CP_SLOT_RE.test(entry.content);
-    let expanded = memorySnapshot
-      ? expandPresetSlotTokens(entry.content, memorySnapshot, slotInfo, slotRecorder.record)
-      : entry.content;
+    let expanded = expandPresetSlotTokens(entry.content, memorySnapshot, slotInfo, slotRecorder.record);
     expanded = substituteMacros(expanded, charName, userName);
     if (memorySnapshot && typeof memorySnapshot.expandHostMacros === 'function') {
       expanded = memorySnapshot.expandHostMacros(expanded);
@@ -1209,14 +1246,16 @@ export function applyOnlinePresetToOrderedPrompts(
   const presetAlreadyAnchorsProtocol = Boolean(nativeTagRe && nativeTagRe.test(afterCombined));
   const presetRequestsAnalysisCot = /<(?:analysis|thinking|reasoning)\b/i.test(afterCombined);
 
-  // When the preset owns the App's protocol (true for all 9 built-in presets and all dedicated custom presets),
+  const isAiScope = appId === 'ai' || appId === 'ai_user' || appId === 'ai_meta';
+
+  // When the preset owns the App's protocol (true for all built-in presets and all dedicated custom presets),
   // strip the legacy hardcoded [8] system message so ONLY pure runtime state + button action (`user` / turns) remains!
-  const cleanMiddlePrompts = (appId !== 'ai' && presetOwnsAppProtocol)
+  const cleanMiddlePrompts = (!isAiScope && presetOwnsAppProtocol)
     ? basePrompts.filter((m) => m.role !== 'system')
     : basePrompts;
 
   let trailingAnchors = [];
-  if (appId === 'ai') {
+  if (isAiScope) {
     if (afterMsgs.length === 0) {
       trailingAnchors = [{
         role: 'system',

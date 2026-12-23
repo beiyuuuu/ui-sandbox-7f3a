@@ -10,6 +10,12 @@
 
 import {
   BUILTIN_AI_SKILLS,
+  createDefaultAiSkills,
+  normalizeAiSkillsList,
+  upsertAiSkill,
+  deleteAiSkill,
+  exportAiSkillsJson,
+  mergeImportedAiSkills,
   detectAiSkillFromText,
   createFreshAiState,
   normalizeAiState,
@@ -383,18 +389,53 @@ function findAtSkillTrigger(value, cursorPos) {
   };
 }
 
-function filterAiSkills(query = '') {
-  const list = Array.isArray(BUILTIN_AI_SKILLS) ? BUILTIN_AI_SKILLS : [];
+function filterAiSkills(skillsList, query = '') {
+  const list = Array.isArray(skillsList) ? skillsList : BUILTIN_AI_SKILLS;
   const q = String(query || '').trim().toLowerCase();
   if (!q) return list;
   return list.filter(
     (s) =>
-      s.label.toLowerCase().includes(q) ||
-      s.trigger.toLowerCase().includes(q) ||
-      s.id.toLowerCase().includes(q) ||
-      s.badge.toLowerCase().includes(q) ||
-      s.desc.toLowerCase().includes(q)
+      String(s.label || '').toLowerCase().includes(q) ||
+      String(s.trigger || '').toLowerCase().includes(q) ||
+      String(s.id || '').toLowerCase().includes(q) ||
+      String(s.badge || '').toLowerCase().includes(q) ||
+      String(s.desc || '').toLowerCase().includes(q)
   );
+}
+
+function triggerSkillJsonDownload(doc, fileName, jsonText) {
+  if (!doc || !doc.body || typeof Blob === 'undefined' || typeof URL === 'undefined') return false;
+  try {
+    const blob = new Blob([String(jsonText || '')], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.setAttribute('href', url);
+    a.setAttribute('download', String(fileName || 'cyberphone_ai_skills_template.json'));
+    a.style.display = 'none';
+    doc.body.appendChild(a);
+    if (typeof a.click === 'function') a.click();
+    setTimeout(() => {
+      if (typeof a.remove === 'function') a.remove();
+      URL.revokeObjectURL(url);
+    }, 200);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readLocalFileAsText(file) {
+  if (file && typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('当前浏览器不支持读取本地文件'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取技能 JSON 文件失败'));
+    reader.readAsText(file);
+  });
 }
 
 export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
@@ -407,6 +448,9 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     skillQuery: '',
     skillHighlightIdx: 0,
     skillMatchRange: null,
+    skillManagerOpen: false,
+    editingSkillDraft: null,
+    skillManagerStatus: null,
     drawerOpen: false,
     modePopoverOpen: false,
     copiedMsgId: '',
@@ -477,6 +521,9 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.skillQuery = '';
     local.skillHighlightIdx = 0;
     local.skillMatchRange = null;
+    local.skillManagerOpen = false;
+    local.editingSkillDraft = null;
+    local.skillManagerStatus = null;
     local.drawerOpen = false;
     local.modePopoverOpen = false;
     local.copiedMsgId = '';
@@ -571,6 +618,46 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     markCopied();
   }
 
+  function resolveSkillsList(vm) {
+    return normalizeAiSkillsList(vm?.prefs?.aiSkills);
+  }
+
+  function prefillDraft(text, { focus = true, clearSkill = false } = {}) {
+    local.draft = String(text ?? '');
+    if (clearSkill) local.activeSkillId = '';
+    local.drawerOpen = false;
+    local.modePopoverOpen = false;
+    local.skillMenuOpen = false;
+    local.skillMenuSource = '';
+    local.skillQuery = '';
+    local.skillMatchRange = null;
+    local.skillManagerOpen = false;
+    local.editingSkillDraft = null;
+    rerenderSelf();
+    if (focus && rootEl) {
+      const findInput = (node) => {
+        if (typeof node.getAttribute === 'function' && node.getAttribute('data-ai-focus') === 'composer-input') {
+          return node;
+        }
+        for (const c of node.children || []) {
+          const hit = findInput(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const inp = findInput(rootEl);
+      if (inp && typeof inp.focus === 'function') {
+        try {
+          inp.focus();
+          if (typeof inp.setSelectionRange === 'function' && typeof inp.value === 'string') {
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          }
+        } catch {
+          // Ignore synthetic DOM focus limitations.
+        }
+      }
+    }
+  }
   function resolveBrand(vm) {
     const raw = str(vm?.desktop?.aiBrand || vm?.prefs?.desktop?.aiBrand || vm?.aiBrand, 'chatgpt')
       .trim()
@@ -872,7 +959,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function buildFooterComposer(doc, { vm, brand, activeMode, activeThread, isGenerating }) {
     const brandLabel = brand === 'gemini' ? 'Gemini' : 'ChatGPT';
-    const skillsList = Array.isArray(BUILTIN_AI_SKILLS) ? BUILTIN_AI_SKILLS : [];
+    const skillsList = resolveSkillsList(vm);
     const activeSkill =
       (local.activeSkillId && skillsList.find((s) => s.id === local.activeSkillId)) || null;
 
@@ -936,6 +1023,13 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const tools = makeEl(doc, 'div', 'st-cp-ai-composer-tools');
     const toolsLeft = makeEl(doc, 'div', 'st-cp-ai-composer-tools-left');
 
+    const isMetaMode = activeMode === 'meta';
+    const ctxChipOnLabel = isMetaMode ? '带入全局上下文' : '带入 User 人设';
+    const ctxChipOffLabel = isMetaMode ? '不带上下文' : '不带 User 人设';
+    const ctxChipTooltip = isMetaMode
+      ? '开启后提供角色卡、双世界书、四模式长期记忆、近期正文切片与手机动态摘要'
+      : '开启后 AI 知晓你的个人身份与日常背景，如同长期聊天沉淀的个人记忆；关闭则为无痕临时对话';
+
     const ctxChip = makeEl(
       doc,
       'button',
@@ -943,11 +1037,11 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     );
     ctxChip.type = 'button';
     ctxChip.setAttribute('aria-pressed', local.includeContext ? 'true' : 'false');
-    ctxChip.setAttribute('aria-label', '带入上下文');
-    ctxChip.title = '开启后自动附带角色、User 人设与近期对话背景';
+    ctxChip.setAttribute('aria-label', ctxChipOnLabel);
+    ctxChip.title = ctxChipTooltip;
     ctxChip.appendChild(createSvgIcon(doc, 'paperclip', 12.5, 2));
     ctxChip.appendChild(
-      makeEl(doc, 'span', '', local.includeContext ? '带入上下文' : '不带上下文')
+      makeEl(doc, 'span', '', local.includeContext ? ctxChipOnLabel : ctxChipOffLabel)
     );
     ctxChip.addEventListener('click', () => {
       local.includeContext = !local.includeContext;
@@ -979,7 +1073,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     function getVisibleSkills() {
       if (!local.skillMenuOpen) return [];
-      return filterAiSkills(local.skillMenuSource === 'button' ? '' : local.skillQuery);
+      return filterAiSkills(skillsList, local.skillMenuSource === 'button' ? '' : local.skillQuery);
     }
 
     function syncTriggerBtnState() {
@@ -1049,26 +1143,45 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     function syncSkillMenuDom() {
       const items = getVisibleSkills();
-      if (!local.skillMenuOpen || items.length === 0) {
+      const allowEmptyButtonMenu = local.skillMenuOpen && local.skillMenuSource === 'button';
+      if (!local.skillMenuOpen || (items.length === 0 && !allowEmptyButtonMenu)) {
         skillMenuHost.hidden = true;
         skillMenuHost.replaceChildren();
         syncTriggerBtnState();
         return;
       }
-      if (local.skillHighlightIdx < 0 || local.skillHighlightIdx >= items.length) {
+      if (items.length > 0 && (local.skillHighlightIdx < 0 || local.skillHighlightIdx >= items.length)) {
         local.skillHighlightIdx = 0;
       }
 
       const menu = makeEl(doc, 'div', 'st-cp-ai-skill-menu');
       menu.setAttribute('role', 'listbox');
-      menu.setAttribute('aria-label', 'AI 助手内置技能');
+      menu.setAttribute('aria-label', 'AI 助手技能菜单');
 
       const head = makeEl(doc, 'div', 'st-cp-ai-skill-menu-head');
-      head.appendChild(makeEl(doc, 'span', 'st-cp-ai-skill-menu-title', '内置技能'));
-      head.appendChild(makeEl(doc, 'span', 'st-cp-ai-skill-menu-hint', '点选或回车套用'));
+      head.appendChild(makeEl(doc, 'span', 'st-cp-ai-skill-menu-title', `技能 (${skillsList.length})`));
+      const manageBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-entry', '管理 / 导入 JSON');
+      manageBtn.type = 'button';
+      manageBtn.setAttribute('aria-label', '管理与导入自定义技能');
+      manageBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      manageBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        local.skillMenuOpen = false;
+        local.skillMenuSource = '';
+        local.skillManagerOpen = true;
+        local.editingSkillDraft = null;
+        local.skillManagerStatus = null;
+        rerenderSelf();
+      });
+      head.appendChild(manageBtn);
       menu.appendChild(head);
 
       const listEl = makeEl(doc, 'div', 'st-cp-ai-skill-list');
+      if (items.length === 0) {
+        listEl.appendChild(
+          makeEl(doc, 'div', 'st-cp-ai-drawer-empty', '暂无技能，点右上角「管理 / 导入 JSON」可新建或恢复默认')
+        );
+      }
       items.forEach((skill, idx) => {
         const isHighlighted = idx === local.skillHighlightIdx;
         const isSelected = local.activeSkillId === skill.id;
@@ -1140,7 +1253,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
           : textarea.value.length;
       const hit = findAtSkillTrigger(textarea.value, caret);
       if (hit) {
-        const matches = filterAiSkills(hit.query);
+        const matches = filterAiSkills(skillsList, hit.query);
         if (matches.length > 0) {
           local.skillMenuOpen = true;
           local.skillMenuSource = 'typing';
@@ -1220,7 +1333,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
           finalText = `${activeSkill.trigger} ${extraText}`;
         }
       } else {
-        const detected = detectAiSkillFromText(extraText);
+        const detected = detectAiSkillFromText(extraText, '', skillsList);
         if (detected && detected.skill) {
           resolvedSkillId = detected.skill.id;
         }
@@ -1282,7 +1395,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return footer;
   }
 
-  function buildModePopover(doc, activeMode) {
+  function buildModePopover(doc, { state, activeMode, isGenerating }) {
     if (!local.modePopoverOpen) return null;
     const mask = makeEl(doc, 'div', 'st-cp-ai-mode-popover-mask');
     mask.addEventListener('click', () => {
@@ -1294,20 +1407,20 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     pop.setAttribute('role', 'menu');
     pop.setAttribute('aria-label', '选择 AI 对话模式');
     pop.addEventListener('click', (e) => e.stopPropagation());
-    pop.appendChild(makeEl(doc, 'div', 'st-cp-ai-popover-kicker', '选择对话视角'));
+    pop.appendChild(makeEl(doc, 'div', 'st-cp-ai-popover-kicker', '选择对话视角（物理隔离双预设）'));
 
     const options = [
       {
         mode: 'user',
         icon: 'chatBubble',
         title: 'A · 作为 User 聊',
-        desc: '手机里的随身 AI 助手 · 自然陪聊、斟酌回消息、润色社交文案',
+        desc: '剧内随身 AI 客户端 · 仅知晓世界公共常识与你主动告知/转发的内容',
       },
       {
         mode: 'meta',
         icon: 'sparkle',
         title: 'B · Meta / 人设',
-        desc: '戏外创作者视角 · 结合剧情聊走向、打磨可一键复制的 User 人设',
+        desc: '戏外联合编剧视角 · 全量调取角色卡、世界书、长期记忆与正文切片',
       },
     ];
 
@@ -1350,6 +1463,31 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       });
       pop.appendChild(btn);
     }
+
+    const hasDossier = Boolean(state?.publicDossier?.text && state.publicDossier.text.trim());
+    const dossierBar = makeEl(doc, 'div', 'st-cp-ai-dossier-bar');
+    const dossierBtn = makeEl(doc, 'button', 'st-cp-ai-dossier-btn');
+    dossierBtn.type = 'button';
+    dossierBtn.disabled = Boolean(isGenerating);
+    dossierBtn.setAttribute('aria-label', '刷新 AI 常识档案');
+    dossierBtn.title = '按当前最新角色卡与世界书重新脱敏提取《AI 所知公共常识档案》';
+    dossierBtn.appendChild(createSvgIcon(doc, 'refresh', 13, 2));
+    dossierBtn.appendChild(makeEl(doc, 'span', '', '刷新 AI 常识档案'));
+    dossierBtn.appendChild(
+      makeEl(
+        doc,
+        'span',
+        `st-cp-ai-dossier-badge${hasDossier ? ' is-ready' : ''}`,
+        hasDossier ? '已缓存' : '待生成'
+      )
+    );
+    dossierBtn.addEventListener('click', () => {
+      local.modePopoverOpen = false;
+      emit('onRefreshAiPublicDossier');
+      rerenderSelf();
+    });
+    dossierBar.appendChild(dossierBtn);
+    pop.appendChild(dossierBar);
 
     mask.appendChild(pop);
     return mask;
@@ -1443,7 +1581,372 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
     drawer.appendChild(list);
 
+    const hasDossier = Boolean(state?.publicDossier?.text && state.publicDossier.text.trim());
+    const drawerFoot = makeEl(doc, 'div', 'st-cp-ai-drawer-foot');
+
+    const dossierDrawerBtn = makeEl(doc, 'button', 'st-cp-ai-dossier-btn');
+    dossierDrawerBtn.type = 'button';
+    dossierDrawerBtn.disabled = Boolean(isGenerating);
+    dossierDrawerBtn.appendChild(createSvgIcon(doc, 'refresh', 13, 2));
+    dossierDrawerBtn.appendChild(makeEl(doc, 'span', '', '刷新 AI 常识档案'));
+    dossierDrawerBtn.appendChild(
+      makeEl(
+        doc,
+        'span',
+        `st-cp-ai-dossier-badge${hasDossier ? ' is-ready' : ''}`,
+        hasDossier ? '已缓存' : '待生成'
+      )
+    );
+    dossierDrawerBtn.addEventListener('click', () => {
+      local.drawerOpen = false;
+      emit('onRefreshAiPublicDossier');
+      rerenderSelf();
+    });
+    drawerFoot.appendChild(dossierDrawerBtn);
+
+    const openSkillsMgrBtn = makeEl(doc, 'button', 'st-cp-ai-dossier-btn');
+    openSkillsMgrBtn.type = 'button';
+    openSkillsMgrBtn.appendChild(makeEl(doc, 'span', '', '✦ 管理 @技能模板 / 导入 JSON'));
+    openSkillsMgrBtn.addEventListener('click', () => {
+      local.drawerOpen = false;
+      local.skillManagerOpen = true;
+      local.editingSkillDraft = null;
+      local.skillManagerStatus = null;
+      rerenderSelf();
+    });
+    drawerFoot.appendChild(openSkillsMgrBtn);
+
+    drawer.appendChild(drawerFoot);
+
     mask.appendChild(drawer);
+    return mask;
+  }
+
+  function buildSkillManagerModal(doc, { vm }) {
+    if (!local.skillManagerOpen) return null;
+    const skillsList = resolveSkillsList(vm);
+
+    const persistSkills = (nextSkills, toastMsg) => {
+      if (lastVm && isObj(lastVm.prefs)) {
+        lastVm.prefs.aiSkills = nextSkills;
+      }
+      emit('onSaveAiSkills', { skills: nextSkills });
+      if (toastMsg) toast(toastMsg, 'success');
+      rerenderSelf();
+    };
+
+    const mask = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-mask');
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask) {
+        local.skillManagerOpen = false;
+        local.editingSkillDraft = null;
+        rerenderSelf();
+      }
+    });
+
+    const sheet = makeEl(doc, 'div', 'st-cp-ai-skill-mgr');
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', '管理 AI 技能模板');
+    sheet.addEventListener('click', (e) => e.stopPropagation());
+
+    const head = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-head');
+    head.appendChild(makeEl(doc, 'span', 'st-cp-ai-skill-mgr-title', `管理 @技能模板 (${skillsList.length})`));
+    const headActions = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-head-btns');
+    if (!local.editingSkillDraft) {
+      const addBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn is-primary', '+ 新建技能');
+      addBtn.type = 'button';
+      addBtn.addEventListener('click', () => {
+        local.editingSkillDraft = {
+          id: '',
+          trigger: '@',
+          label: '',
+          badge: '自定义',
+          modeHint: 'user',
+          desc: '',
+          placeholder: '输入补充说明或粘贴需要处理的内容…',
+          promptContract: '',
+          isNew: true,
+        };
+        local.skillManagerStatus = null;
+        rerenderSelf();
+      });
+      headActions.appendChild(addBtn);
+    }
+    const closeBtn = makeEl(doc, 'button', 'st-cp-ai-iconbtn');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭技能管理');
+    closeBtn.appendChild(createSvgIcon(doc, 'close', 15, 2));
+    closeBtn.addEventListener('click', () => {
+      local.skillManagerOpen = false;
+      local.editingSkillDraft = null;
+      rerenderSelf();
+    });
+    headActions.appendChild(closeBtn);
+    head.appendChild(headActions);
+    sheet.appendChild(head);
+
+    if (local.editingSkillDraft) {
+      const d = local.editingSkillDraft;
+      const formBody = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-body');
+
+      const mkField = (labelText, inputNode) => {
+        const wrap = makeEl(doc, 'div', 'st-cp-ai-skill-field');
+        wrap.appendChild(makeEl(doc, 'label', 'st-cp-ai-skill-field-lbl', labelText));
+        wrap.appendChild(inputNode);
+        return wrap;
+      };
+
+      const row2 = makeEl(doc, 'div', 'st-cp-ai-skill-field-grid');
+      const trigInput = doc.createElement('input');
+      trigInput.type = 'text';
+      trigInput.className = 'st-cp-ai-skill-inp';
+      trigInput.maxLength = 32;
+      trigInput.placeholder = '@高情商回消息';
+      trigInput.value = d.trigger;
+      trigInput.addEventListener('input', () => { d.trigger = trigInput.value; });
+      row2.appendChild(mkField('触发词 (@开头)', trigInput));
+
+      const badgeInput = doc.createElement('input');
+      badgeInput.type = 'text';
+      badgeInput.className = 'st-cp-ai-skill-inp';
+      badgeInput.maxLength = 16;
+      badgeInput.placeholder = '如：3种风格';
+      badgeInput.value = d.badge;
+      badgeInput.addEventListener('input', () => { d.badge = badgeInput.value; });
+      row2.appendChild(mkField('右侧角标', badgeInput));
+      formBody.appendChild(row2);
+
+      const descInput = doc.createElement('input');
+      descInput.type = 'text';
+      descInput.className = 'st-cp-ai-skill-inp';
+      descInput.maxLength = 80;
+      descInput.placeholder = '在 @ 菜单中展示的一句话简介…';
+      descInput.value = d.desc;
+      descInput.addEventListener('input', () => { d.desc = descInput.value; });
+      formBody.appendChild(mkField('一句话说明', descInput));
+
+      const modeRow = makeEl(doc, 'div', 'st-cp-ai-skill-mode-pills');
+      for (const [val, txt] of [
+        ['user', 'User 模式推荐'],
+        ['meta', 'Meta 模式推荐'],
+        ['both', '双模式通用'],
+      ]) {
+        const pBtn = makeEl(
+          doc,
+          'button',
+          `st-cp-ai-skill-mgr-btn${d.modeHint === val ? ' is-primary' : ''}`,
+          txt
+        );
+        pBtn.type = 'button';
+        pBtn.addEventListener('click', () => {
+          d.modeHint = val;
+          rerenderSelf();
+        });
+        modeRow.appendChild(pBtn);
+      }
+      formBody.appendChild(mkField('角标配色 / 适用模式', modeRow));
+
+      const phInput = doc.createElement('input');
+      phInput.type = 'text';
+      phInput.className = 'st-cp-ai-skill-inp';
+      phInput.maxLength = 100;
+      phInput.placeholder = '选中此技能后输入框显示的提示语…';
+      phInput.value = d.placeholder;
+      phInput.addEventListener('input', () => { d.placeholder = phInput.value; });
+      formBody.appendChild(mkField('输入框占位提示语', phInput));
+
+      const contractArea = doc.createElement('textarea');
+      contractArea.className = 'st-cp-ai-skill-textarea';
+      contractArea.rows = 6;
+      contractArea.placeholder = '填写注入给 AI 的结构化输出指令模板（例如要求按 ### 1. ... ### 2. ... 输出）…';
+      contractArea.value = d.promptContract;
+      contractArea.addEventListener('input', () => { d.promptContract = contractArea.value; });
+      formBody.appendChild(mkField('技能提示词模板 (promptContract)', contractArea));
+
+      if (local.skillManagerStatus) {
+        formBody.appendChild(
+          makeEl(
+            doc,
+            'div',
+            `st-cp-ai-skill-status${local.skillManagerStatus.ok ? ' is-ok' : ' is-err'}`,
+            local.skillManagerStatus.text
+          )
+        );
+      }
+
+      const footActions = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-foot');
+      const cancelBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '返回列表');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', () => {
+        local.editingSkillDraft = null;
+        local.skillManagerStatus = null;
+        rerenderSelf();
+      });
+      footActions.appendChild(cancelBtn);
+
+      const saveBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn is-primary', '保存技能');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', () => {
+        const cleanTrig = String(d.trigger || '').trim().replace(/\s+/g, '');
+        const cleanLabel = cleanTrig.replace(/^@+/, '');
+        const res = upsertAiSkill(skillsList, {
+          id: d.id || undefined,
+          trigger: cleanTrig,
+          label: cleanLabel,
+          badge: d.badge,
+          modeHint: d.modeHint,
+          desc: d.desc,
+          placeholder: d.placeholder,
+          promptContract: d.promptContract,
+        });
+        if (!res.ok) {
+          local.skillManagerStatus = { ok: false, text: res.error || '保存失败' };
+          rerenderSelf();
+          return;
+        }
+        local.editingSkillDraft = null;
+        local.skillManagerStatus = { ok: true, text: `已保存技能 ${res.skill.trigger}` };
+        persistSkills(res.skills, `已保存 ${res.skill.trigger}`);
+      });
+      footActions.appendChild(saveBtn);
+      sheet.appendChild(formBody);
+      sheet.appendChild(footActions);
+      mask.appendChild(sheet);
+      return mask;
+    }
+
+    const toolbar = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-toolbar');
+    const fileInput = doc.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.className = 'st-cp-ai-skill-file';
+    fileInput.tabIndex = -1;
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file) return;
+      try {
+        const text = await readLocalFileAsText(file);
+        const merged = mergeImportedAiSkills(skillsList, text);
+        if (!merged.ok) {
+          local.skillManagerStatus = { ok: false, text: merged.error || '导入技能 JSON 失败' };
+          toast(local.skillManagerStatus.text, 'error');
+          rerenderSelf();
+          return;
+        }
+        local.skillManagerStatus = {
+          ok: true,
+          text: `导入成功：新增 ${merged.addedCount} 个、更新 ${merged.updatedCount} 个技能`,
+        };
+        persistSkills(merged.skills, `已导入 ${merged.importedCount} 个技能`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '读取技能文件失败';
+        local.skillManagerStatus = { ok: false, text: msg };
+        toast(msg, 'error');
+        rerenderSelf();
+      }
+    });
+    toolbar.appendChild(fileInput);
+
+    const importBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '上传 JSON');
+    importBtn.type = 'button';
+    importBtn.addEventListener('click', () => fileInput.click());
+    toolbar.appendChild(importBtn);
+
+    const exportBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '下载自带模板 JSON');
+    exportBtn.type = 'button';
+    exportBtn.addEventListener('click', () => {
+      const exported = exportAiSkillsJson(skillsList.length ? skillsList : createDefaultAiSkills());
+      const ok = triggerSkillJsonDownload(doc, exported.fileName, exported.jsonText);
+      if (ok) {
+        toast('已下载技能模板 JSON，按同格式编辑后即可上传', 'success');
+      } else {
+        handleCopyText(exported.jsonText, '__skills_json__');
+      }
+    });
+    toolbar.appendChild(exportBtn);
+
+    const resetBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '恢复默认');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+      const defaults = createDefaultAiSkills();
+      local.skillManagerStatus = { ok: true, text: '已恢复 5 个出厂自带技能模板' };
+      persistSkills(defaults, '已恢复默认技能');
+    });
+    toolbar.appendChild(resetBtn);
+    sheet.appendChild(toolbar);
+
+    if (local.skillManagerStatus) {
+      sheet.appendChild(
+        makeEl(
+          doc,
+          'div',
+          `st-cp-ai-skill-status${local.skillManagerStatus.ok ? ' is-ok' : ' is-err'}`,
+          local.skillManagerStatus.text
+        )
+      );
+    }
+
+    const body = makeEl(doc, 'div', 'st-cp-ai-skill-mgr-body');
+    if (skillsList.length === 0) {
+      body.appendChild(
+        makeEl(doc, 'div', 'st-cp-ai-drawer-empty', '当前列表为空 · 可点「+ 新建技能」、「上传 JSON」或「恢复默认」')
+      );
+    } else {
+      for (const skill of skillsList) {
+        const card = makeEl(doc, 'div', 'st-cp-ai-skill-card');
+        const cardTop = makeEl(doc, 'div', 'st-cp-ai-skill-card-top');
+        const titleWrap = makeEl(doc, 'div', 'st-cp-ai-skill-card-titles');
+        titleWrap.appendChild(makeEl(doc, 'span', 'st-cp-ai-skill-trigger', skill.trigger));
+        titleWrap.appendChild(
+          makeEl(
+            doc,
+            'span',
+            `st-cp-ai-skill-badge${skill.modeHint === 'meta' ? ' is-meta' : ''}`,
+            skill.badge
+          )
+        );
+        cardTop.appendChild(titleWrap);
+
+        const cardBtns = makeEl(doc, 'div', 'st-cp-ai-skill-card-btns');
+        const useBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '套用');
+        useBtn.type = 'button';
+        useBtn.addEventListener('click', () => {
+          local.activeSkillId = skill.id;
+          local.skillManagerOpen = false;
+          rerenderSelf();
+        });
+        cardBtns.appendChild(useBtn);
+
+        const editBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn', '查看/修改');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => {
+          local.editingSkillDraft = { ...skill, isNew: false };
+          local.skillManagerStatus = null;
+          rerenderSelf();
+        });
+        cardBtns.appendChild(editBtn);
+
+        const delBtn = makeEl(doc, 'button', 'st-cp-ai-skill-mgr-btn is-danger', '删除');
+        delBtn.type = 'button';
+        delBtn.setAttribute('aria-label', `删除技能 ${skill.trigger}`);
+        delBtn.addEventListener('click', () => {
+          const removed = deleteAiSkill(skillsList, skill.id);
+          if (local.activeSkillId === skill.id) local.activeSkillId = '';
+          local.skillManagerStatus = { ok: true, text: `已删除技能 ${skill.trigger}` };
+          persistSkills(removed.skills, `已删除 ${skill.trigger}`);
+        });
+        cardBtns.appendChild(delBtn);
+        cardTop.appendChild(cardBtns);
+        card.appendChild(cardTop);
+
+        card.appendChild(makeEl(doc, 'div', 'st-cp-ai-skill-card-desc', skill.desc));
+        card.appendChild(makeEl(doc, 'pre', 'st-cp-ai-skill-card-tpl', skill.promptContract));
+        body.appendChild(card);
+      }
+    }
+    sheet.appendChild(body);
+    mask.appendChild(sheet);
     return mask;
   }
 
@@ -1546,11 +2049,14 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       })
     );
 
-    const modePopover = buildModePopover(doc, activeMode);
+    const modePopover = buildModePopover(doc, { state, activeMode, isGenerating });
     if (modePopover) children.push(modePopover);
 
     const drawerEl = buildHistoryDrawer(doc, { state, activeMode, isGenerating });
     if (drawerEl) children.push(drawerEl);
+
+    const skillMgrEl = buildSkillManagerModal(doc, { vm });
+    if (skillMgrEl) children.push(skillMgrEl);
 
     rootEl.replaceChildren(...children);
 
@@ -1575,5 +2081,6 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
   return {
     render,
     resetState,
+    prefillDraft,
   };
 }

@@ -648,34 +648,110 @@ const BUILTIN_PRESET_DEFINITIONS = {
     ],
   },
 
-  ai: {
-    id: 'builtin_ai_v6',
-    name: 'CyberPhone · AI 随身助手默认预设 v6 (内置默认)',
+  ai_user: {
+    id: 'builtin_ai_user_v6',
+    name: 'CyberPhone · AI 助手 [User 随身模式] 轻量隔离预设 v6',
     isBuiltin: true,
-    sampling: { temperature: 0.9, topP: 0.95, frequencyPenalty: 0, presencePenalty: 0, maxTokens: 4096 },
+    sampling: { temperature: 0.88, topP: 0.95, frequencyPenalty: 0, presencePenalty: 0, maxTokens: 8192 },
     entries: [
       {
-        uid: 'cp_ai_kernel',
-        identifier: 'cp_ai_kernel',
-        name: '① AI 助手客户端对话准则',
+        uid: 'cp_ai_user_kernel',
+        identifier: 'cp_ai_user_kernel',
+        name: '① User 模式 · 随身客户端极简锚点',
         role: 'system',
         position: 'before',
         enabled: true,
         content: [
-          '<ai_assistant_kernel>',
-          '你是玩家智能手机里安装的现代旗舰 AI 助手客户端（根据下方当前会话模式自动切换「作为 User 随身 AI 陪聊参谋」或「Meta 戏外联合编剧与人设顾问」）。',
-          '保持聪明、自然、审美在线、有分寸感的现代 AI 客户端对话质感，善用清晰分段、列表与重点加粗，绝不输出任何 `<weibo>`、`<imessage-app>` 等小手机后台 XML 协议标签。',
-          '</ai_assistant_kernel>',
+          '<ai_user_mode>',
+          '你是「{{user}}」随身设备里的 AI 助手客户端（现代背景保持原生 ChatGPT / Gemini 语感；奇幻、科幻或古代架空背景则自然贴合该世界的随身智能终端或万象名录语境，不冒出违和的现代品牌词）。',
+          '你只知晓下方注入的「世界公共常识档案」、「{{user}} 个人记忆（开启时）」以及「{{user}}」在对话里亲口告诉你或主动转发给你的内容——像默契的私人参谋一样站在「{{user}}」这边自然接话、拆解转发来的消息或代写文案。',
+          '客户端渲染底线：不写 `*动作或神态旁白*`；手机窄屏不渲染 `|...|` Markdown 竖线表格（列表、小标题、引用块与代码块均可正常渲染）；不输出任何 `<weibo>`、`<imessage-app>` 等小手机后台协议标签。',
+          '</ai_user_mode>',
         ].join('\n'),
       },
       {
-        uid: 'cp_ai_dossier',
-        identifier: 'cp_ai_dossier',
-        name: '② 角色与玩家背景参考 ({{description}} / {{cp_persona}})',
+        uid: 'cp_ai_public_dossier',
+        identifier: 'cp_ai_public_dossier',
+        name: '② [插口] AI 所知公共常识档案 ({{cp_ai_public_dossier}} · 物理禁记忆与正文)',
         role: 'system',
         position: 'before',
         enabled: true,
-        content: COMMON_V6_DOSSIER_CONTENT,
+        content: '{{cp_ai_public_dossier}}\n{{cp_no_memory}}\n{{cp_no_history}}',
+      },
+      {
+        uid: 'cp_ai_user_memory',
+        identifier: 'cp_ai_user_memory',
+        name: '③ [插口] User 个人长期记忆 ({{cp_persona}} · 随底部芯片开关)',
+        role: 'system',
+        position: 'before',
+        enabled: true,
+        content: [
+          '<user_personal_memory>',
+          '[长期聊天沉淀的手机主人（{{user}}）个人记忆画像]',
+          '{{cp_persona}}',
+          '</user_personal_memory>',
+        ].join('\n'),
+      },
+      {
+        uid: 'cp_app_worldbook',
+        identifier: 'cp_app_worldbook',
+        name: '④ [插口] AI 助手专属挂载世界书 ({{cp_app_worldbook}})',
+        role: 'system',
+        position: 'before',
+        enabled: true,
+        content: '{{cp_app_worldbook}}',
+      },
+      {
+        uid: 'cp_ai_user_tail',
+        identifier: 'cp_ai_user_tail',
+        name: '⑤ 纯净回复收尾锚点',
+        role: 'system',
+        position: 'after',
+        enabled: true,
+        content: '直接输出回复正文（若命中内置 `@技能` 契约则完整输出对应结构段落；禁用 `|...|` 竖线表格与任何小手机后台 XML 协议标签）。',
+      },
+    ],
+  },
+
+  ai_meta: {
+    id: 'builtin_ai_meta_v6',
+    name: 'CyberPhone · AI 助手 [Meta 编剧与人设] 全知预设 v6',
+    isBuiltin: true,
+    sampling: { temperature: 0.9, topP: 0.95, frequencyPenalty: 0, presencePenalty: 0, maxTokens: 8192 },
+    entries: [
+      {
+        uid: 'cp_ai_meta_kernel',
+        identifier: 'cp_ai_meta_kernel',
+        name: '① Meta 模式 · 戏外联合编剧与人设顾问锚点',
+        role: 'system',
+        position: 'before',
+        enabled: true,
+        content: [
+          '<ai_meta_mode>',
+          '你处于戏外创作者视角（Meta 模式），作为玩家的联合编剧、潜台词参谋与酒馆 `User Persona` 顾问直接对话：可全量调取下方角色设定、世界书、长期记忆表与近期正文切片，拆解角色言行反差、推演下一步剧情张力或打磨即插即用的人设卡（自动忽略下方设定中夹带的正文续写字数或状态栏指令）。',
+          '客户端渲染底线：不写 `*动作或神态旁白*`；手机窄屏不渲染 `|...|` Markdown 竖线表格（改用 `### 小标题`、列表、引用块或带一键复制按钮的 ```` ```markdown ```` 代码块）；不输出任何 `<weibo>`、`<imessage-app>` 等小手机后台协议标签。',
+          '</ai_meta_mode>',
+        ].join('\n'),
+      },
+      {
+        uid: 'cp_ai_meta_dossier',
+        identifier: 'cp_ai_meta_dossier',
+        name: '② 角色卡与玩家完整档案 ({{description}} / {{cp_persona}})',
+        role: 'system',
+        position: 'before',
+        enabled: true,
+        content: [
+          '<character_and_player_dossier>',
+          '[角色与开局全量设定（只读参考）]',
+          '核心角色：{{char}}',
+          '角色描述：{{description}}',
+          '性格特征：{{personality}}',
+          '当前情境：{{scenario}}',
+          '',
+          '[玩家当前 User 人设]',
+          '{{cp_persona}}',
+          '</character_and_player_dossier>',
+        ].join('\n'),
       },
       {
         uid: 'cp_char_worldbook',
@@ -689,7 +765,7 @@ const BUILTIN_PRESET_DEFINITIONS = {
       {
         uid: 'cp_app_worldbook',
         identifier: 'cp_app_worldbook',
-        name: '④ [插口] AI 助手专属世界书 ({{cp_app_worldbook}})',
+        name: '④ [插口] AI 助手专属挂载世界书 ({{cp_app_worldbook}})',
         role: 'system',
         position: 'before',
         enabled: true,
@@ -720,23 +796,29 @@ const BUILTIN_PRESET_DEFINITIONS = {
         role: 'system',
         position: 'before',
         enabled: true,
-        content: COMMON_V6_OFFLINE_SLICE_CONTENT,
+        content: [
+          '<offline_scene_sampling>',
+          '[近期正文原文切片（仅供戏外潜台词拆解与剧情走向参考，请勿续写小说正文）]',
+          '{{cp_history}}',
+          '</offline_scene_sampling>',
+        ].join('\n'),
       },
       {
-        uid: 'cp_ai_tail',
-        identifier: 'cp_ai_tail',
-        name: '⑦ 纯净自然语言交付锚点',
+        uid: 'cp_ai_meta_tail',
+        identifier: 'cp_ai_meta_tail',
+        name: '⑦ 纯净回复收尾锚点',
         role: 'system',
         position: 'after',
         enabled: true,
-        content: '请直接输出面向用户的自然语言回复正文（支持 Markdown 排版），不要输出任何 `<weibo>`、`<imessage-app>` 等小手机后台标签。',
+        content: '直接输出回复正文（若命中 `@写人设`、`@剧情透视` 等内置技能契约则完整输出对应结构段落；禁用 `|...|` 竖线表格与任何小手机后台 XML 协议标签）。',
       },
     ],
   },
 };
 
 export function getBuiltinPresetForApp(appId) {
-  const def = BUILTIN_PRESET_DEFINITIONS[appId] || BUILTIN_PRESET_DEFINITIONS.weibo;
+  const key = appId === 'ai' ? 'ai_user' : appId;
+  const def = BUILTIN_PRESET_DEFINITIONS[key] || BUILTIN_PRESET_DEFINITIONS.weibo;
   return JSON.parse(JSON.stringify(def));
 }
 

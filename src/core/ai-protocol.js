@@ -13,6 +13,10 @@ const MAX_AI_MESSAGES_PER_THREAD = 80;
 const MAX_AI_MESSAGE_CHARS = 8000;
 const MAX_AI_TITLE_CHARS = 48;
 const MAX_AI_ERROR_CHARS = 240;
+const MAX_AI_SKILLS = 40;
+const MAX_AI_DOSSIER_CHARS = 5200;
+
+export const AI_SKILLS_EXPORT_FORMAT = 'st-cyber-phone-ai-skills-v1';
 
 const CONTROL_CHARS_REGEX = /[\x00-\x08\x0b-\x1f\x7f]/g;
 const REASONING_BLOCK_REGEX =
@@ -106,15 +110,234 @@ export const BUILTIN_AI_SKILLS = Object.freeze([
 ]);
 
 /**
+ * Creates a deep-cloned mutable copy of the 5 factory default AI skills.
+ */
+export function createDefaultAiSkills() {
+  return BUILTIN_AI_SKILLS.map((skill) => ({ ...skill }));
+}
+
+export function normalizeAiSkillRecord(raw, idx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const rawLabel = cleanSingleLine(raw.label ?? raw.name ?? raw.title ?? '', 28, '');
+  let trigger = cleanSingleLine(raw.trigger ?? (rawLabel ? `@${rawLabel}` : ''), 32, '')
+    .replace(/\s+/g, '');
+  if (!trigger) return null;
+  if (!trigger.startsWith('@')) trigger = `@${trigger}`;
+  if (trigger.length < 2) return null;
+
+  const label = rawLabel || trigger.slice(1);
+  const promptContract = cleanMessageContent(
+    raw.promptContract ?? raw.template ?? raw.prompt ?? raw.content ?? '',
+    { stripReasoning: false, maxLen: 4000 }
+  );
+  if (!promptContract) return null;
+
+  const desc = cleanSingleLine(raw.desc ?? raw.description ?? '', 80, '自定义结构化输出技能');
+  const badge = cleanSingleLine(raw.badge ?? raw.tag ?? '', 16, '自定义');
+  const rawMode = String(raw.modeHint ?? raw.mode ?? 'user').trim().toLowerCase();
+  const modeHint = rawMode === 'meta' ? 'meta' : (rawMode === 'both' || rawMode === 'all' ? 'both' : 'user');
+  const placeholder = cleanSingleLine(
+    raw.placeholder ?? '',
+    100,
+    '输入补充要求，或直接粘贴需要处理的内容…'
+  );
+  const rawId = cleanSingleLine(raw.id ?? '', 48, '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const id = rawId || `skill_${stableHash(`${trigger}|${idx}`)}`;
+
+  return {
+    id,
+    trigger,
+    label,
+    desc,
+    badge,
+    modeHint,
+    placeholder,
+    promptContract,
+  };
+}
+
+/**
+ * Normalizes a persisted skills array.
+ * - `undefined` / `null` (legacy prefs without `aiSkills`) -> returns the 5 built-in default skills.
+ * - Explicit `[]` (user deleted all skills) -> preserves `[]`.
+ */
+export function normalizeAiSkillsList(rawList) {
+  if (!Array.isArray(rawList)) {
+    return createDefaultAiSkills();
+  }
+  const result = [];
+  const seenIds = new Set();
+  const seenTriggers = new Set();
+  for (let i = 0; i < rawList.length && result.length < MAX_AI_SKILLS; i += 1) {
+    const norm = normalizeAiSkillRecord(rawList[i], i);
+    if (!norm) continue;
+    const triggerKey = norm.trigger.toLowerCase();
+    if (seenTriggers.has(triggerKey)) continue;
+    let finalId = norm.id;
+    if (seenIds.has(finalId)) {
+      finalId = `${finalId}_${i}`;
+    }
+    seenIds.add(finalId);
+    seenTriggers.add(triggerKey);
+    result.push({ ...norm, id: finalId });
+  }
+  return result;
+}
+
+export function upsertAiSkill(skillsList, skillInput) {
+  const current = normalizeAiSkillsList(skillsList);
+  const norm = normalizeAiSkillRecord(skillInput, current.length);
+  if (!norm) {
+    return {
+      ok: false,
+      skills: current,
+      skill: null,
+      error: '请填写有效的技能触发词（如 @回消息）与技能提示词模板内容',
+    };
+  }
+  const next = current.slice();
+  const existingIdx = next.findIndex(
+    (s) => s.id === norm.id || s.trigger.toLowerCase() === norm.trigger.toLowerCase()
+  );
+  if (existingIdx >= 0) {
+    const preservedId = next[existingIdx].id;
+    const updated = { ...norm, id: preservedId };
+    next[existingIdx] = updated;
+    return { ok: true, skills: next, skill: updated, created: false, error: null };
+  }
+  if (next.length >= MAX_AI_SKILLS) {
+    return {
+      ok: false,
+      skills: current,
+      skill: null,
+      error: `最多可保存 ${MAX_AI_SKILLS} 个技能，请先删除不常用的技能`,
+    };
+  }
+  next.push(norm);
+  return { ok: true, skills: next, skill: norm, created: true, error: null };
+}
+
+export function deleteAiSkill(skillsList, targetId) {
+  const current = normalizeAiSkillsList(skillsList);
+  const cleanId = cleanSingleLine(
+    isPlainObject(targetId) ? (targetId.skillId || targetId.id) : targetId,
+    48,
+    ''
+  );
+  if (!cleanId) return { ok: false, skills: current, deletedId: '' };
+  let deletedId = '';
+  const next = current.filter((s) => {
+    if (s.id === cleanId) {
+      deletedId = s.id;
+      return false;
+    }
+    return true;
+  });
+  return { ok: Boolean(deletedId), skills: next, deletedId };
+}
+
+export function exportAiSkillsJson(skillsList) {
+  const skills = normalizeAiSkillsList(skillsList);
+  const payload = {
+    format: AI_SKILLS_EXPORT_FORMAT,
+    _guide: '可按下方 skills 数组格式修改或新增自定义 @技能，保存后在 AI 助手「@ 技能 → 管理 / 导入 JSON」上传；同 id 或同 trigger 会自动覆盖更新。modeHint 可填 "user"、"meta" 或 "both"。',
+    exportedAt: new Date().toISOString(),
+    skills,
+  };
+  return {
+    fileName: 'cyberphone_ai_skills_template.json',
+    count: skills.length,
+    jsonText: JSON.stringify(payload, null, 2),
+  };
+}
+
+export function parseAiSkillsJson(jsonText) {
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, skills: [], error: '技能 JSON 文件内容为空' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    return {
+      ok: false,
+      skills: [],
+      error: `技能 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  let rawItems = [];
+  if (Array.isArray(parsed)) {
+    rawItems = parsed;
+  } else if (isPlainObject(parsed) && Array.isArray(parsed.skills)) {
+    rawItems = parsed.skills;
+  } else if (isPlainObject(parsed) && (parsed.trigger || parsed.label || parsed.promptContract || parsed.template)) {
+    rawItems = [parsed];
+  } else {
+    return {
+      ok: false,
+      skills: [],
+      error: '未识别到有效的技能 JSON 结构（需包含 skills 数组，或单个含 trigger + promptContract 的技能对象）',
+    };
+  }
+
+  const valid = [];
+  for (let i = 0; i < rawItems.length && valid.length < MAX_AI_SKILLS; i += 1) {
+    const norm = normalizeAiSkillRecord(rawItems[i], i);
+    if (norm) valid.push(norm);
+  }
+  if (valid.length === 0) {
+    return {
+      ok: false,
+      skills: [],
+      error: 'JSON 中没有找到合法的技能条目（每项需包含 trigger 触发词与 promptContract 提示词模板）',
+    };
+  }
+  return { ok: true, skills: valid, error: null };
+}
+
+export function mergeImportedAiSkills(currentSkills, jsonText) {
+  const base = normalizeAiSkillsList(currentSkills);
+  const parsed = parseAiSkillsJson(jsonText);
+  if (!parsed.ok) {
+    return { ok: false, skills: base, importedCount: 0, error: parsed.error };
+  }
+  let next = base.slice();
+  let added = 0;
+  let updated = 0;
+  for (const incoming of parsed.skills) {
+    const idx = next.findIndex(
+      (s) => s.id === incoming.id || s.trigger.toLowerCase() === incoming.trigger.toLowerCase()
+    );
+    if (idx >= 0) {
+      next[idx] = { ...incoming, id: next[idx].id };
+      updated += 1;
+    } else if (next.length < MAX_AI_SKILLS) {
+      next.push(incoming);
+      added += 1;
+    }
+  }
+  return {
+    ok: true,
+    skills: next,
+    importedCount: added + updated,
+    addedCount: added,
+    updatedCount: updated,
+    error: null,
+  };
+}
+
+/**
  * Detects an explicit or inline `@Skill` trigger from user input.
  * Returns `{ skill: matchedSkill || null, userQuery: cleanedTextWithoutTrigger }`.
  */
-export function detectAiSkillFromText(text = '', explicitSkillId = '') {
+export function detectAiSkillFromText(text = '', explicitSkillId = '', skills = null) {
+  const activeSkills = Array.isArray(skills) ? skills : BUILTIN_AI_SKILLS;
   const raw = typeof text === 'string' ? text.trim() : '';
   const cleanId = typeof explicitSkillId === 'string' ? explicitSkillId.trim().toLowerCase() : '';
 
   if (cleanId) {
-    const byId = BUILTIN_AI_SKILLS.find((s) => s.id === cleanId) || null;
+    const byId = activeSkills.find((s) => String(s?.id || '').toLowerCase() === cleanId) || null;
     if (byId) {
       const stripped = raw.startsWith(byId.trigger)
         ? raw.slice(byId.trigger.length).trim()
@@ -124,7 +347,8 @@ export function detectAiSkillFromText(text = '', explicitSkillId = '') {
   }
 
   if (raw) {
-    for (const skill of BUILTIN_AI_SKILLS) {
+    for (const skill of activeSkills) {
+      if (!skill || !skill.trigger) continue;
       const idx = raw.indexOf(skill.trigger);
       if (idx >= 0) {
         const before = raw.slice(0, idx);
@@ -309,8 +533,35 @@ export function createFreshAiState() {
     mode: 'user',
     activeThreadId: '',
     lastError: null,
+    publicDossier: {
+      text: '',
+      updatedAt: 0,
+    },
     threads: [],
   };
+}
+
+/**
+ * Cleans and wraps a distilled AI Public Common-Sense Dossier (`{{cp_ai_public_dossier}}`).
+ */
+export function cleanDistilledPublicDossier(rawText = '') {
+  if (typeof rawText !== 'string' || !rawText.trim()) return '';
+  let text = cleanMessageContent(rawText, { stripReasoning: true, maxLen: MAX_AI_DOSSIER_CHARS });
+  PHONE_PROTOCOL_BLOCKS_REGEX.lastIndex = 0;
+  text = text.replace(PHONE_PROTOCOL_BLOCKS_REGEX, '').trim();
+  const innerMatch = /<world_public_commonsense\b[^>]*>([\s\S]*?)<\/world_public_commonsense>/i.exec(text);
+  if (innerMatch) {
+    text = innerMatch[1].trim();
+  }
+  text = text
+    .replace(/^```(?:markdown|text|xml)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!text) return '';
+  if (!text.startsWith('[当前世界观与公众人物公开百科常识') && !text.startsWith('[世界公共常识')) {
+    text = `[当前世界观与公众人物公开百科常识（仅限公开可查信息）]\n${text}`;
+  }
+  return `<world_public_commonsense>\n${text.slice(0, MAX_AI_DOSSIER_CHARS)}\n</world_public_commonsense>`;
 }
 
 /**
@@ -333,6 +584,18 @@ export function normalizeAiState(raw) {
     const cleanedErr = cleanSingleLine(unwrapped.lastError.message, MAX_AI_ERROR_CHARS, '');
     lastError = cleanedErr || null;
   }
+
+  const rawDossier = isPlainObject(unwrapped.publicDossier) ? unwrapped.publicDossier : {};
+  const rawDossierText = typeof rawDossier.text === 'string' ? rawDossier.text.trim() : '';
+  const normalizedDossierText = rawDossierText
+    ? (rawDossierText.startsWith('<world_public_commonsense>')
+        ? cleanMessageContent(rawDossierText, { stripReasoning: true, maxLen: MAX_AI_DOSSIER_CHARS + 120 })
+        : cleanDistilledPublicDossier(rawDossierText))
+    : '';
+  const publicDossier = {
+    text: normalizedDossierText,
+    updatedAt: normalizedDossierText ? normalizeTimestamp(rawDossier.updatedAt, 0) : 0,
+  };
 
   const rawThreads = Array.isArray(unwrapped.threads) ? unwrapped.threads : [];
   const threads = [];
@@ -357,6 +620,7 @@ export function normalizeAiState(raw) {
     mode,
     activeThreadId,
     lastError,
+    publicDossier,
     threads,
   };
 }
@@ -802,8 +1066,115 @@ export function setAiLastError(aiState, errorInput = null) {
 }
 
 /**
+ * Pure mutator: updates cached `aiState.publicDossier`.
+ */
+export function setAiPublicDossier(aiState, payload = {}) {
+  const next = normalizeAiState(aiState);
+  const opts = isPlainObject(payload) ? payload : {};
+  const text = cleanDistilledPublicDossier(opts.text ?? '');
+  next.publicDossier = {
+    text,
+    updatedAt: text ? normalizeTimestamp(opts.updatedAt ?? opts.now, Date.now()) : 0,
+  };
+  return {
+    state: next,
+    publicDossier: { ...next.publicDossier },
+  };
+}
+
+/**
+ * Pure mutator: ensures the active thread is in `user` mode (for cross-app "转发给 AI 助手").
+ * Keeps the active thread if already in `user` mode; otherwise selects the most recent `user` thread
+ * or creates a fresh `user` thread.
+ */
+export function ensureAiUserThread(aiState, options = {}) {
+  const next = normalizeAiState(aiState);
+  const active = next.threads.find((t) => t.id === next.activeThreadId) || null;
+  if (active && active.mode === 'user') {
+    next.mode = 'user';
+    next.lastError = null;
+    return {
+      state: next,
+      thread: cloneAiThread(active),
+      threadId: active.id,
+    };
+  }
+  const recentUserThread = next.threads.find((t) => t.mode === 'user') || null;
+  if (recentUserThread) {
+    next.activeThreadId = recentUserThread.id;
+    next.mode = 'user';
+    next.lastError = null;
+    return {
+      state: next,
+      thread: cloneAiThread(recentUserThread),
+      threadId: recentUserThread.id,
+    };
+  }
+  return createAiThread(next, { mode: 'user', now: options?.now });
+}
+
+/**
+ * Builds a single-turn lightweight prompt to distill `<world_public_commonsense>`
+ * strictly stripped of all private character secrets, crushes, traumas, and hidden plots.
+ */
+export function buildAiPublicDossierDistillPrompt({
+  charName = '',
+  charDescription = '',
+  charPersonality = '',
+  scenario = '',
+  hostWorldbookText = '',
+} = {}) {
+  const host = cleanSingleLine(charName, 48, '');
+  const desc = cleanMessageContent(charDescription, { maxLen: 4500 });
+  const pers = cleanMessageContent(charPersonality, { maxLen: 1500 });
+  const scen = cleanMessageContent(scenario, { maxLen: 2000 });
+  const wb = cleanMessageContent(hostWorldbookText, { maxLen: 9000 });
+
+  const rawBlocks = [];
+  if (host) rawBlocks.push(`角色名：${host}`);
+  if (desc) rawBlocks.push(`【角色描述原文】\n${desc}`);
+  if (pers) rawBlocks.push(`【角色表层特征参考】\n${pers}`);
+  if (scen) rawBlocks.push(`【开局场景参考】\n${scen}`);
+  if (wb) rawBlocks.push(`【世界书设定原文】\n${wb}`);
+
+  if (rawBlocks.length === 0 || (!desc && !scen && !wb)) {
+    return null;
+  }
+
+  return [
+    {
+      role: 'system',
+      content: [
+        '你是一个严格的「世界观公共百科脱敏蒸馏器」。你的任务是从下方原始角色卡与世界书设定中，提取出一份供剧内通用 AI 搜索引擎/随身助手查阅的《AI 所知公共常识档案》。',
+        '',
+        '【只允许保留的内容（公开互联网 / 公共百科可查）】',
+        '1. 世界观时代背景、科技/魔法/社会运行基本法则；',
+        '2. 国家、城市、地理地标与公开历史常识；',
+        '3. 公开机构、学府、集团/财阀/组织名称及其对外公开业务；',
+        '4. 公众人物或高知名度角色在互联网、新闻或公共百科上可查到的「公开姓名、公开头衔、职业身份与大众表层风评」（若角色只是无公开百科词条的普通素人，仅概括其所在公开机构，不为其编造名人词条）。',
+        '',
+        '【严禁包含的机密红线（必须 100% 物理剔除）】',
+        '- 严禁包含任何角色的私密性格弱点、反差隐私、隐藏马甲/卧底/双重身份；',
+        '- 严禁包含任何暗恋、好感箭头、吃醋心理、情感执念或未公开的私人关系（包括与玩家的私下关系、婚约内幕、过往私密纠葛）；',
+        '- 严禁包含内心创伤、童年阴影、秘密病史、幕后阴谋、犯罪暗线或正文尚未公开的私密事件；',
+        '- 严禁保留任何写作字数要求、状态栏指令或元提示词。',
+        '',
+        '【输出格式要求】',
+        '直接输出客观精炼的分点纯文本档案（300～900 字，使用简洁的 `- ` 列表，不要寒暄，不要解释脱敏过程，不要使用 `|...|` 表格）。',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: `请对以下原始设定执行脱敏蒸馏，只输出公开百科可查的公共常识档案：\n\n${rawBlocks.join('\n\n')}`,
+    },
+  ];
+}
+
+/**
  * Builds the standalone ordered prompt array `[{ role, content }, ...]` for ChatGPT / Gemini.
- * Naturally distinguishes `'user'` (in-phone companion AI for {{user}}) vs `'meta'` (out-of-story co-creator & persona helper).
+ * - `'user'` mode: STRICT physical isolation — never accepts `phoneSummary`, `recentMessages`, `charName`, or `hostWorldbook`.
+ *   Emits only concise client brand identity + optional matched `@技能` contract (all persona/dossier/memory rules live in `ai_user` preset).
+ * - `'meta'` mode: Out-of-story co-writer & persona consultant; includes optional `phoneSummary` when `includeContext !== false`.
  */
 export function buildStandaloneAiPrompt({
   mode = 'user',
@@ -817,6 +1188,7 @@ export function buildStandaloneAiPrompt({
   includeContext = true,
   worldbookText = '',
   skillId = '',
+  skills = null,
 } = {}) {
   const resolvedMode = normalizeAiMode(mode, 'user');
   const resolvedBrand = normalizeAiBrand(brand);
@@ -824,68 +1196,51 @@ export function buildStandaloneAiPrompt({
   const player = cleanSingleLine(userName, 48, '玩家') || '玩家';
   const host = cleanSingleLine(charName, 48, '');
   const personaText = cleanMessageContent(userPersona, { maxLen: 1200 });
-  const summaryText = cleanMessageContent(phoneSummary, { maxLen: 1400 });
   const wbText = cleanMessageContent(worldbookText, { maxLen: 2400 });
 
-  const formattedRecent = Array.isArray(recentMessages)
-    ? recentMessages
-        .slice(-8)
-        .map((m) => {
-          if (!isPlainObject(m)) return '';
-          const speaker = cleanSingleLine(
-            m.name || (m.is_user ? player : host || '角色'),
-            36,
-            '对话'
-          );
-          const body = cleanStorySnippet(m.mes ?? m.content ?? m.text ?? '', 340);
-          return body ? `${speaker}：${body}` : '';
-        })
-        .filter(Boolean)
-        .join('\n')
-    : '';
-
-  const systemParts = [];
-  if (resolvedMode === 'meta') {
-    systemParts.push(
-      `你是移动客户端里的 ${brandLabel}，当前处于「Meta / 人设（戏外创作者视角）」模式，正在与玩家直接对话。`,
-      '你可以跳出第四面墙，像一位审美敏锐、懂互动张力的联合编剧与人设顾问一样自由交流：可以分析角色心理与潜台词、讨论自然的剧情走向，或根据当前世界观与对手戏帮玩家构思、润色可直接复制使用的 User 人设文案。',
-      '保持自然灵动的现代 AI 助手对话质感，善用清晰的段落、列表或加粗重点，不要套用死板僵硬的固定表单，也绝不要输出任何 XML 数据块或小手机后台协议标签。'
-    );
-  } else {
-    systemParts.push(
-      `你是「${player}」随身智能手机里安装的 ${brandLabel} 应用（AI 助手客户端），正在手机屏幕上与「${player}」直接聊天。`,
-      `请完全以真实、自然、贴心且聪明的现代 ${brandLabel} 手机客户端口吻回应「${player}」——无论是深夜陪聊、出主意、斟酌回消息的分寸、润色朋友圈/推文文案，还是解答日常好奇，都自然流畅地接话，不要强行端着架子或套用死板模板。`,
-      '直接输出给用户看的自然回复正文（可使用简洁美观的段落、列表与加粗），绝不要输出任何 XML 数据块或小手机后台协议标签。'
-    );
-  }
+  const systemParts = [
+    `[当前客户端界面品牌：${brandLabel} ｜ 会话模式：${resolvedMode === 'meta' ? 'Meta 戏外编剧与人设模式' : 'User 随身助手模式'}]`,
+  ];
 
   if (wbText) {
     systemParts.push(`【AI 助手挂载世界书参考】\n${wbText}`);
   }
 
-  if (includeContext !== false) {
+  if (resolvedMode === 'meta' && includeContext !== false) {
+    const summaryText = cleanMessageContent(phoneSummary, { maxLen: 1400 });
+    const formattedRecent = Array.isArray(recentMessages)
+      ? recentMessages
+          .slice(-8)
+          .map((m) => {
+            if (!isPlainObject(m)) return '';
+            const speaker = cleanSingleLine(
+              m.name || (m.is_user ? player : host || '角色'),
+              36,
+              '对话'
+            );
+            const body = cleanStorySnippet(m.mes ?? m.content ?? m.text ?? '', 340);
+            return body ? `${speaker}：${body}` : '';
+          })
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
     const ctxBlocks = [];
-    if (resolvedMode === 'meta') {
-      ctxBlocks.push(`当前互动角色：${host || '未指定'}；玩家当前名称：${player}`);
-    } else {
-      ctxBlocks.push(`手机主人：${player}${host ? `（身边常有交集的人物：${host}）` : ''}`);
-    }
     if (personaText) {
       ctxBlocks.push(`当前 User 人设背景：\n${personaText}`);
     }
     if (summaryText) {
-      ctxBlocks.push(`手机近期社交动态摘要：\n${summaryText}`);
+      ctxBlocks.push(`玩家手机近期社交动态摘要：\n${summaryText}`);
     }
     if (formattedRecent) {
-      ctxBlocks.push(
-        resolvedMode === 'meta'
-          ? `近期正文剧情上下文：\n${formattedRecent}`
-          : `手机主人近期经历的现实背景（仅在对方话题相关时自然意会，不必生硬复述）：\n${formattedRecent}`
-      );
+      ctxBlocks.push(`近期正文剧情上下文：\n${formattedRecent}`);
     }
     if (ctxBlocks.length > 0) {
-      systemParts.push(`【可选参考上下文】\n${ctxBlocks.join('\n\n')}`);
+      systemParts.push(`【Meta 补充参考动态】\n${ctxBlocks.join('\n\n')}`);
     }
+  } else if (resolvedMode === 'user' && includeContext !== false && personaText) {
+    // Only non-empty when caller did NOT pass userPersona via `{{cp_persona}}` preset slot
+    systemParts.push(`【手机主人（${player}）个人记忆背景】\n${personaText}`);
   }
 
   // Normalize conversation history turns; if regenerating (trailing assistant message(s) after the last user message),
@@ -909,16 +1264,16 @@ export function buildStandaloneAiPrompt({
       role: 'user',
       content:
         resolvedMode === 'meta'
-          ? `你好，请结合当前上下文帮我看看接下来的互动灵感或 User 人设建议。`
+          ? '你好，请结合当前上下文帮我看看接下来的互动灵感或 User 人设建议。'
           : '你好！',
     });
   }
 
   const latestUserMsg = [...boundedTurns].reverse().find((t) => t.role === 'user');
-  const detectedSkill = detectAiSkillFromText(latestUserMsg?.content || '', skillId);
+  const detectedSkill = detectAiSkillFromText(latestUserMsg?.content || '', skillId, skills);
   if (detectedSkill.skill) {
     systemParts.push(
-      `【已启用内置技能：${detectedSkill.skill.trigger}（${detectedSkill.skill.label}）】\n`
+      `【已启用技能：${detectedSkill.skill.trigger}（${detectedSkill.skill.label}）】\n`
       + `本次回复必须严格遵守以下结构化输出契约，完整呈现每一个要求段落（严禁输出 XML 或小手机后台协议标签）：\n`
       + `${detectedSkill.skill.promptContract}`
     );

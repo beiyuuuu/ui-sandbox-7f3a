@@ -61,9 +61,11 @@ export function createCyberPhoneUI(callbacks) {
     ['live', 'TikTok'],
     ['x', 'X'],
     ['contacts', '通讯录'],
-    ['ai', 'AI 助手'],
+    ['ai_user', 'AI·User'],
+    ['ai_meta', 'AI·Meta'],
   ];
   const PRESET_SCOPE_IDS = PRESET_SCOPES.map(([id]) => id);
+  const AI_SHARE_RECIPIENT = '__ai_assistant__';
   const SHELL_POS_KEY = 'st_cyber_phone_shell_pos_v1';
   const SHELL_POS_LEGACY_KEY = 'st_cp_shell_pos_v1';
   const BASE_SHELL_W = 385;
@@ -368,6 +370,7 @@ export function createCyberPhoneUI(callbacks) {
           customModel: str(aiApi.customModel),
           reasoningEffort: oneOf(aiApi.reasoningEffort, ['follow', 'auto', 'min', 'low', 'medium', 'high', 'max'], 'follow'),
         },
+        aiSkills: Array.isArray(prefs.aiSkills) ? prefs.aiSkills : undefined,
         memoryConfig: {
           historyDepth: clamp(Math.round(num(memRaw.historyDepth) === null ? 2 : num(memRaw.historyDepth)), 0, 200),
           historyExtractTags: str(memRaw.historyExtractTags).slice(0, 200),
@@ -545,11 +548,16 @@ export function createCyberPhoneUI(callbacks) {
     let lastError = null;
     if (typeof a.lastError === 'string' && a.lastError.trim()) lastError = a.lastError.trim();
     else if (isObj(a.lastError)) lastError = str(a.lastError.message || a.lastError.text).trim() || null;
+    const pd = isObj(a.publicDossier) ? a.publicDossier : {};
     return {
       ...a,
       mode: a.mode === 'meta' ? 'meta' : 'user',
       activeThreadId: str(a.activeThreadId).trim(),
       lastError,
+      publicDossier: {
+        text: str(pd.text),
+        updatedAt: Math.max(0, Math.floor(num(pd.updatedAt) || 0)),
+      },
       threads: arr(a.threads).filter(isObj),
     };
   }
@@ -2679,6 +2687,8 @@ export function createCyberPhoneUI(callbacks) {
       onSelectAiThread: (payload) => safeAiCall('onSelectAiThread', payload),
       onDeleteAiThread: (payload) => safeAiCall('onDeleteAiThread', payload),
       onSetAiMode: (payload) => safeAiCall('onSetAiMode', payload),
+      onRefreshAiPublicDossier: () => safeAiCall('onRefreshAiPublicDossier'),
+      onSaveAiSkills: (payload) => safeAiCall('onSaveAiSkills', payload),
     };
     return aiSubApp.render(aiVm, aiCallbacks);
   }
@@ -4010,6 +4020,49 @@ export function createCyberPhoneUI(callbacks) {
   function confirmShareToIMessage() {
     const sh = ui.shareSheet;
     if (!sh || !sh.item) return;
+
+    if (!sh.customMode && sh.recipient === AI_SHARE_RECIPIENT) {
+      const aiBrandKey = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+      const aiBrandName = aiBrandKey === 'gemini' ? 'Gemini' : 'ChatGPT';
+      const snippetLines = str(sh.item.snippet || '分享了一条动态')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const quotedBody = snippetLines.length
+        ? snippetLines.map((line) => `> ${line}`).join('\n')
+        : '> 分享了一条动态';
+      const cleanNote = str(sh.note).trim();
+      const formattedDraft = cleanNote
+        ? `> [转发自 ${sh.item.appLabel} · ${sh.item.author}]\n${quotedBody}\n\n${cleanNote}`
+        : `> [转发自 ${sh.item.appLabel} · ${sh.item.author}]\n${quotedBody}\n\n`;
+
+      ui.shareSheet = null;
+      if (vm.ai) {
+        const curActive = arr(vm.ai.threads).find((t) => str(t.id) === vm.ai.activeThreadId);
+        if (!curActive || curActive.mode !== 'user') {
+          const recentUser = arr(vm.ai.threads).find((t) => t && t.mode === 'user');
+          if (recentUser) {
+            vm.ai.activeThreadId = str(recentUser.id);
+          }
+          vm.ai.mode = 'user';
+        }
+      }
+      emit('onEnsureAiUserThread');
+      aiSubApp.prefillDraft(formattedDraft, { focus: true });
+      switchScreen('ai');
+      try {
+        const aiInp = findFocusKey('composer-input', 'data-ai-focus');
+        if (aiInp && typeof aiInp.focus === 'function') {
+          aiInp.focus({ preventScroll: false });
+          if (typeof aiInp.setSelectionRange === 'function' && typeof aiInp.value === 'string') {
+            aiInp.setSelectionRange(aiInp.value.length, aiInp.value.length);
+          }
+        }
+      } catch (_) { /* ignore */ }
+      notifyIsland(`已转入 ${aiBrandName} 输入框 · 可补话或搭配 @技能 发送`, 'success');
+      return;
+    }
+
     const recipient = (sh.customMode ? str(sh.customName).trim() : str(sh.recipient).trim()).slice(0, 30);
     if (!recipient) {
       notifyIsland('请先选择或输入要转发给谁', 'info');
@@ -4071,8 +4124,11 @@ export function createCyberPhoneUI(callbacks) {
   function buildShareSheetOverlay() {
     const sh = ui.shareSheet;
     if (!sh || !sh.item) return null;
+    const aiBrandKey = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
+    const aiBrandName = aiBrandKey === 'gemini' ? 'Gemini' : 'ChatGPT';
+    const isAiSelected = !sh.customMode && sh.recipient === AI_SHARE_RECIPIENT;
     const candidates = collectShareRecipients();
-    if (!sh.customMode && sh.recipient && !candidates.includes(sh.recipient)) {
+    if (!sh.customMode && sh.recipient && sh.recipient !== AI_SHARE_RECIPIENT && !candidates.includes(sh.recipient)) {
       candidates.unshift(sh.recipient);
     }
 
@@ -4101,7 +4157,9 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-input st-cp-share-note',
       type: 'text',
       maxlength: '160',
-      placeholder: '顺手附言（可选，会一起暂存进聊天框）…',
+      placeholder: isAiSelected
+        ? '顺手补一句想让 AI 参谋的话（可选，如：帮我高情商回他）…'
+        : '顺手附言（可选，会一起暂存进聊天框）…',
       'aria-label': '转发附言',
       'data-cp-focus': 'share-note',
       value: str(sh.note),
@@ -4114,24 +4172,47 @@ export function createCyberPhoneUI(callbacks) {
       }
     });
 
-    const contactNodes = candidates.map((name) => {
-      const selected = !sh.customMode && sh.recipient === name;
-      return h('button', {
-        type: 'button',
-        class: `st-cp-share-contact${selected ? ' is-selected' : ''}`,
-        'aria-pressed': selected ? 'true' : 'false',
-        'data-cp-focus': `share-to:${name}`,
-        onclick: () => {
-          sh.customMode = false;
-          sh.recipient = name;
-          paint(true);
-        },
+    const aiAvatarImg = nativeIconImg(aiBrandKey);
+    const aiContactNode = h('button', {
+      type: 'button',
+      class: `st-cp-share-contact st-cp-share-contact--ai${isAiSelected ? ' is-selected' : ''}`,
+      'aria-pressed': isAiSelected ? 'true' : 'false',
+      'aria-label': `✦ AI 助手（${aiBrandName}）`,
+      title: '✦ AI 助手（ChatGPT / Gemini）· 转发到随身 AI 输入框',
+      'data-cp-focus': `share-to:${AI_SHARE_RECIPIENT}`,
+      onclick: () => {
+        sh.customMode = false;
+        sh.recipient = AI_SHARE_RECIPIENT;
+        paint(true);
       },
-      h('span', { class: 'st-cp-share-contact__ring' },
-        h('span', { class: `st-cp-share-contact__avatar st-cp-imapp-avatar-tone-${imAvatarTone(name)}`, text: imFirstLetter(name) }),
-        selected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
-      h('span', { class: 'st-cp-share-contact__name', text: name }));
-    });
+    },
+    h('span', { class: 'st-cp-share-contact__ring' },
+      h('span', { class: 'st-cp-share-contact__avatar st-cp-share-contact__avatar--ai' },
+        aiAvatarImg || h('span', { text: '✦' })),
+      isAiSelected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
+    h('span', { class: 'st-cp-share-contact__name', text: '✦ AI 助手' }));
+
+    const contactNodes = [
+      aiContactNode,
+      ...candidates.map((name) => {
+        const selected = !sh.customMode && sh.recipient === name;
+        return h('button', {
+          type: 'button',
+          class: `st-cp-share-contact${selected ? ' is-selected' : ''}`,
+          'aria-pressed': selected ? 'true' : 'false',
+          'data-cp-focus': `share-to:${name}`,
+          onclick: () => {
+            sh.customMode = false;
+            sh.recipient = name;
+            paint(true);
+          },
+        },
+        h('span', { class: 'st-cp-share-contact__ring' },
+          h('span', { class: `st-cp-share-contact__avatar st-cp-imapp-avatar-tone-${imAvatarTone(name)}`, text: imFirstLetter(name) }),
+          selected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
+        h('span', { class: 'st-cp-share-contact__name', text: name }));
+      }),
+    ];
 
     contactNodes.push(h('button', {
       type: 'button',
@@ -4152,12 +4233,12 @@ export function createCyberPhoneUI(callbacks) {
     const sheet = h('div', {
       class: 'st-cp-share-sheet',
       role: 'dialog',
-      'aria-label': '转发到信息',
+      'aria-label': '转发到信息或 AI 助手',
       onclick: (e) => e.stopPropagation(),
     },
     h('span', { class: 'st-cp-share-sheet__grabber', 'aria-hidden': 'true' }),
     h('div', { class: 'st-cp-share-sheet__head' },
-      h('span', { class: 'st-cp-share-sheet__title', text: '转发到信息' }),
+      h('span', { class: 'st-cp-share-sheet__title', text: '转发到信息 / AI 助手' }),
       h('button', {
         type: 'button',
         class: 'st-cp-share-sheet__close',
@@ -4178,7 +4259,7 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-share-submit',
       'data-cp-focus': 'share-confirm',
       onclick: confirmShareToIMessage,
-    }, icon('send'), h('span', { text: '塞进聊天框并跳转' })));
+    }, icon('send'), h('span', { text: isAiSelected ? `塞进 ${aiBrandName} 输入框并跳转` : '塞进聊天框并跳转' })));
 
     return h('div', {
       class: 'st-cp-share-backdrop',
@@ -6185,30 +6266,20 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function summarizeOnlinePreset() {
-    const globalCfg = vm.onlinePresets.global || { enabled: false, preset: null };
-    const appOverrides = PRESET_SCOPE_IDS.filter((id) => id !== 'global' && vm.onlinePresets[id] && vm.onlinePresets[id].enabled && vm.onlinePresets[id].preset);
-    if (globalCfg.enabled && globalCfg.preset) {
+    const customCount = PRESET_SCOPE_IDS.filter(
+      (id) => vm.onlinePresets[id] && vm.onlinePresets[id].effectiveSource === 'self' && !vm.onlinePresets[id].isBuiltin
+    ).length;
+    if (customCount > 0) {
       return {
         active: true,
-        badge: appOverrides.length
-          ? `线上预设：${globalCfg.preset.name}（+${appOverrides.length} 个独立覆盖）`
-          : `线上预设：${globalCfg.preset.name}`,
-        desc: appOverrides.length
-          ? `已启用全局预设，另有 ${appOverrides.length} 个 App 使用独立预设`
-          : `全局生效中：${globalCfg.preset.name}`,
-      };
-    }
-    if (appOverrides.length) {
-      return {
-        active: true,
-        badge: `线上预设：${appOverrides.length} 个 App 独立生效`,
-        desc: `当前有 ${appOverrides.length} 个 App 挂载了独立线上预设`,
+        badge: `线上预设：${customCount} 套自定义 + ${PRESET_SCOPE_IDS.length - customCount} 套内置`,
+        desc: `当前有 ${customCount} 个作用域使用了导入的自定义预设，其余使用官方内置 v6 预设`,
       };
     }
     return {
-      active: false,
-      badge: '线上预设：未挂载',
-      desc: '可到设置导入酒馆预设 JSON，仅用于小手机后台刷帖',
+      active: true,
+      badge: `线上预设：${PRESET_SCOPE_IDS.length} 套内置 v6 生效中`,
+      desc: '各 App 与 AI (User/Meta) 均独立挂载内置 v6 预设，可到设置按作用域开关条目或导入覆盖',
     };
   }
 
@@ -6536,7 +6607,9 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-row st-cp-row--link',
       'data-cp-focus': 'wallet-jump-preset',
       onclick: () => {
-        ui.focusRequest = 'preset-scope:weibo';
+        const targetScope = walletTab === 'ai' ? 'ai_user' : 'weibo';
+        ui.presetScopeId = targetScope;
+        ui.focusRequest = `preset-scope:${targetScope}`;
         switchScreen('settings');
       },
     },
@@ -7369,6 +7442,8 @@ export function createCyberPhoneUI(callbacks) {
       msgs.length,
       lastMsg ? `${str(lastMsg.id)}:${str(lastMsg.role)}:${str(lastMsg.content).length}` : '',
       str(a.lastError),
+      str(a.publicDossier && a.publicDossier.updatedAt),
+      arr(v && v.prefs && v.prefs.aiSkills).map((s) => `${str(s && s.id)}:${str(s && s.trigger)}`).join(','),
     ].join('|');
   }
 

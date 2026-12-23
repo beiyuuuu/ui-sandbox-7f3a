@@ -5166,6 +5166,24 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   height: 18px;
 }
 
+#st-cyber-phone-root .st-cp-share-contact__avatar--ai {
+  overflow: hidden;
+  background: linear-gradient(135deg, #10a37f 0%, #2563eb 100%);
+  box-shadow: 0 3px 10px rgba(16, 163, 127, 0.26);
+}
+
+#st-cyber-phone-root .st-cp-share-contact__avatar--ai img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+#st-cyber-phone-root .st-cp-share-contact--ai .st-cp-share-contact__name {
+  color: var(--st-cp-text);
+  font-weight: 650;
+}
+
 #st-cyber-phone-root .st-cp-share-contact__check {
   position: absolute;
   right: -2px;

@@ -9,19 +9,52 @@ const APP_LABEL_MAP = Object.freeze(Object.fromEntries(NOTES_TRACKED_APPS));
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const ICON_SPECS = {
-  back: [['path', { d: 'm15 19-7-7 7-7' }]],
-  plus: [['path', { d: 'M12 4.5v15M4.5 12h15' }]],
+  back: [['path', { d: 'M15.5 19.5 8 12l7.5-7.5' }]],
+  chevronRight: [['path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' }]],
   close: [['path', { d: 'M17 7 7 17M7 7l10 10' }]],
+  clearCircle: [
+    ['circle', { cx: '12', cy: '12', r: '9', fill: 'currentColor', stroke: 'none' }],
+    ['path', { d: 'm9.2 9.2 5.6 5.6M14.8 9.2l-5.6 5.6', stroke: '#ffffff', 'stroke-width': '1.9' }],
+  ],
   search: [
-    ['circle', { cx: '11', cy: '11', r: '6.8' }],
-    ['path', { d: 'm19.5 19.5-3.8-3.8' }],
+    ['circle', { cx: '10.8', cy: '10.8', r: '6.6' }],
+    ['path', { d: 'm19.5 19.5-3.9-3.9' }],
+  ],
+  compose: [
+    ['path', { d: 'M11 4H6.8A2.8 2.8 0 0 0 4 6.8v10.4A2.8 2.8 0 0 0 6.8 20h10.4a2.8 2.8 0 0 0 2.8-2.8V13' }],
+    ['path', { d: 'M17.6 3.6a1.9 1.9 0 0 1 2.7 2.7L12 14.6l-3.6.9.9-3.6 8.3-8.3Z' }],
+  ],
+  moreCircle: [
+    ['circle', { cx: '12', cy: '12', r: '9.2' }],
+    ['circle', { cx: '8.3', cy: '12', r: '1.15', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '12', cy: '12', r: '1.15', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '15.7', cy: '12', r: '1.15', fill: 'currentColor', stroke: 'none' }],
+  ],
+  sparkles: [
+    ['path', { d: 'm12 3 1.7 4.6L18.3 9.3l-4.6 1.7L12 15.6l-1.7-4.6-4.6-1.7 4.6-1.7L12 3Z' }],
+    ['path', { d: 'm18.5 15.5.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1Z' }],
+  ],
+  check: [['path', { d: 'm5.5 12.5 4.2 4.2L18.5 7.8' }]],
+  checkCircle: [
+    ['circle', { cx: '12', cy: '12', r: '8.8' }],
+    ['path', { d: 'm8.4 12.3 2.4 2.4 4.9-5' }],
+  ],
+  folder: [
+    ['path', { d: 'M3.5 7.5a2 2 0 0 1 2-2h4.1l1.8 2h7.1a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Z' }],
+  ],
+  pin: [
+    ['path', { d: 'm14.5 4.5 5 5-2.2 2.2-.9-.3-3.5 3.5.4 2.3-1.4 1.4-3.7-3.7-4.2 4.2' }],
+    ['path', { d: 'm8.2 14.9-3.1-3.1 1.4-1.4 2.3.4 3.5-3.5-.3-.9L14.5 4.5' }],
   ],
   refresh: [
     ['path', { d: 'M20 11.5A8 8 0 1 1 17.7 6' }],
     ['path', { d: 'M20.5 3.5V9h-5.5' }],
   ],
   trash: [
-    ['path', { d: 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7' }],
+    ['path', { d: 'M4.5 7h15M9.8 11v5.8M14.2 11v5.8M6.5 7l.9 11.8a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7M9.2 7V4.6a1 1 0 0 1 1-1h3.6a1 1 0 0 1 1 1V7' }],
+  ],
+  spinner: [
+    ['path', { d: 'M12 3.2a8.8 8.8 0 1 1-6.2 2.6' }],
   ],
 };
 
@@ -36,7 +69,7 @@ function makeEl(doc, tag, className = '', text = undefined) {
   return el;
 }
 
-function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9) {
+function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9, extraClass = '') {
   const svg = doc.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
@@ -47,7 +80,8 @@ function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9) {
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  const specs = ICON_SPECS[name] || ICON_SPECS.plus;
+  if (extraClass) svg.setAttribute('class', extraClass);
+  const specs = ICON_SPECS[name] || ICON_SPECS.compose;
   for (const [tag, attrs] of specs) {
     const node = doc.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -58,29 +92,95 @@ function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9) {
   return svg;
 }
 
-function statusPillMeta(item) {
+function formatShortNoteDate(ts, item) {
+  const numTs = Number(ts);
+  if (Number.isFinite(numTs) && numTs > 946684800000) {
+    const d = new Date(numTs);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) return `${hh}:${mm}`;
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  if (item && Number(item.floorEnd) > 0) {
+    return `#${item.floorEnd}楼后`;
+  }
+  return '刚刚';
+}
+
+function formatFullNoteTimestamp(ts) {
+  const numTs = Number(ts);
+  if (!Number.isFinite(numTs) || numTs <= 946684800000) return '';
+  const d = new Date(numTs);
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${month}月${day}日 ${hh}:${mm}`;
+}
+
+function formatCleanSingleLineSnippet(content) {
+  const raw = String(content || '').trim();
+  if (!raw) return '无附加文本';
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const line of lines) {
+    if (/^【[^】]+】$/.test(line)) continue;
+    const cleaned = line.replace(/^[·•\-*]+\s*/, '').trim();
+    if (cleaned) return cleaned;
+  }
+  return lines[0].replace(/^[·•\-*]+\s*/, '').trim() || '无附加文本';
+}
+
+function formatFolderSourceCaption(item) {
+  const apps = Array.isArray(item?.includedApps) ? item.includedApps : [];
+  const labels = apps.map((id) => APP_LABEL_MAP[id] || id).filter(Boolean);
+  if (labels.length === 0) return '手写备忘';
+  if (labels.length <= 3) return labels.join(' · ');
+  return `${labels.slice(0, 3).join(' · ')} +${labels.length - 3}`;
+}
+
+function statusPillMeta(item, currentStoryFloor = 0) {
   if (item.status === 'synced') {
-    const floorText = item.syncedAtFloor !== null ? `#${item.syncedAtFloor} 楼` : '正戏';
+    const floorText = item.syncedAtFloor !== null ? `#${item.syncedAtFloor}楼` : '正戏';
     return {
       cls: 'st-cp-nt-status-pill--synced',
-      label: `🟢 已同步至 ${floorText}`,
+      dotCls: 'is-synced',
+      label: `已同步 ${floorText}`,
       nextStatus: 'queued',
-      title: '点击重新点亮为「待带入下一层」',
+      title: '点击重新设为「待带入下一层」',
     };
   }
   if (item.status === 'hold') {
     return {
       cls: 'st-cp-nt-status-pill--hold',
-      label: '⚪ 暂存不发',
+      dotCls: 'is-hold',
+      label: '仅留存',
       nextStatus: 'queued',
       title: '点击切换为「待带入下一层」',
     };
   }
+  if (item.targetStoryFloor !== null && currentStoryFloor >= item.targetStoryFloor) {
+    return {
+      cls: 'st-cp-nt-status-pill--synced',
+      dotCls: 'is-synced',
+      label: `已带入 #${item.targetStoryFloor}楼`,
+      nextStatus: 'hold',
+      title: '已注入该楼正戏，原地重刷仍保留；发下一层后自动归档（点击可撤下暂存）',
+    };
+  }
   return {
     cls: 'st-cp-nt-status-pill--queued',
-    label: '🟡 待带入下一层',
+    dotCls: 'is-queued',
+    label: '待带入正戏',
     nextStatus: 'hold',
-    title: '点击切换为「暂存不发」',
+    title: '将在下一层正戏自动带入（点击可切换为仅留存）',
   };
 }
 
@@ -109,16 +209,16 @@ export function createDefaultNotesMockData() {
       {
         id: 'note_demo_1',
         title: '第 10 楼后 · 周五散场夜',
-        content: '【信息】\n· 与沈砚（双方均知情）：约定周六下午三点在南门咖啡馆碰面，他已经转来 200 元定金（已收款）。',
+        content: '【信息】\n· 与沈砚（双方均知情）：约定周六下午三点在南门咖啡馆碰面，他已经转来 200 元定金（已收款）。\n\n【微信朋友圈】\n· 沈砚发圈晒了深夜街景（共同好友可见）：玩家顺手点了个赞。',
         floorStart: 8,
         floorEnd: 10,
-        includedApps: ['imessage'],
+        includedApps: ['imessage', 'wechat'],
         status: 'queued',
         targetStoryFloor: null,
         syncedAtFloor: null,
         rawDeltaSnapshot: '【信息 (iMessage)】\n· 会话：沈砚 [与主卡角色 沈砚 直接私聊]\n  - 沈砚：周六三点南门见，咖啡我请。',
-        createdAt: 1730000100000,
-        updatedAt: 1730000100000,
+        createdAt: 1734945000000,
+        updatedAt: 1734945000000,
       },
       {
         id: 'note_demo_2',
@@ -131,8 +231,22 @@ export function createDefaultNotesMockData() {
         targetStoryFloor: 9,
         syncedAtFloor: 9,
         rawDeltaSnapshot: '',
-        createdAt: 1730000050000,
-        updatedAt: 1730000050000,
+        createdAt: 1734936000000,
+        updatedAt: 1734936000000,
+      },
+      {
+        id: 'note_demo_3',
+        title: '礼物灵感清单',
+        content: '下个月纪念日备选：黑胶唱片机、复古胶片相机、南山温泉周末双人房。',
+        floorStart: 4,
+        floorEnd: 4,
+        includedApps: [],
+        status: 'hold',
+        targetStoryFloor: null,
+        syncedAtFloor: null,
+        rawDeltaSnapshot: '',
+        createdAt: 1734850000000,
+        updatedAt: 1734850000000,
       },
     ],
   };
@@ -186,17 +300,20 @@ export function createNotesSubApp(callbacks = {}) {
     });
   }
 
-  function buildNavBar(doc, { title, onBack, rightButtons = [] }) {
-    const nav = makeEl(doc, 'header', 'st-cp-nt-nav');
+  function buildNavBar(doc, { backLabel = '主屏', centerTitle = '', onBack, rightButtons = [], isEditor = false }) {
+    const nav = makeEl(doc, 'header', `st-cp-nt-nav${isEditor ? ' st-cp-nt-nav--editor' : ''}`);
     const left = makeEl(doc, 'div', 'st-cp-nt-nav-left');
-    const backBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn');
+    const backBtn = makeEl(doc, 'button', 'st-cp-nt-back-btn');
     backBtn.type = 'button';
-    backBtn.setAttribute('aria-label', '返回');
-    backBtn.appendChild(createSvgIcon(doc, 'back', 18, 2.2));
+    backBtn.setAttribute('aria-label', `返回${backLabel}`);
+    backBtn.appendChild(createSvgIcon(doc, 'back', 17, 2.15));
+    if (backLabel) {
+      backBtn.appendChild(makeEl(doc, 'span', 'st-cp-nt-back-label', backLabel));
+    }
     backBtn.addEventListener('click', () => onBack());
     left.appendChild(backBtn);
 
-    const titleEl = makeEl(doc, 'div', 'st-cp-nt-nav-title', title);
+    const titleEl = makeEl(doc, 'div', 'st-cp-nt-nav-title', centerTitle);
     const right = makeEl(doc, 'div', 'st-cp-nt-nav-right');
     for (const btn of rightButtons) {
       right.appendChild(btn);
@@ -204,8 +321,9 @@ export function createNotesSubApp(callbacks = {}) {
 
     const closeBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn st-cp-nt-icon-btn--close');
     closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', '关闭手机');
-    closeBtn.appendChild(createSvgIcon(doc, 'close', 17, 2));
+    closeBtn.setAttribute('aria-label', '收起手机');
+    closeBtn.title = '收起手机';
+    closeBtn.appendChild(createSvgIcon(doc, 'close', 14.5, 2));
     closeBtn.addEventListener('click', () => safeCall(callbacks.onClosePhone));
     right.appendChild(closeBtn);
 
@@ -215,111 +333,27 @@ export function createNotesSubApp(callbacks = {}) {
     return nav;
   }
 
-  function buildDeltaCard(doc, notesState, deltaReport, isGenerating) {
-    const card = makeEl(doc, 'section', 'st-cp-nt-delta-card');
-    if ((deltaReport.totalUnarchivedCount || 0) <= 0) {
-      const row = makeEl(doc, 'div', 'st-cp-nt-delta-empty');
-      row.appendChild(makeEl(doc, 'span', '', '当前手机动态已全部归档'));
-      row.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-sub', deltaReport.floorSpanShort || ''));
-      card.appendChild(row);
-      return card;
-    }
-
-    const head = makeEl(doc, 'div', 'st-cp-nt-delta-head');
-    head.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-title', `本段新增动态（共 ${deltaReport.totalUnarchivedCount} 条）`));
-    head.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-sub', deltaReport.floorSpanShort || ''));
-    card.appendChild(head);
-
-    const selectedSet = new Set(notesState.selectedDeltaApps || []);
-    const capsules = makeEl(doc, 'div', 'st-cp-nt-capsules');
-    for (const info of deltaReport.availableApps || []) {
-      const active = selectedSet.has(info.appId);
-      const cap = makeEl(
-        doc,
-        'button',
-        `st-cp-nt-cap${active ? ' is-active' : ''}`,
-        `${active ? '✓ ' : ''}${info.label} (${info.count})`
-      );
-      cap.type = 'button';
-      cap.setAttribute('aria-pressed', active ? 'true' : 'false');
-      cap.addEventListener('click', () => {
-        safeCall(callbacks.onToggleNotesDeltaApp, { appId: info.appId, selected: !active });
-      });
-      capsules.appendChild(cap);
-    }
-    card.appendChild(capsules);
-
-    const focusInput = makeEl(doc, 'input', 'st-cp-nt-focus-input');
-    focusInput.type = 'text';
-    focusInput.placeholder = '侧重提示（选填，如：重点记一下周六约饭）';
-    focusInput.value = local.focusDraft !== null ? local.focusDraft : (notesState.focusDraft || '');
-    focusInput.addEventListener('input', () => {
-      local.focusDraft = focusInput.value;
-    });
-    focusInput.addEventListener('change', () => {
-      safeCall(callbacks.onUpdateNotesPrefs, { focusDraft: focusInput.value });
-    });
-    card.appendChild(focusInput);
-
-    const actions = makeEl(doc, 'div', 'st-cp-nt-delta-actions');
-    const selectedCount = deltaReport.selectedUnarchivedCount || 0;
-    const genBtn = makeEl(
-      doc,
-      'button',
-      'st-cp-nt-btn-primary',
-      isGenerating ? '正在整理备忘录…' : '✨ 生成备忘录总结'
-    );
-    genBtn.type = 'button';
-    genBtn.disabled = Boolean(isGenerating) || selectedCount <= 0;
-    genBtn.addEventListener('click', () => {
-      const focusText = focusInput.value.trim();
-      local.focusDraft = null;
-      safeCall(callbacks.onGenerateNotesDigest, { focusText });
-    });
-
-    const dismissBtn = makeEl(doc, 'button', 'st-cp-nt-btn-ghost', '忽略本段新增');
-    dismissBtn.type = 'button';
-    dismissBtn.disabled = Boolean(isGenerating);
-    dismissBtn.addEventListener('click', () => {
-      local.focusDraft = null;
-      safeCall(callbacks.onDismissNotesDelta);
-    });
-
-    actions.appendChild(genBtn);
-    actions.appendChild(dismissBtn);
-    card.appendChild(actions);
-    return card;
-  }
-
-  function buildPrefsSection(doc, notesState) {
-    const wrap = makeEl(doc, 'section', 'st-cp-nt-prefs');
-    const toggle = makeEl(doc, 'button', 'st-cp-nt-prefs-toggle');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', local.prefsExpanded ? 'true' : 'false');
-    toggle.appendChild(makeEl(doc, 'span', '', '备忘录回传与提醒设置'));
-    toggle.appendChild(makeEl(doc, 'span', '', local.prefsExpanded ? '收起 ▲' : '展开 ▼'));
-    toggle.addEventListener('click', () => {
-      local.prefsExpanded = !local.prefsExpanded;
-      if (rootEl) {
-        const body = wrap.querySelector('.st-cp-nt-prefs-body');
-        if (body) body.hidden = !local.prefsExpanded;
-        toggle.setAttribute('aria-expanded', local.prefsExpanded ? 'true' : 'false');
-        if (toggle.lastChild) toggle.lastChild.textContent = local.prefsExpanded ? '收起 ▲' : '展开 ▼';
-      }
-    });
-    wrap.appendChild(toggle);
-
-    const body = makeEl(doc, 'div', 'st-cp-nt-prefs-body');
-    body.hidden = !local.prefsExpanded;
+  function buildPrefsSheet(doc, notesState) {
+    const wrap = makeEl(doc, 'section', 'st-cp-nt-prefs-card');
+    wrap.hidden = !local.prefsExpanded;
 
     const modeRow = makeEl(doc, 'div', 'st-cp-nt-pref-row');
-    modeRow.appendChild(makeEl(doc, 'span', '', '正戏回传方式'));
+    const modeLabelGroup = makeEl(doc, 'div', 'st-cp-nt-pref-copy');
+    modeLabelGroup.appendChild(makeEl(doc, 'div', 'st-cp-nt-pref-title', '正戏回传内容'));
+    modeLabelGroup.appendChild(makeEl(
+      doc,
+      'div',
+      'st-cp-nt-pref-sub',
+      notesState.injectionMode === 'legacy_auto' ? '自动拼入全手机公开近况' : '仅回传点亮「待带入」的备忘录'
+    ));
+    modeRow.appendChild(modeLabelGroup);
+
     const seg = makeEl(doc, 'div', 'st-cp-nt-mode-seg');
     const curatedBtn = makeEl(
       doc,
       'button',
       `st-cp-nt-mode-btn${notesState.injectionMode !== 'legacy_auto' ? ' is-active' : ''}`,
-      '精选备忘录'
+      '精选备忘'
     );
     curatedBtn.type = 'button';
     curatedBtn.addEventListener('click', () => {
@@ -329,7 +363,7 @@ export function createNotesSubApp(callbacks = {}) {
       doc,
       'button',
       `st-cp-nt-mode-btn${notesState.injectionMode === 'legacy_auto' ? ' is-active' : ''}`,
-      '旧版自动摘要'
+      '旧版摘要'
     );
     legacyBtn.type = 'button';
     legacyBtn.addEventListener('click', () => {
@@ -338,125 +372,337 @@ export function createNotesSubApp(callbacks = {}) {
     seg.appendChild(curatedBtn);
     seg.appendChild(legacyBtn);
     modeRow.appendChild(seg);
-    body.appendChild(modeRow);
+    wrap.appendChild(modeRow);
 
-    const remRow = makeEl(doc, 'div', 'st-cp-nt-pref-row');
-    remRow.appendChild(makeEl(doc, 'span', '', '收起手机时未归档轻提醒'));
-    const remBtn = makeEl(
+    const remRow = makeEl(doc, 'div', 'st-cp-nt-pref-row st-cp-nt-pref-row--sep');
+    const remLabelGroup = makeEl(doc, 'div', 'st-cp-nt-pref-copy');
+    remLabelGroup.appendChild(makeEl(doc, 'div', 'st-cp-nt-pref-title', '收起手机未归档轻提醒'));
+    remLabelGroup.appendChild(makeEl(doc, 'div', 'st-cp-nt-pref-sub', '有新动态未总结时弹出 4 秒轻提示'));
+    remRow.appendChild(remLabelGroup);
+
+    const iosSwitch = makeEl(
       doc,
       'button',
-      `st-cp-nt-switch${notesState.closeReminderEnabled ? ' is-on' : ''}`,
-      notesState.closeReminderEnabled ? '已开启' : '已关闭'
+      `st-cp-nt-ios-switch${notesState.closeReminderEnabled ? ' is-on' : ''}`
     );
-    remBtn.type = 'button';
-    remBtn.setAttribute('aria-pressed', notesState.closeReminderEnabled ? 'true' : 'false');
-    remBtn.addEventListener('click', () => {
+    iosSwitch.type = 'button';
+    iosSwitch.setAttribute('role', 'switch');
+    iosSwitch.setAttribute('aria-label', '收起手机未归档轻提醒');
+    iosSwitch.setAttribute('aria-checked', notesState.closeReminderEnabled ? 'true' : 'false');
+    iosSwitch.appendChild(makeEl(doc, 'span', 'st-cp-nt-ios-switch__thumb'));
+    iosSwitch.addEventListener('click', () => {
       safeCall(callbacks.onUpdateNotesPrefs, { closeReminderEnabled: !notesState.closeReminderEnabled });
     });
-    remRow.appendChild(remBtn);
-    body.appendChild(remRow);
+    remRow.appendChild(iosSwitch);
+    wrap.appendChild(remRow);
 
-    wrap.appendChild(body);
     return wrap;
   }
 
-  function buildListFragment(doc, notesState, deltaReport, isGenerating) {
+  function buildDeltaSection(doc, notesState, deltaReport, isGenerating) {
+    if ((deltaReport.totalUnarchivedCount || 0) <= 0) {
+      const syncedBar = makeEl(doc, 'div', 'st-cp-nt-delta-synced');
+      const iconWrap = makeEl(doc, 'span', 'st-cp-nt-delta-synced__icon');
+      iconWrap.appendChild(createSvgIcon(doc, 'checkCircle', 14, 2));
+      syncedBar.appendChild(iconWrap);
+      syncedBar.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-synced__text', '手机动态均已归档'));
+      if (deltaReport.floorSpanShort) {
+        syncedBar.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-synced__floor', deltaReport.floorSpanShort));
+      }
+      return syncedBar;
+    }
+
+    const card = makeEl(doc, 'section', 'st-cp-nt-delta-card');
+    const head = makeEl(doc, 'div', 'st-cp-nt-delta-head');
+    const titleGroup = makeEl(doc, 'div', 'st-cp-nt-delta-title-group');
+    const sparkWrap = makeEl(doc, 'span', 'st-cp-nt-delta-spark');
+    sparkWrap.appendChild(createSvgIcon(doc, 'sparkles', 13.5, 2));
+    titleGroup.appendChild(sparkWrap);
+    titleGroup.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-title', '本段未归档动态'));
+    titleGroup.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-badge', String(deltaReport.totalUnarchivedCount)));
+    head.appendChild(titleGroup);
+
+    const headRight = makeEl(doc, 'div', 'st-cp-nt-delta-head-right');
+    if (deltaReport.floorSpanShort) {
+      headRight.appendChild(makeEl(doc, 'span', 'st-cp-nt-delta-sub', deltaReport.floorSpanShort));
+    }
+    const dismissBtn = makeEl(doc, 'button', 'st-cp-nt-delta-dismiss', '忽略');
+    dismissBtn.type = 'button';
+    dismissBtn.disabled = Boolean(isGenerating);
+    dismissBtn.title = '推进水位线，忽略本段未归档动态';
+    dismissBtn.addEventListener('click', () => {
+      local.focusDraft = null;
+      safeCall(callbacks.onDismissNotesDelta);
+    });
+    headRight.appendChild(dismissBtn);
+    head.appendChild(headRight);
+    card.appendChild(head);
+
+    const selectedSet = new Set(notesState.selectedDeltaApps || []);
+    const capsules = makeEl(doc, 'div', 'st-cp-nt-capsules');
+    for (const info of deltaReport.availableApps || []) {
+      const active = selectedSet.has(info.appId);
+      const cap = makeEl(doc, 'button', `st-cp-nt-cap${active ? ' is-active' : ''}`);
+      cap.type = 'button';
+      cap.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (active) {
+        const chk = makeEl(doc, 'span', 'st-cp-nt-cap__icon');
+        chk.appendChild(createSvgIcon(doc, 'check', 11, 2.6));
+        cap.appendChild(chk);
+      }
+      cap.appendChild(makeEl(doc, 'span', '', `${info.label} ${info.count}`));
+      cap.addEventListener('click', () => {
+        safeCall(callbacks.onToggleNotesDeltaApp, { appId: info.appId, selected: !active });
+      });
+      capsules.appendChild(cap);
+    }
+    card.appendChild(capsules);
+
+    const focusWrap = makeEl(doc, 'div', 'st-cp-nt-focus-wrap');
+    const focusInput = makeEl(doc, 'input', 'st-cp-nt-focus-input');
+    focusInput.type = 'text';
+    focusInput.placeholder = '添加整理侧重点（选填）…';
+    focusInput.value = local.focusDraft !== null ? local.focusDraft : (notesState.focusDraft || '');
+    focusInput.addEventListener('input', () => {
+      local.focusDraft = focusInput.value;
+    });
+    focusInput.addEventListener('change', () => {
+      safeCall(callbacks.onUpdateNotesPrefs, { focusDraft: focusInput.value });
+    });
+    focusWrap.appendChild(focusInput);
+    card.appendChild(focusWrap);
+
+    const selectedCount = deltaReport.selectedUnarchivedCount || 0;
+    const genBtn = makeEl(doc, 'button', 'st-cp-nt-btn-primary');
+    genBtn.type = 'button';
+    genBtn.disabled = Boolean(isGenerating) || selectedCount <= 0;
+    if (isGenerating) {
+      genBtn.appendChild(createSvgIcon(doc, 'spinner', 15, 2.2, 'st-cp-nt-spin'));
+      genBtn.appendChild(makeEl(doc, 'span', '', '正在整理备忘录…'));
+    } else {
+      genBtn.appendChild(createSvgIcon(doc, 'sparkles', 13.5, 2));
+      genBtn.appendChild(makeEl(
+        doc,
+        'span',
+        '',
+        selectedCount > 0 ? `整理为备忘录（已选 ${selectedCount} 条）` : '请至少勾选一个应用'
+      ));
+    }
+    genBtn.addEventListener('click', () => {
+      const focusText = focusInput.value.trim();
+      local.focusDraft = null;
+      safeCall(callbacks.onGenerateNotesDigest, { focusText });
+    });
+    card.appendChild(genBtn);
+
+    return card;
+  }
+
+  function buildNoteRowNode(doc, item, currentStoryFloor) {
+    const row = makeEl(doc, 'article', 'st-cp-nt-row');
+
+    const openBtn = makeEl(doc, 'button', 'st-cp-nt-row-main');
+    openBtn.type = 'button';
+
+    const titleLine = makeEl(doc, 'div', 'st-cp-nt-row-title-line');
+    titleLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-title', item.title || '新建备忘录'));
+    const chev = makeEl(doc, 'span', 'st-cp-nt-row-chevron');
+    chev.appendChild(createSvgIcon(doc, 'chevronRight', 14, 2.2));
+    titleLine.appendChild(chev);
+    openBtn.appendChild(titleLine);
+
+    const subLine = makeEl(doc, 'div', 'st-cp-nt-row-sub');
+    subLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-date', formatShortNoteDate(item.updatedAt, item)));
+    subLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-snippet', formatCleanSingleLineSnippet(item.content)));
+    openBtn.appendChild(subLine);
+
+    openBtn.addEventListener('click', () => {
+      local.activeNoteId = item.id;
+      safeCall(callbacks.onSelectNote, { noteId: item.id });
+    });
+    row.appendChild(openBtn);
+
+    const footLine = makeEl(doc, 'div', 'st-cp-nt-row-foot');
+    const folderMeta = makeEl(doc, 'div', 'st-cp-nt-row-folder');
+    folderMeta.appendChild(createSvgIcon(doc, 'folder', 12, 1.9));
+    folderMeta.appendChild(makeEl(doc, 'span', '', formatFolderSourceCaption(item)));
+
+    const meta = statusPillMeta(item, currentStoryFloor);
+    const pill = makeEl(doc, 'button', `st-cp-nt-status-pill ${meta.cls}`);
+    pill.type = 'button';
+    pill.title = meta.title;
+    pill.appendChild(makeEl(doc, 'span', `st-cp-nt-status-dot ${meta.dotCls}`));
+    pill.appendChild(makeEl(doc, 'span', '', meta.label));
+    pill.addEventListener('click', (ev) => {
+      if (typeof ev?.stopPropagation === 'function') ev.stopPropagation();
+      safeCall(callbacks.onToggleNoteStatus, { noteId: item.id, status: meta.nextStatus });
+    });
+
+    footLine.appendChild(folderMeta);
+    footLine.appendChild(pill);
+    row.appendChild(footLine);
+
+    return row;
+  }
+
+  function buildNotesSectionBlock(doc, headingText, iconName, items, currentStoryFloor) {
+    const sec = makeEl(doc, 'section', 'st-cp-nt-section');
+    if (headingText) {
+      const head = makeEl(doc, 'div', 'st-cp-nt-section-head');
+      if (iconName) {
+        head.appendChild(createSvgIcon(doc, iconName, 12, 2.1));
+      }
+      head.appendChild(makeEl(doc, 'span', '', headingText));
+      sec.appendChild(head);
+    }
+    const groupCard = makeEl(doc, 'div', 'st-cp-nt-group-card');
+    for (const item of items) {
+      groupCard.appendChild(buildNoteRowNode(doc, item, currentStoryFloor));
+    }
+    sec.appendChild(groupCard);
+    return sec;
+  }
+
+  function buildListFragment(doc, notesState, deltaReport, isGenerating, currentStoryFloor = 0) {
     const frag = doc.createDocumentFragment();
-    const plusBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn');
-    plusBtn.type = 'button';
-    plusBtn.setAttribute('aria-label', '新建空白备忘录');
-    plusBtn.appendChild(createSvgIcon(doc, 'plus', 18, 2.2));
-    plusBtn.addEventListener('click', () => safeCall(callbacks.onCreateManualNote));
+
+    const moreBtn = makeEl(
+      doc,
+      'button',
+      `st-cp-nt-icon-btn${local.prefsExpanded ? ' is-active' : ''}`
+    );
+    moreBtn.type = 'button';
+    moreBtn.setAttribute('aria-label', '备忘录回传与提醒设置');
+    moreBtn.setAttribute('aria-expanded', local.prefsExpanded ? 'true' : 'false');
+    moreBtn.title = '回传与提醒设置';
+    moreBtn.appendChild(createSvgIcon(doc, 'moreCircle', 18.5, 1.85));
+
+    let prefsSheetEl = null;
+    moreBtn.addEventListener('click', () => {
+      local.prefsExpanded = !local.prefsExpanded;
+      moreBtn.classList.toggle('is-active', local.prefsExpanded);
+      moreBtn.setAttribute('aria-expanded', local.prefsExpanded ? 'true' : 'false');
+      if (prefsSheetEl) {
+        prefsSheetEl.hidden = !local.prefsExpanded;
+      }
+    });
 
     frag.appendChild(buildNavBar(doc, {
-      title: '备忘录',
+      backLabel: '主屏',
+      centerTitle: '',
       onBack: () => safeCall(callbacks.onBackHome),
-      rightButtons: [plusBtn],
+      rightButtons: [moreBtn],
+      isEditor: false,
     }));
 
     const scroll = makeEl(doc, 'div', 'st-cp-nt-scroll');
+
+    const titleRow = makeEl(doc, 'div', 'st-cp-nt-hero-head');
+    titleRow.appendChild(makeEl(doc, 'h1', 'st-cp-nt-large-title', '备忘录'));
+    if (notesState.injectionMode === 'legacy_auto') {
+      const modeBadge = makeEl(doc, 'button', 'st-cp-nt-legacy-chip', '旧版自动摘要');
+      modeBadge.type = 'button';
+      modeBadge.addEventListener('click', () => {
+        local.prefsExpanded = true;
+        if (prefsSheetEl) prefsSheetEl.hidden = false;
+      });
+      titleRow.appendChild(modeBadge);
+    }
+    scroll.appendChild(titleRow);
+
+    const searchWrap = makeEl(doc, 'div', 'st-cp-nt-search-wrap');
+    const sIcon = makeEl(doc, 'span', 'st-cp-nt-search-icon');
+    sIcon.appendChild(createSvgIcon(doc, 'search', 13.5, 2));
+    const searchInput = makeEl(doc, 'input', 'st-cp-nt-search');
+    searchInput.type = 'text';
+    searchInput.setAttribute('inputmode', 'search');
+    searchInput.setAttribute('aria-label', '搜索备忘录');
+    searchInput.placeholder = '搜索';
+    searchInput.value = local.searchQuery;
+
+    const clearBtn = makeEl(doc, 'button', 'st-cp-nt-search-clear');
+    clearBtn.type = 'button';
+    clearBtn.setAttribute('aria-label', '清空搜索词');
+    clearBtn.hidden = !local.searchQuery;
+    clearBtn.appendChild(createSvgIcon(doc, 'clearCircle', 16, 1.8));
+
+    searchWrap.appendChild(sIcon);
+    searchWrap.appendChild(searchInput);
+    searchWrap.appendChild(clearBtn);
+    scroll.appendChild(searchWrap);
+
+    prefsSheetEl = buildPrefsSheet(doc, notesState);
+    scroll.appendChild(prefsSheetEl);
+
     if (notesState.lastError) {
       scroll.appendChild(makeEl(doc, 'div', 'st-cp-nt-error', notesState.lastError));
     }
-    scroll.appendChild(buildDeltaCard(doc, notesState, deltaReport, isGenerating));
 
-    const toolbar = makeEl(doc, 'div', 'st-cp-nt-toolbar');
-    const searchWrap = makeEl(doc, 'div', 'st-cp-nt-search-wrap');
-    const sIcon = makeEl(doc, 'span', 'st-cp-nt-search-icon');
-    sIcon.appendChild(createSvgIcon(doc, 'search', 14, 2));
-    const searchInput = makeEl(doc, 'input', 'st-cp-nt-search');
-    searchInput.type = 'search';
-    searchInput.placeholder = '搜索备忘录标题或内容';
-    searchInput.value = local.searchQuery;
-    searchWrap.appendChild(sIcon);
-    searchWrap.appendChild(searchInput);
+    scroll.appendChild(buildDeltaSection(doc, notesState, deltaReport, isGenerating));
 
-    const newBtn = makeEl(doc, 'button', 'st-cp-nt-new-btn', '+ 新建空白备忘录');
-    newBtn.type = 'button';
-    newBtn.addEventListener('click', () => safeCall(callbacks.onCreateManualNote));
+    const listHost = makeEl(doc, 'div', 'st-cp-nt-list-host');
+    const countLabelEl = makeEl(doc, 'div', 'st-cp-nt-tabbar-count');
 
-    toolbar.appendChild(searchWrap);
-    toolbar.appendChild(newBtn);
-    scroll.appendChild(toolbar);
-
-    const listEl = makeEl(doc, 'div', 'st-cp-nt-list');
     const populateList = () => {
       const q = local.searchQuery.trim().toLowerCase();
+      clearBtn.hidden = local.searchQuery.length === 0;
       const filtered = notesState.items.filter((it) => {
         if (!q) return true;
         return `${it.title || ''}\n${it.content || ''}`.toLowerCase().includes(q);
       });
 
-      const nodes = [];
+      const totalCount = notesState.items.length;
+      const queuedTotal = notesState.items.filter((it) => it.status === 'queued').length;
+      if (q) {
+        countLabelEl.textContent = `找到 ${filtered.length} 个备忘录`;
+      } else if (totalCount === 0) {
+        countLabelEl.textContent = '无备忘录';
+      } else if (queuedTotal > 0) {
+        countLabelEl.textContent = `${totalCount} 个备忘录 · ${queuedTotal} 条待带入`;
+      } else {
+        countLabelEl.textContent = `${totalCount} 个备忘录`;
+      }
+
+      const sections = [];
       if (filtered.length === 0) {
-        nodes.push(makeEl(
+        const emptyBox = makeEl(doc, 'div', 'st-cp-nt-empty');
+        emptyBox.appendChild(makeEl(
           doc,
           'div',
-          'st-cp-nt-empty',
-          q ? '没有匹配搜索词的备忘录' : '还没有备忘录，先总结本段动态或手写一条吧。'
+          'st-cp-nt-empty__title',
+          q ? '无结果' : '暂无备忘录'
         ));
+        emptyBox.appendChild(makeEl(
+          doc,
+          'div',
+          'st-cp-nt-empty__sub',
+          q ? '换个关键词试试。' : '在上方一键总结手机新动态，或点右下角手写新备忘录。'
+        ));
+        sections.push(emptyBox);
+      } else if (q) {
+        sections.push(buildNotesSectionBlock(doc, '最佳匹配', '', filtered, currentStoryFloor));
       } else {
-        for (const item of filtered) {
-          const card = makeEl(doc, 'article', 'st-cp-nt-item');
-          const top = makeEl(doc, 'div', 'st-cp-nt-item-top');
-          const openBtn = makeEl(doc, 'button', 'st-cp-nt-item-open');
-          openBtn.type = 'button';
-          openBtn.appendChild(makeEl(doc, 'div', 'st-cp-nt-item-title', item.title || '无标题备忘录'));
-          openBtn.appendChild(makeEl(doc, 'div', 'st-cp-nt-item-preview', (item.content || '').trim() || '（空白正文）'));
-          openBtn.addEventListener('click', () => {
-            local.activeNoteId = item.id;
-            safeCall(callbacks.onSelectNote, { noteId: item.id });
-          });
-          top.appendChild(openBtn);
-          card.appendChild(top);
-
-          const foot = makeEl(doc, 'div', 'st-cp-nt-item-foot');
-          const tags = makeEl(doc, 'div', 'st-cp-nt-tags');
-          for (const appId of item.includedApps || []) {
-            tags.appendChild(makeEl(doc, 'span', 'st-cp-nt-tag', APP_LABEL_MAP[appId] || appId));
-          }
-          if (tags.childNodes.length === 0) {
-            tags.appendChild(makeEl(doc, 'span', 'st-cp-nt-tag', '手写'));
-          }
-
-          const meta = statusPillMeta(item);
-          const pill = makeEl(doc, 'button', `st-cp-nt-status-pill ${meta.cls}`, meta.label);
-          pill.type = 'button';
-          pill.title = meta.title;
-          pill.addEventListener('click', (ev) => {
-            if (typeof ev?.stopPropagation === 'function') ev.stopPropagation();
-            safeCall(callbacks.onToggleNoteStatus, { noteId: item.id, status: meta.nextStatus });
-          });
-
-          foot.appendChild(tags);
-          foot.appendChild(pill);
-          card.appendChild(foot);
-          nodes.push(card);
+        const activeItems = filtered.filter((it) => it.status === 'queued');
+        const otherItems = filtered.filter((it) => it.status !== 'queued');
+        if (activeItems.length > 0 && otherItems.length > 0) {
+          sections.push(buildNotesSectionBlock(doc, '置顶 · 待带入正戏', 'pin', activeItems, currentStoryFloor));
+          sections.push(buildNotesSectionBlock(doc, '备忘录', '', otherItems, currentStoryFloor));
+        } else if (activeItems.length > 0) {
+          sections.push(buildNotesSectionBlock(doc, '待带入正戏', 'pin', activeItems, currentStoryFloor));
+        } else {
+          sections.push(buildNotesSectionBlock(doc, '备忘录', '', otherItems, currentStoryFloor));
         }
       }
-      listEl.replaceChildren(...nodes);
+      listHost.replaceChildren(...sections);
     };
 
+    clearBtn.addEventListener('click', () => {
+      local.searchQuery = '';
+      local.searchComposing = false;
+      searchInput.value = '';
+      populateList();
+      if (typeof searchInput.focus === 'function') searchInput.focus();
+    });
     searchInput.addEventListener('compositionstart', () => {
       local.searchComposing = true;
     });
@@ -472,13 +718,30 @@ export function createNotesSubApp(callbacks = {}) {
     });
 
     populateList();
-    scroll.appendChild(listEl);
-    scroll.appendChild(buildPrefsSection(doc, notesState));
+    scroll.appendChild(listHost);
     frag.appendChild(scroll);
+
+    const tabbar = makeEl(doc, 'footer', 'st-cp-nt-tabbar');
+    const leftSpacer = makeEl(doc, 'div', 'st-cp-nt-tabbar-slot');
+    const composeBtn = makeEl(doc, 'button', 'st-cp-nt-compose-btn');
+    composeBtn.type = 'button';
+    composeBtn.setAttribute('aria-label', '新建空白备忘录');
+    composeBtn.title = '新建空白备忘录';
+    composeBtn.appendChild(createSvgIcon(doc, 'compose', 18.5, 1.85));
+    composeBtn.addEventListener('click', () => safeCall(callbacks.onCreateManualNote));
+
+    const rightSlot = makeEl(doc, 'div', 'st-cp-nt-tabbar-slot st-cp-nt-tabbar-slot--end');
+    rightSlot.appendChild(composeBtn);
+
+    tabbar.appendChild(leftSpacer);
+    tabbar.appendChild(countLabelEl);
+    tabbar.appendChild(rightSlot);
+    frag.appendChild(tabbar);
+
     return frag;
   }
 
-  function buildEditorFragment(doc, notesState, item, isGenerating) {
+  function buildEditorFragment(doc, notesState, item, isGenerating, currentStoryFloor = 0) {
     const frag = doc.createDocumentFragment();
     const rightBtns = [];
 
@@ -486,9 +749,9 @@ export function createNotesSubApp(callbacks = {}) {
       const regenBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn');
       regenBtn.type = 'button';
       regenBtn.disabled = Boolean(isGenerating);
-      regenBtn.setAttribute('aria-label', '重新总结');
-      regenBtn.appendChild(createSvgIcon(doc, 'refresh', 15, 2));
-      regenBtn.appendChild(makeEl(doc, 'span', '', '重总结'));
+      regenBtn.setAttribute('aria-label', '重新用 AI 总结');
+      regenBtn.title = '重新总结此篇备忘录';
+      regenBtn.appendChild(createSvgIcon(doc, isGenerating ? 'spinner' : 'refresh', 15.5, 1.95, isGenerating ? 'st-cp-nt-spin' : ''));
       regenBtn.addEventListener('click', () => {
         safeCall(callbacks.onRegenerateNoteDigest, { noteId: item.id });
       });
@@ -498,21 +761,31 @@ export function createNotesSubApp(callbacks = {}) {
     const delBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn st-cp-nt-icon-btn--danger');
     delBtn.type = 'button';
     delBtn.setAttribute('aria-label', '删除备忘录');
-    delBtn.appendChild(createSvgIcon(doc, 'trash', 15, 2));
-    delBtn.appendChild(makeEl(doc, 'span', '', '删除'));
+    delBtn.title = '删除此篇备忘录';
+    delBtn.appendChild(createSvgIcon(doc, 'trash', 15.5, 1.9));
     delBtn.addEventListener('click', () => {
       local.activeNoteId = '';
       safeCall(callbacks.onDeleteNoteItem, { noteId: item.id });
     });
     rightBtns.push(delBtn);
 
+    const doneBtn = makeEl(doc, 'button', 'st-cp-nt-done-btn', '完成');
+    doneBtn.type = 'button';
+    doneBtn.addEventListener('click', () => {
+      local.activeNoteId = '';
+      safeCall(callbacks.onSelectNote, { noteId: '' });
+    });
+    rightBtns.push(doneBtn);
+
     frag.appendChild(buildNavBar(doc, {
-      title: isGenerating ? '正在重总结…' : '编辑备忘录',
+      backLabel: '备忘录',
+      centerTitle: isGenerating ? '正在重新整理…' : '',
       onBack: () => {
         local.activeNoteId = '';
         safeCall(callbacks.onSelectNote, { noteId: '' });
       },
       rightButtons: rightBtns,
+      isEditor: true,
     }));
 
     const scroll = makeEl(doc, 'div', 'st-cp-nt-editor-scroll');
@@ -520,25 +793,38 @@ export function createNotesSubApp(callbacks = {}) {
       scroll.appendChild(makeEl(doc, 'div', 'st-cp-nt-error', notesState.lastError));
     }
 
-    const metaRow = makeEl(doc, 'div', 'st-cp-nt-editor-meta');
+    const stampParts = [];
+    const timeStr = formatFullNoteTimestamp(item.updatedAt || item.createdAt);
+    if (timeStr) stampParts.push(timeStr);
     const floorLabel = item.floorEnd > 0
       ? (item.floorStart > 0 && item.floorEnd > item.floorStart
         ? `第 ${item.floorStart}～${item.floorEnd} 楼间隙`
         : `第 ${item.floorEnd} 楼后`)
       : '开局期间';
-    metaRow.appendChild(makeEl(doc, 'span', '', floorLabel));
+    stampParts.push(floorLabel);
     if (item.status === 'synced' && item.syncedAtFloor !== null) {
-      metaRow.appendChild(makeEl(doc, 'span', '', `· 已同步至 #${item.syncedAtFloor} 楼`));
+      stampParts.push(`已同步至 #${item.syncedAtFloor} 楼`);
+    } else if (item.status === 'queued' && item.targetStoryFloor !== null && currentStoryFloor >= item.targetStoryFloor) {
+      stampParts.push(`已带入 #${item.targetStoryFloor} 楼（原地重刷仍保留）`);
     }
-    scroll.appendChild(metaRow);
+    scroll.appendChild(makeEl(doc, 'div', 'st-cp-nt-editor-stamp', stampParts.join(' · ')));
 
     const titleInput = makeEl(doc, 'input', 'st-cp-nt-editor-title');
     titleInput.type = 'text';
-    titleInput.placeholder = '备忘录标题';
+    titleInput.placeholder = '标题';
     titleInput.value = item.title || '';
 
+    const appList = Array.isArray(item.includedApps) ? item.includedApps : [];
+    let sourceRow = null;
+    if (appList.length > 0) {
+      sourceRow = makeEl(doc, 'div', 'st-cp-nt-editor-sources');
+      for (const appId of appList) {
+        sourceRow.appendChild(makeEl(doc, 'span', 'st-cp-nt-editor-tag', `#${APP_LABEL_MAP[appId] || appId}`));
+      }
+    }
+
     const bodyArea = makeEl(doc, 'textarea', 'st-cp-nt-editor-body');
-    bodyArea.placeholder = '输入纯文本纪要（将按此文本带入下一层正戏）…';
+    bodyArea.placeholder = '轻点输入备忘录内容（勾选带入后将按纯文本注入下一层正戏）…';
     bodyArea.value = item.content || '';
 
     const emitEdit = () => {
@@ -552,20 +838,27 @@ export function createNotesSubApp(callbacks = {}) {
     bodyArea.addEventListener('input', emitEdit);
 
     scroll.appendChild(titleInput);
+    if (sourceRow) scroll.appendChild(sourceRow);
     scroll.appendChild(bodyArea);
     frag.appendChild(scroll);
 
     const foot = makeEl(doc, 'footer', 'st-cp-nt-editor-foot');
     const seg = makeEl(doc, 'div', 'st-cp-nt-seg');
+
     const isQueued = item.status === 'queued';
+    const queueLabel =
+      isQueued && item.targetStoryFloor !== null && currentStoryFloor >= item.targetStoryFloor
+        ? `已带入 #${item.targetStoryFloor} 楼`
+        : '带入下一层正戏';
     const queueBtn = makeEl(
       doc,
       'button',
-      `st-cp-nt-seg-btn${isQueued ? ' is-active' : ''}`,
-      '🟡 带入下一层正戏'
+      `st-cp-nt-seg-btn${isQueued ? ' is-active' : ''}`
     );
     queueBtn.type = 'button';
     queueBtn.setAttribute('aria-pressed', isQueued ? 'true' : 'false');
+    queueBtn.appendChild(makeEl(doc, 'span', `st-cp-nt-status-dot ${isQueued && item.targetStoryFloor !== null && currentStoryFloor >= item.targetStoryFloor ? 'is-synced' : 'is-queued'}`));
+    queueBtn.appendChild(makeEl(doc, 'span', '', queueLabel));
     queueBtn.addEventListener('click', () => {
       safeCall(callbacks.onToggleNoteStatus, { noteId: item.id, status: 'queued' });
     });
@@ -574,11 +867,12 @@ export function createNotesSubApp(callbacks = {}) {
     const holdBtn = makeEl(
       doc,
       'button',
-      `st-cp-nt-seg-btn st-cp-nt-seg-btn--hold${isHold ? ' is-active' : ''}`,
-      '⚪ 仅留存在小手机'
+      `st-cp-nt-seg-btn st-cp-nt-seg-btn--hold${isHold ? ' is-active' : ''}`
     );
     holdBtn.type = 'button';
     holdBtn.setAttribute('aria-pressed', isHold ? 'true' : 'false');
+    holdBtn.appendChild(makeEl(doc, 'span', 'st-cp-nt-status-dot is-hold'));
+    holdBtn.appendChild(makeEl(doc, 'span', '', '仅留存小手机'));
     holdBtn.addEventListener('click', () => {
       safeCall(callbacks.onToggleNoteStatus, { noteId: item.id, status: 'hold' });
     });
@@ -600,6 +894,7 @@ export function createNotesSubApp(callbacks = {}) {
     const notesState = resolveEffectiveState(vm);
     const deltaReport = resolveDeltaReport(vm, notesState);
     const isGenerating = Boolean(vm?.isGenerating);
+    const currentStoryFloor = Number(vm?.currentStoryFloor ?? vm?.lastFloorIdx ?? 0) || 0;
     const effectiveActiveId = notesState.activeNoteId || local.activeNoteId || '';
     const activeItem = effectiveActiveId
       ? notesState.items.find((it) => it.id === effectiveActiveId) || null
@@ -607,10 +902,10 @@ export function createNotesSubApp(callbacks = {}) {
 
     if (activeItem) {
       rootEl.dataset.ntView = 'editor';
-      rootEl.replaceChildren(buildEditorFragment(doc, notesState, activeItem, isGenerating));
+      rootEl.replaceChildren(buildEditorFragment(doc, notesState, activeItem, isGenerating, currentStoryFloor));
     } else {
       rootEl.dataset.ntView = 'list';
-      rootEl.replaceChildren(buildListFragment(doc, notesState, deltaReport, isGenerating));
+      rootEl.replaceChildren(buildListFragment(doc, notesState, deltaReport, isGenerating, currentStoryFloor));
     }
     return rootEl;
   }

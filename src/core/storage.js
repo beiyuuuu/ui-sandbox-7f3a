@@ -3404,6 +3404,8 @@ export function summarizeChatStateCounts(chatState) {
     }
   }
 
+  const notesCount = Array.isArray(apps.notes?.items) ? apps.notes.items.length : 0;
+
   const totalItems =
     weiboPosts
     + weiboHotSearches
@@ -3415,7 +3417,8 @@ export function summarizeChatStateCounts(chatState) {
     + liveItems
     + xPosts
     + contactsCount
-    + aiMessages;
+    + aiMessages
+    + notesCount;
 
   return {
     weiboPosts,
@@ -3429,6 +3432,7 @@ export function summarizeChatStateCounts(chatState) {
     xPosts,
     contactsCount,
     aiMessages,
+    notesCount,
     totalItems,
   };
 }

@@ -56,6 +56,7 @@ export function createCyberPhoneUI(callbacks) {
     ['x', 'X'],
     ['contacts', '通讯录'],
     ['ai', 'AI 助手'],
+    ['notes', '备忘录'],
   ];
   const WB_APP_IDS = WB_APPS.map(([id]) => id);
   const PRESET_SCOPES = [
@@ -484,6 +485,7 @@ export function createCyberPhoneUI(callbacks) {
         wechat: wechatNorm,
         contacts: contactsNorm,
         ai: aiNorm,
+        notes: notesNorm,
       }),
       hostWorldbooks: normHostWorldbooks(r.hostWorldbooks),
       appWorldbooks: normAppWorldbooks(r.appWorldbooks),
@@ -507,6 +509,7 @@ export function createCyberPhoneUI(callbacks) {
         xPosts: n('xPosts'),
         contactsCount: n('contactsCount'),
         aiMessages: n('aiMessages'),
+        notesCount: n('notesCount'),
         totalItems: n('totalItems'),
       };
     }
@@ -522,7 +525,8 @@ export function createCyberPhoneUI(callbacks) {
     const xPosts = arr(appsNorm.x.posts).length;
     const contactsCount = arr(appsNorm.contacts.entries).length;
     const aiMessages = arr(appsNorm.ai.threads).reduce((acc, t) => acc + arr(t.messages).length, 0);
-    const totalItems = weiboPosts + weiboHotSearches + wechatMoments + imessageMessages + forumPosts + facebookPosts + liveItems + xPosts + contactsCount + aiMessages;
+    const notesCount = arr(appsNorm.notes && appsNorm.notes.items).length;
+    const totalItems = weiboPosts + weiboHotSearches + wechatMoments + imessageMessages + forumPosts + facebookPosts + liveItems + xPosts + contactsCount + aiMessages + notesCount;
     return {
       weiboPosts,
       weiboHotSearches,
@@ -535,6 +539,7 @@ export function createCyberPhoneUI(callbacks) {
       xPosts,
       contactsCount,
       aiMessages,
+      notesCount,
       totalItems,
     };
   }
@@ -4276,17 +4281,7 @@ export function createCyberPhoneUI(callbacks) {
     if (!sh.customMode && sh.recipient === AI_SHARE_RECIPIENT) {
       const aiBrandKey = vm.desktop.aiBrand === 'gemini' ? 'gemini' : 'chatgpt';
       const aiBrandName = aiBrandKey === 'gemini' ? 'Gemini' : 'ChatGPT';
-      const snippetLines = str(sh.item.snippet || '分享了一条动态')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const quotedBody = snippetLines.length
-        ? snippetLines.map((line) => `> ${line}`).join('\n')
-        : '> 分享了一条动态';
       const cleanNote = str(sh.note).trim();
-      const formattedDraft = cleanNote
-        ? `> [转发自 ${sh.item.appLabel} · ${sh.item.author}]\n${quotedBody}\n\n${cleanNote}`
-        : `> [转发自 ${sh.item.appLabel} · ${sh.item.author}]\n${quotedBody}\n\n`;
 
       ui.shareSheet = null;
       if (vm.ai) {
@@ -4300,7 +4295,13 @@ export function createCyberPhoneUI(callbacks) {
         }
       }
       emit('onEnsureAiUserThread');
-      aiSubApp.prefillDraft(formattedDraft, { focus: true });
+      aiSubApp.setSharedQuote({
+        appLabel: str(sh.item.appLabel).trim() || '分享',
+        author: str(sh.item.author).trim(),
+        snippet: str(sh.item.snippet || '分享了一条动态'),
+        note: cleanNote,
+        focus: true,
+      });
       switchScreen('ai');
       try {
         const aiInp = findFocusKey('composer-input', 'data-ai-focus');
@@ -8255,6 +8256,7 @@ export function createCyberPhoneUI(callbacks) {
     if ((num(s.xPosts) || 0) > 0) parts.push(`X ${s.xPosts}`);
     if ((num(s.contactsCount) || 0) > 0) parts.push(`通讯录 ${s.contactsCount}`);
     if ((num(s.aiMessages) || 0) > 0) parts.push(`AI ${s.aiMessages}`);
+    if ((num(s.notesCount) || 0) > 0) parts.push(`备忘录 ${s.notesCount}`);
     return parts.length
       ? `当前聊天存档：共 ${total} 条数据（${parts.join(' · ')}）`
       : `当前聊天存档：共 ${total} 条数据`;

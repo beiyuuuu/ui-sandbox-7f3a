@@ -128,7 +128,7 @@ function sanitizeEntry(raw, fallbackIndex = 0) {
   const uid = clampString(String(raw.uid ?? raw.id ?? identifier ?? `entry_${fallbackIndex}`), 80, `entry_${fallbackIndex}`);
   const name = clampString(
     redactSecretStrings(raw.name || raw.comment || identifier || `条目 ${fallbackIndex + 1}`),
-    100,
+    180,
     `条目 ${fallbackIndex + 1}`
   );
   const role = sanitizeRole(raw.role);

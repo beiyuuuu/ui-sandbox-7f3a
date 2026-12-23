@@ -438,18 +438,23 @@ function readLocalFileAsText(file) {
   });
 }
 
-function splitLeadingForwardedQuote(rawText) {
+export function splitLeadingForwardedQuote(rawText) {
   const normalized = String(rawText ?? '').replace(/\r\n?/g, '\n');
-  const match = /^>\s*\[转发自\s+([^\]·]+?)(?:\s*·\s*([^\]]+))?\][ \t]*(?:\n((?:>.*(?:\n|$))*))?/.exec(
+  const match = /^>\s*\[转发自\s+([^\n]+)\][ \t]*(?:\n((?:>.*(?:\n|$))*))?/.exec(
     normalized
   );
   if (!match) {
     return { quote: null, restText: normalized };
   }
-  const appLabel = String(match[1] || '').trim();
-  const author = String(match[2] || '').trim();
+  const rawMeta = String(match[1] || '').trim();
+  const sepIdx = rawMeta.indexOf('·');
+  const appLabel = (sepIdx >= 0 ? rawMeta.slice(0, sepIdx) : rawMeta).trim();
+  const author = (sepIdx >= 0 ? rawMeta.slice(sepIdx + 1) : '').trim();
+  if (!appLabel) {
+    return { quote: null, restText: normalized };
+  }
   const header = author ? `转发自 ${appLabel} · ${author}` : `转发自 ${appLabel}`;
-  const rawBody = String(match[3] || '');
+  const rawBody = String(match[2] || '');
   const bodyLines = rawBody.split('\n');
   if (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '') {
     bodyLines.pop();
@@ -472,11 +477,13 @@ function splitLeadingForwardedQuote(rawText) {
 
 function formatForwardedQuoteMarkdown(quote) {
   if (!quote || !quote.header) return '';
+  const cleanHeader = String(quote.header).replace(/[\r\n]+/g, ' ').trim();
+  if (!cleanHeader) return '';
   const bodyLines = String(quote.body || '')
     .split(/\r?\n/)
     .map((line) => `> ${line}`)
     .join('\n');
-  return bodyLines ? `> [${quote.header}]\n${bodyLines}` : `> [${quote.header}]`;
+  return bodyLines ? `> [${cleanHeader}]\n${bodyLines}` : `> [${cleanHeader}]`;
 }
 
 export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
@@ -713,8 +720,8 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
   }
 
   function setSharedQuote({ appLabel = '', author = '', snippet = '', note = '', focus = true, clearSkill = false } = {}) {
-    const cleanApp = String(appLabel || '').trim() || '分享';
-    const cleanAuthor = String(author || '').trim();
+    const cleanApp = String(appLabel || '').replace(/[\r\n]+/g, ' ').trim() || '分享';
+    const cleanAuthor = String(author || '').replace(/[\r\n]+/g, ' ').trim();
     const header = cleanAuthor ? `转发自 ${cleanApp} · ${cleanAuthor}` : `转发自 ${cleanApp}`;
     const body = String(snippet ?? '')
       .replace(/\r\n?/g, '\n')

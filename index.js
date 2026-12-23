@@ -295,6 +295,7 @@ const runtimeState = {
   },
   lastPromptTrace: null,
   lastFinalizedMeta: null,
+  activeHostGenType: '',
 };
 
 function getHostContext() {
@@ -398,7 +399,11 @@ function buildViewModel() {
   const mainDigest = enabled && injectEnabled
     ? (notesMode === 'legacy_auto'
         ? buildPublicDigest(runtimeState.chatState, { charName, userName })
-        : buildCuratedNotesMainChatInjection(notesState, { currentLastFloorIdx: currentStoryFloor, charName }))
+        : buildCuratedNotesMainChatInjection(notesState, {
+            currentLastFloorIdx: currentStoryFloor,
+            charName,
+            generationType: runtimeState.activeHostGenType,
+          }))
     : '';
 
   return {
@@ -754,6 +759,7 @@ function syncExtensionPrompt() {
     : buildCuratedNotesMainChatInjection(notesState, {
         currentLastFloorIdx: getCurrentLastFloorIdx(context),
         charName,
+        generationType: runtimeState.activeHostGenType,
       });
   context.setExtensionPrompt(PROMPT_KEY, digest, position, depth);
 }
@@ -5320,6 +5326,7 @@ function attachHostEvents(context) {
 
   subscribe(eventTypes.CHAT_CHANGED, () => {
     const ctx = getHostContext();
+    runtimeState.activeHostGenType = '';
     runtimeState.chatState = loadChatState(ctx);
     runtimeState.statusBanner = null;
     syncExtensionPrompt();
@@ -5342,6 +5349,7 @@ function attachHostEvents(context) {
   subscribe(eventTypes.MESSAGE_RECEIVED, (messageId) => {
     processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
     if (!runtimeState.isGenerating) {
+      runtimeState.activeHostGenType = '';
       const ctx = getHostContext();
       const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
         currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
@@ -5350,9 +5358,9 @@ function attachHostEvents(context) {
       if (rec.changed) {
         runtimeState.chatState.apps.notes = rec.state;
         saveChatState(ctx, runtimeState.chatState);
-        syncExtensionPrompt();
-        renderAll();
       }
+      syncExtensionPrompt();
+      renderAll();
     }
     hideAllVisibleWeiboMarkup();
   });
@@ -5440,11 +5448,17 @@ function attachHostEvents(context) {
     }
   });
 
-  subscribe(eventTypes.GENERATION_STARTED, () => {
-    if (!runtimeState.isGenerating) {
+  subscribe(eventTypes.GENERATION_STARTED, (type, _option, dryRun) => {
+    if (runtimeState.isGenerating) return;
+    if (dryRun === true) return;
+    const genType = typeof type === 'string' && type.trim() ? type.trim().toLowerCase() : 'normal';
+    runtimeState.activeHostGenType = genType;
+    if (genType !== 'quiet' && genType !== 'impersonate' && genType !== 'continue') {
       const ctx = getHostContext();
       const bound = bindQueuedNotesOnGenerationStart(runtimeState.chatState.apps?.notes, {
         currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+        generationType: genType,
+        dryRun: false,
       });
       if (bound.changed) {
         runtimeState.chatState.apps.notes = bound.state;
@@ -5455,10 +5469,20 @@ function attachHostEvents(context) {
   });
 
   subscribe(eventTypes.GENERATION_ENDED, () => {
+    if (!runtimeState.isGenerating && runtimeState.activeHostGenType) {
+      runtimeState.activeHostGenType = '';
+      syncExtensionPrompt();
+      renderAll();
+    }
     hideAllVisibleWeiboMarkup();
   });
 
   subscribe(eventTypes.GENERATION_STOPPED, () => {
+    if (!runtimeState.isGenerating && runtimeState.activeHostGenType) {
+      runtimeState.activeHostGenType = '';
+      syncExtensionPrompt();
+      renderAll();
+    }
     hideAllVisibleWeiboMarkup();
   });
 }

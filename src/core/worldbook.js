@@ -1,4 +1,4 @@
-export const SUPPORTED_APP_IDS = ['weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai'];
+export const SUPPORTED_APP_IDS = ['weibo', 'wechat', 'imessage', 'facebook', 'forum', 'live', 'x', 'contacts', 'ai', 'notes'];
 export const WORLDBOOK_SETTINGS_KEY = 'st_cyber_phone_worldbooks';
 export const LOCAL_WORLDBOOK_KEY = 'st_cyber_phone_wb_v1';
 export const HOST_WORLDBOOK_SETTINGS_KEY = 'st_cyber_phone_host_wb';

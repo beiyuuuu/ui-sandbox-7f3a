@@ -1546,7 +1546,7 @@ const BUILTIN_PRESET_DEFINITIONS = {
       {
         "uid": "cp_notes_time_sniffer",
         "identifier": "cp_notes_time_sniffer",
-        "name": "③ [时空嗅探·插口] 主对话楼层与故事内时间坐标 ({{cp_notes_floor_span}} / {{cp_horae_state}} / {{cp_baibai_state}} / {{cp",
+        "name": "③ [时空嗅探·插口] 主对话楼层与故事内时间坐标 ({{cp_notes_floor_span}} / {{cp_horae_state}} / {{cp_baibai_state}} / {{cp_history::2}})",
         "role": "system",
         "position": "before",
         "enabled": true,

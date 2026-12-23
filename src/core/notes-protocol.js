@@ -1323,12 +1323,28 @@ export function setNotesPrefsState(
   return next;
 }
 
+const NON_STORY_GEN_TYPES = new Set(['quiet', 'impersonate', 'continue']);
+
 /**
- * Locks `targetStoryFloor = currentLastFloorIdx + 1` on queued notes when main story generation starts.
+ * Locks `targetStoryFloor` on queued notes when a real main-story generation starts:
+ * - Skips `dryRun === true` and background/non-turn types (`quiet`, `impersonate`, `continue`).
+ * - `swipe` re-rolls `currentLastFloorIdx` in place (`target = currentLastFloorIdx`).
+ * - Normal / regenerate generations produce a new AI floor at `currentLastFloorIdx + 1`.
  */
-export function bindQueuedNotesOnGenerationStart(notesState, { currentLastFloorIdx = 0 } = {}) {
+export function bindQueuedNotesOnGenerationStart(
+  notesState,
+  { currentLastFloorIdx = 0, generationType = 'normal', dryRun = false } = {}
+) {
   const next = normalizeNotesState(notesState);
-  const target = clampFloor(currentLastFloorIdx, 0) + 1;
+  if (dryRun === true) {
+    return { state: next, changed: false };
+  }
+  const genType = String(generationType || 'normal').trim().toLowerCase();
+  if (NON_STORY_GEN_TYPES.has(genType)) {
+    return { state: next, changed: false };
+  }
+  const baseFloor = clampFloor(currentLastFloorIdx, 0);
+  const target = genType === 'swipe' ? baseFloor : baseFloor + 1;
   let changed = false;
   next.items = next.items.map((item) => {
     if (item.status === 'queued' && item.targetStoryFloor === null) {
@@ -1343,7 +1359,7 @@ export function bindQueuedNotesOnGenerationStart(notesState, { currentLastFloorI
 /**
  * Reconciles Swipe-safe floor binding lifecycle on story floor events:
  * - `message_deleted`: reverts synced notes whose `syncedAtFloor > lastIdx` back to `queued` (unlocked),
- *   and unlocks queued notes whose `targetStoryFloor - 1 > lastIdx`.
+ *   and unlocks queued notes whose `targetStoryFloor > lastIdx`.
  * - `message_received`: locks `targetStoryFloor = lastIdx` on unlocked queued notes.
  * - Archival: transitions queued notes to `synced` ONLY when `lastIdx > targetStoryFloor`.
  */
@@ -1365,7 +1381,7 @@ export function reconcileNotesWithStoryFloor(notesState, { currentLastFloorIdx =
           syncedAtFloor: null,
         };
       }
-      if (cur.status === 'queued' && cur.targetStoryFloor !== null && lastIdx < cur.targetStoryFloor - 1) {
+      if (cur.status === 'queued' && cur.targetStoryFloor !== null && lastIdx < cur.targetStoryFloor) {
         changed = true;
         return {
           ...cur,
@@ -1397,17 +1413,31 @@ export function reconcileNotesWithStoryFloor(notesState, { currentLastFloorIdx =
 
 /**
  * Returns active `queued` notes eligible for main-chat prompt injection, sorted chronologically.
+ * - Never injects into `quiet`, `impersonate`, or `continue` generations.
+ * - Once `lastIdx === item.targetStoryFloor` (AI reply already landed on that floor),
+ *   only re-injects when `generationType === 'swipe'` on that exact floor.
  */
-export function getActiveQueuedNotesForInjection(notesState, { currentLastFloorIdx = 0 } = {}) {
+export function getActiveQueuedNotesForInjection(
+  notesState,
+  { currentLastFloorIdx = 0, generationType = '' } = {}
+) {
   const normalized = normalizeNotesState(notesState);
+  const genType = String(generationType || '').trim().toLowerCase();
+  if (NON_STORY_GEN_TYPES.has(genType)) {
+    return [];
+  }
   const lastIdx = clampFloor(currentLastFloorIdx, 0);
   return normalized.items
     .map((item, idx) => ({ item, idx }))
-    .filter(({ item }) => (
-      item.status === 'queued'
-      && (item.targetStoryFloor === null || lastIdx <= item.targetStoryFloor)
-      && item.content.trim().length > 0
-    ))
+    .filter(({ item }) => {
+      if (item.status !== 'queued' || item.content.trim().length === 0) return false;
+      if (item.targetStoryFloor === null) return true;
+      if (lastIdx < item.targetStoryFloor) return true;
+      if (lastIdx === item.targetStoryFloor) {
+        return genType === 'swipe';
+      }
+      return false;
+    })
     .sort((a, b) => (a.item.createdAt - b.item.createdAt) || (a.idx - b.idx))
     .map(({ item }) => item);
 }
@@ -1416,8 +1446,11 @@ export function getActiveQueuedNotesForInjection(notesState, { currentLastFloorI
  * Builds the exact anti-omniscience prompt block for `syncExtensionPrompt()` when `injectionMode === 'notes_curated'`.
  * Returns `''` when there are 0 eligible notes (zero tokens).
  */
-export function buildCuratedNotesMainChatInjection(notesState, { currentLastFloorIdx = 0, charName = '角色' } = {}) {
-  const active = getActiveQueuedNotesForInjection(notesState, { currentLastFloorIdx });
+export function buildCuratedNotesMainChatInjection(
+  notesState,
+  { currentLastFloorIdx = 0, charName = '角色', generationType = '' } = {}
+) {
+  const active = getActiveQueuedNotesForInjection(notesState, { currentLastFloorIdx, generationType });
   if (active.length === 0) return '';
 
   const safeChar = cleanLine(charName, 48) || '角色';

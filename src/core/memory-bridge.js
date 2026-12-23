@@ -34,7 +34,9 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_shujuku_chars}}', label: '仅龙血玄黄「重要角色表 / 重要人物表 / 主角信息」（适合私聊/朋友圈）', group: 'plugin' },
   { token: '{{cp_shujuku_sheet::重要角色表}}', label: '按表名精准点菜（把表名改成任意表，多张表可用逗号分隔）', group: 'plugin' },
   { token: '{{cp_floor_summary}}', label: '历史楼层内嵌摘要（按设置的摘要标签提取，也可写 {{cp_floor_summary::draft}}）', group: 'plugin' },
-  { token: '{{cp_worldbook}}', label: '当前 App 在小手机挂载的世界书命中文本', group: 'context' },
+  { token: '{{cp_worldbook}}', label: '全部启用世界书命中文本（本角色/本聊天世界书 + 当前 App 挂载世界书）', group: 'context' },
+  { token: '{{cp_char_worldbook}}', label: '仅本角色与本聊天绑定世界书命中文本（受小手机独立条目开关控制）', group: 'context' },
+  { token: '{{cp_app_worldbook}}', label: '仅当前 App 单独上传的 JSON 世界书命中文本', group: 'context' },
   { token: '{{cp_persona}}', label: '当前玩家（User）完整人设描述', group: 'context' },
   { token: '{{cp_contacts}}', label: '小手机通讯录已知熟人池摘要', group: 'context' },
 ]);
@@ -1630,6 +1632,8 @@ export function buildMemoryBridgeSnapshot({
   userName = '玩家',
   userPersona = '',
   worldbookText = '',
+  hostWorldbookText = '',
+  appWorldbookText = '',
   contactsSummary = '',
   maxRequestedHistoryDepth = 0,
   suppressHistory = false,
@@ -1670,6 +1674,8 @@ export function buildMemoryBridgeSnapshot({
       autoInjectWhenNoSlot: false,
       userPersona: '',
       worldbookText: String(worldbookText || ''),
+      hostWorldbookText: String(hostWorldbookText || ''),
+      appWorldbookText: String(appWorldbookText || ''),
       contactsSummary: '',
       expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
     };
@@ -1822,6 +1828,8 @@ export function buildMemoryBridgeSnapshot({
     autoInjectWhenNoSlot: cfg.autoInjectWhenNoSlot,
     userPersona: redactSecrets(String(userPersona || '').trim()),
     worldbookText: String(worldbookText || '').trim(),
+    hostWorldbookText: String(hostWorldbookText || '').trim(),
+    appWorldbookText: String(appWorldbookText || '').trim(),
     contactsSummary: String(contactsSummary || '').trim(),
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
   };

@@ -75,6 +75,17 @@ import {
   toggleWorldbookBook,
   toggleWorldbookEntry,
   removeWorldbookBook,
+  createDefaultHostWorldbookOverrides,
+  loadHostWorldbookOverrides,
+  saveHostWorldbookOverrides,
+  setHostWorldbooksEnabled,
+  toggleHostWorldbookBook,
+  toggleHostWorldbookEntry,
+  setBatchHostWorldbookEntries,
+  resetHostWorldbookOverrides,
+  discoverAndLoadHostWorldbooks,
+  evaluateHostWorldbooks,
+  toHostWorldbooksViewModel,
 } from './src/core/worldbook.js';
 import {
   createDefaultOnlinePresets,
@@ -213,6 +224,8 @@ const runtimeState = {
   prefs: createDefaultPrefs(),
   chatState: createDefaultChatState(),
   worldbooks: createDefaultAppWorldbooks(),
+  hostWorldbookOverrides: createDefaultHostWorldbookOverrides(),
+  loadedHostBooks: [],
   presets: createDefaultOnlinePresets(),
   isOpen: false,
   activeScreen: 'home',
@@ -358,6 +371,7 @@ function buildViewModel() {
     },
     chatState: runtimeState.chatState,
     dataStats: summarizeChatStateCounts(runtimeState.chatState),
+    hostWorldbooks: toHostWorldbooksViewModel(runtimeState.loadedHostBooks, runtimeState.hostWorldbookOverrides),
     appWorldbooks: toWorldbookViewModel(runtimeState.worldbooks),
     onlinePresets: buildPresetsViewModel(runtimeState.presets),
     apiCatalog: {
@@ -436,13 +450,70 @@ function stripAllPhoneBlocks(raw) {
   return text;
 }
 
-function getRecentChatText(context) {
-  if (!context || !Array.isArray(context.chat)) return '';
+function getRecentChatFloors(context, maxFloors = 16) {
+  if (!context || !Array.isArray(context.chat)) return [];
   return context.chat
-    .slice(-8)
+    .slice(-maxFloors)
     .map((msg) => stripAllPhoneBlocks(msg?.mes))
-    .filter(Boolean)
-    .join('\n');
+    .filter(Boolean);
+}
+
+function getRecentChatText(context) {
+  return getRecentChatFloors(context, 8).join('\n');
+}
+
+function buildAppActionScanHint(appId) {
+  const apps = runtimeState.chatState?.apps || {};
+  const bits = [runtimeState.generatingLabel || ''];
+  if (appId === 'imessage') {
+    const im = apps.imessage || {};
+    if (im.activeContact) bits.push(im.activeContact);
+    const activeObj = Array.isArray(im.contacts)
+      ? im.contacts.find((c) => c && c.name === im.activeContact)
+      : null;
+    if (Array.isArray(activeObj?.messages)) {
+      activeObj.messages.slice(-4).forEach((m) => {
+        if (m?.original) bits.push(m.original);
+        if (m?.translation) bits.push(m.translation);
+      });
+    }
+  } else if (appId === 'weibo') {
+    const wb = apps.weibo || {};
+    if (Array.isArray(wb.hotSearches)) {
+      wb.hotSearches.slice(0, 4).forEach((h) => { if (h?.tag) bits.push(h.tag); });
+    }
+    if (Array.isArray(wb.posts) && wb.posts[0]?.content) bits.push(wb.posts[0].content);
+  } else if (appId === 'live') {
+    const lv = apps.live || {};
+    if (lv.streamerName) bits.push(lv.streamerName);
+    if (lv.title) bits.push(lv.title);
+    if (lv.directionDraft) bits.push(lv.directionDraft);
+  } else if (appId === 'x') {
+    const x = apps.x || {};
+    if (x.activeProfileHandle) bits.push(x.activeProfileHandle);
+    if (Array.isArray(x.posts) && x.posts[0]?.content) bits.push(x.posts[0].content);
+  } else if (appId === 'wechat') {
+    const wc = apps.wechat || {};
+    if (Array.isArray(wc.moments) && wc.moments[0]?.content) bits.push(wc.moments[0].content);
+  }
+  return bits.filter(Boolean).join('\n');
+}
+
+async function refreshHostWorldbooks(context = getHostContext(), { silentRender = false } = {}) {
+  try {
+    const books = await discoverAndLoadHostWorldbooks({
+      context,
+      tavernHelper: globalThis.TavernHelper,
+      globalObj: globalThis,
+    });
+    runtimeState.loadedHostBooks = Array.isArray(books) ? books : [];
+    if (!silentRender) {
+      renderAll();
+    }
+    return runtimeState.loadedHostBooks;
+  } catch {
+    return runtimeState.loadedHostBooks;
+  }
 }
 
 function getRecentChatMessagesForAi(context) {
@@ -463,13 +534,28 @@ function injectContactsPool(orderedPrompts, contactsState) {
   return list;
 }
 
-function prepareAppPromptContext(appId, context, { enabledForContext = true, includeContactsByDefault = false } = {}) {
+async function prepareAppPromptContext(appId, context, { enabledForContext = true, includeContactsByDefault = false, extraActionText = '' } = {}) {
+  await refreshHostWorldbooks(context, { silentRender: true });
   const charName = getCharName(context);
   const userName = getUserName(context);
   const rawPersona = getUserPersona(context);
   const slotInfo = inspectPresetSlots(runtimeState.presets, appId);
-  const recentText = getRecentChatText(context);
-  const wbEval = evaluateAppWorldbooks(runtimeState.worldbooks[appId], { recentText, charName, userName });
+  const recentFloors = getRecentChatFloors(context, 16);
+  const recentText = recentFloors.slice(-8).join('\n');
+  const actionText = [buildAppActionScanHint(appId), extraActionText].filter(Boolean).join('\n');
+  const hostWbEval = evaluateHostWorldbooks(
+    runtimeState.loadedHostBooks,
+    runtimeState.hostWorldbookOverrides,
+    { recentText, recentFloors, actionText, charName, userName }
+  );
+  const appWbEval = evaluateAppWorldbooks(runtimeState.worldbooks[appId], {
+    recentText,
+    recentFloors,
+    actionText,
+    charName,
+    userName,
+  });
+  const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const contactsSummary = buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context,
@@ -479,7 +565,9 @@ function prepareAppPromptContext(appId, context, { enabledForContext = true, inc
     charName,
     userName,
     userPersona: rawPersona,
-    worldbookText: wbEval.text,
+    worldbookText: combinedWbText,
+    hostWorldbookText: hostWbEval.text,
+    appWorldbookText: appWbEval.text,
     contactsSummary,
     maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
     suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
@@ -490,7 +578,7 @@ function prepareAppPromptContext(appId, context, { enabledForContext = true, inc
     charName,
     userName,
     userPersona: slotInfo.usesPersonaSlot ? '' : rawPersona,
-    worldbookText: slotInfo.usesWorldbookSlot ? '' : wbEval.text,
+    worldbookText: slotInfo.usesWorldbookSlot ? '' : combinedWbText,
     memorySnapshot,
     slotInfo,
     finalizePrompts: (baseOrderedPrompts) => {
@@ -949,7 +1037,7 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('weibo', context);
+    const ctxPack = await prepareAppPromptContext('weibo', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneSquarePrompt({
@@ -1042,7 +1130,7 @@ async function runSilentIMessageUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('imessage', context, { includeContactsByDefault: true });
+    const ctxPack = await prepareAppPromptContext('imessage', context, { includeContactsByDefault: true });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneIMessagePrompt({
@@ -1129,7 +1217,7 @@ async function runSilentRedditUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('forum', context);
+    const ctxPack = await prepareAppPromptContext('forum', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneRedditPrompt({
@@ -1215,7 +1303,7 @@ async function runSilentFacebookUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('facebook', context);
+    const ctxPack = await prepareAppPromptContext('facebook', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneFacebookPrompt({
@@ -1316,7 +1404,7 @@ async function runSilentLiveUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('live', context);
+    const ctxPack = await prepareAppPromptContext('live', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLivePrompt({
@@ -1416,7 +1504,7 @@ async function runSilentXUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('x', context);
+    const ctxPack = await prepareAppPromptContext('x', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneXPrompt({
@@ -1500,7 +1588,7 @@ async function runSilentWeChatUpdate({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('wechat', context, { includeContactsByDefault: true });
+    const ctxPack = await prepareAppPromptContext('wechat', context, { includeContactsByDefault: true });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneWeChatPrompt({
@@ -1589,7 +1677,7 @@ async function runSilentContactsSync({
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('contacts', context);
+    const ctxPack = await prepareAppPromptContext('contacts', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneContactsPrompt({
@@ -1715,7 +1803,7 @@ async function runSilentAiChat({
     if (!thread) throw new Error('找不到这个对话了，请新建一个再试');
 
     const useContext = includeContext !== false;
-    const ctxPack = prepareAppPromptContext('ai', context, { enabledForContext: useContext });
+    const ctxPack = await prepareAppPromptContext('ai', context, { enabledForContext: useContext });
     const { charName, userName } = ctxPack;
     const baseOrderedPrompts = buildStandaloneAiPrompt({
       mode: thread.mode,
@@ -1786,7 +1874,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
   renderAll();
 
   try {
-    const ctxPack = prepareAppPromptContext('live', context);
+    const ctxPack = await prepareAppPromptContext('live', context);
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
@@ -2459,6 +2547,64 @@ function createUICallbacks() {
       syncExtensionPrompt();
       notifyIsland('已移除挂载的世界书', 'info');
       renderAll();
+    },
+
+    onToggleHostWorldbooksEnabled: ({ enabled } = {}) => {
+      runtimeState.hostWorldbookOverrides = saveHostWorldbookOverrides(
+        getHostContext(),
+        setHostWorldbooksEnabled(runtimeState.hostWorldbookOverrides, enabled)
+      );
+      renderAll();
+    },
+
+    onToggleHostWorldbookBook: ({ bookId, enabled } = {}) => {
+      runtimeState.hostWorldbookOverrides = saveHostWorldbookOverrides(
+        getHostContext(),
+        toggleHostWorldbookBook(runtimeState.hostWorldbookOverrides, { bookId, enabled })
+      );
+      renderAll();
+    },
+
+    onToggleHostWorldbookEntry: ({ bookId, entryUid, enabled, hostEnabled } = {}) => {
+      runtimeState.hostWorldbookOverrides = saveHostWorldbookOverrides(
+        getHostContext(),
+        toggleHostWorldbookEntry(runtimeState.hostWorldbookOverrides, {
+          bookId,
+          entryUid,
+          enabled,
+          hostEnabled,
+        })
+      );
+      renderAll();
+    },
+
+    onBatchHostWorldbookEntries: ({ bookId, entries = [], enabled } = {}) => {
+      runtimeState.hostWorldbookOverrides = saveHostWorldbookOverrides(
+        getHostContext(),
+        setBatchHostWorldbookEntries(runtimeState.hostWorldbookOverrides, { bookId, entries, enabled })
+      );
+      notifyIsland(enabled ? '已在小手机批量开启所选条目' : '已在小手机批量关闭所选条目', 'success');
+      renderAll();
+    },
+
+    onResetHostWorldbookOverrides: ({ bookId = '' } = {}) => {
+      runtimeState.hostWorldbookOverrides = saveHostWorldbookOverrides(
+        getHostContext(),
+        resetHostWorldbookOverrides(runtimeState.hostWorldbookOverrides, { bookId })
+      );
+      notifyIsland('已恢复跟随酒馆原世界书开关', 'info');
+      renderAll();
+    },
+
+    onRefreshHostWorldbooks: async () => {
+      const books = await refreshHostWorldbooks(getHostContext());
+      notifyIsland(
+        books.length > 0
+          ? `已同步 ${books.length} 本角色/聊天世界书`
+          : '当前角色与聊天未绑定酒馆世界书',
+        books.length > 0 ? 'success' : 'info'
+      );
+      return { ok: true, count: books.length };
     },
 
     onImportOnlinePreset: async ({ scopeId, fileName = '', jsonText = '' } = {}) => {
@@ -3760,11 +3906,14 @@ function createUICallbacks() {
 
     onInspectPrompt: async ({ appId = 'weibo', actionId = '' } = {}) => {
       const context = getHostContext();
+      await refreshHostWorldbooks(context, { silentRender: true });
       return inspectActionPrompt({
         appId,
         actionId,
         chatState: runtimeState.chatState,
         worldbooks: runtimeState.worldbooks,
+        hostWorldbooks: runtimeState.loadedHostBooks,
+        hostWorldbookOverrides: runtimeState.hostWorldbookOverrides,
         presets: runtimeState.presets,
         prefs: runtimeState.prefs,
         charName: getCharName(context),
@@ -4054,7 +4203,19 @@ function attachHostEvents(context) {
     syncExtensionPrompt();
     renderAll();
     hideAllVisibleWeiboMarkup();
+    void refreshHostWorldbooks(ctx);
   });
+
+  if (eventTypes.WORLDINFO_UPDATED) {
+    subscribe(eventTypes.WORLDINFO_UPDATED, () => {
+      void refreshHostWorldbooks(getHostContext());
+    });
+  }
+  if (eventTypes.WORLDINFO_SETTINGS_UPDATED) {
+    subscribe(eventTypes.WORLDINFO_SETTINGS_UPDATED, () => {
+      void refreshHostWorldbooks(getHostContext());
+    });
+  }
 
   subscribe(eventTypes.MESSAGE_RECEIVED, (messageId) => {
     processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
@@ -4141,6 +4302,7 @@ function initOnce() {
   runtimeState.prefs = loadPrefs(context);
   runtimeState.chatState = loadChatState(context);
   runtimeState.worldbooks = loadWorldbooks(context);
+  runtimeState.hostWorldbookOverrides = loadHostWorldbookOverrides(context);
   runtimeState.presets = loadOnlinePresets(context);
 
   const callbacks = createUICallbacks();
@@ -4160,6 +4322,7 @@ function initOnce() {
   syncExtensionPrompt();
   hideAllVisibleWeiboMarkup();
   renderAll();
+  void refreshHostWorldbooks(context);
 }
 
 function teardown() {

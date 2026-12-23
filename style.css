@@ -4572,11 +4572,45 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-wb-pill--const { background: rgba(0, 122, 255, 0.14); color: #007AFF; }
 #st-cyber-phone-root .st-cp-wb-pill--key { background: rgba(52, 199, 89, 0.16); color: #1FAE4B; }
+#st-cyber-phone-root .st-cp-wb-pill--vec { background: rgba(175, 82, 222, 0.15); color: #9A3FD4; }
+#st-cyber-phone-root .st-cp-wb-pill--scope { background: rgba(255, 149, 0, 0.14); color: #C96A00; }
+#st-cyber-phone-root .st-cp-wb-pill--muted { background: var(--st-cp-fill); color: var(--st-cp-text3); font-weight: 600; }
 #st-cyber-phone-root .st-cp-wb-pill--before { background: rgba(0, 122, 255, 0.14); color: #007AFF; }
 #st-cyber-phone-root .st-cp-wb-pill--after { background: rgba(175, 82, 222, 0.15); color: #9A3FD4; }
 #st-cyber-phone-root .st-cp-wb-pill--role { background: var(--st-cp-fill); color: var(--st-cp-text2); font-weight: 600; }
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--const { background: rgba(10, 132, 255, 0.24); color: #64B5FF; }
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--key { background: rgba(48, 209, 88, 0.22); color: #5BE37D; }
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--vec { background: rgba(191, 90, 242, 0.24); color: #D89BFF; }
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--scope { background: rgba(255, 159, 10, 0.22); color: #FFB340; }
+
+#st-cyber-phone-root .st-cp-wb-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-bottom: 0.5px solid var(--st-cp-sep);
+  background: var(--st-cp-card);
+}
+#st-cyber-phone-root .st-cp-wb-toolbar__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+#st-cyber-phone-root .st-cp-wb-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0.5px solid var(--st-cp-sep);
+  border-radius: 8px;
+  background: var(--st-cp-card2);
+  color: var(--st-cp-text);
+  font-size: 12.5px;
+  outline: none;
+}
+#st-cyber-phone-root .st-cp-wb-search:focus {
+  border-color: #007AFF;
+}
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--before { background: rgba(10, 132, 255, 0.24); color: #64B5FF; }
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--after { background: rgba(191, 90, 242, 0.24); color: #D89BFF; }
 

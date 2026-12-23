@@ -223,7 +223,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|worldbook|persona|contacts)$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts)$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -620,7 +620,7 @@ const MEMORY_SLOT_RE =
   /\{\{\s*cp_(?:(?:all_)?memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?|(?:floor_summary|summary_tag)(?:::[^}]+)?|tables|ext_prompts|vars|custom_macro)\s*\}\}/gi;
 const SHUJUKU_SLOT_RE = /\{\{\s*cp_(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::[^}]+)?\s*\}\}/gi;
 const NO_MEMORY_SLOT_RE = /\{\{\s*cp_no_memory\s*\}\}/gi;
-const WORLDBOOK_SLOT_RE = /\{\{\s*cp_worldbook\s*\}\}/gi;
+const WORLDBOOK_SLOT_RE = /\{\{\s*cp_(?:(?:char|app)_)?worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
@@ -689,9 +689,10 @@ export function inspectPresetSlots(presetsState, appId) {
     }
 
     WORLDBOOK_SLOT_RE.lastIndex = 0;
-    if (WORLDBOOK_SLOT_RE.test(txt)) {
+    let wm;
+    while ((wm = WORLDBOOK_SLOT_RE.exec(txt)) !== null) {
       info.usesWorldbookSlot = true;
-      slotSet.add('{{cp_worldbook}}');
+      slotSet.add(wm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
     }
     CONTACTS_SLOT_RE.lastIndex = 0;
     if (CONTACTS_SLOT_RE.test(txt)) {
@@ -929,6 +930,16 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
   });
   out = out.replace(/\{\{\s*cp_worldbook\s*\}\}/gi, (m) => {
     const val = memorySnapshot.worldbookText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_char_worldbook\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.hostWorldbookText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_app_worldbook\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.appWorldbookText || '';
     record(normalizeSlotBadge(m), val);
     return val;
   });

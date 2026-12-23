@@ -7,7 +7,7 @@ import { buildStandaloneXPrompt } from './x-protocol.js';
 import { buildStandaloneWeChatPrompt } from './wechat-protocol.js';
 import { buildStandaloneContactsPrompt } from './contacts-protocol.js';
 import { buildStandaloneAiPrompt } from './ai-protocol.js';
-import { evaluateAppWorldbooks } from './worldbook.js';
+import { evaluateAppWorldbooks, evaluateHostWorldbooks } from './worldbook.js';
 import {
   applyOnlinePresetToOrderedPrompts,
   inspectPresetSlots,
@@ -15,6 +15,7 @@ import {
 import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
 import {
   buildMemoryBridgeSnapshot,
+  cleanChatMessageForHistory,
   estimateTokenCount,
   estimateMessagesTokenCount,
 } from './memory-bridge.js';
@@ -130,12 +131,28 @@ function injectContactsPool(orderedPrompts, contactsState) {
   return list;
 }
 
-function formatWorldbookSummary(wbEval) {
-  if (!wbEval || !wbEval.hasEnabledBooks) return '未挂载或未启用世界书';
-  if (wbEval.activeEntriesCount > 0) {
-    return `已启用 · 附加补充 · 命中 ${wbEval.activeEntriesCount} 条`;
+function formatWorldbookSummary(hostWbEval, appWbEval) {
+  const parts = [];
+  if (hostWbEval && hostWbEval.hasEnabledBooks) {
+    parts.push(
+      hostWbEval.activeEntriesCount > 0
+        ? `角色/聊天书命中 ${hostWbEval.activeEntriesCount} 条（🔵${hostWbEval.constantHitCount || 0} · 🟢${hostWbEval.selectiveHitCount || 0}）`
+        : '角色/聊天书已启用（当前未触发）'
+    );
+  } else if (hostWbEval && hostWbEval.totalBoundBooks > 0) {
+    parts.push('角色/聊天书已在小手机关闭');
   }
-  return '已启用 · 附加补充 · 当前上下文未触发条目';
+
+  if (appWbEval && appWbEval.hasEnabledBooks) {
+    parts.push(
+      appWbEval.activeEntriesCount > 0
+        ? `App专属书命中 ${appWbEval.activeEntriesCount} 条（🔵${appWbEval.constantHitCount || 0} · 🟢${appWbEval.selectiveHitCount || 0}）`
+        : 'App专属书已启用（当前未触发）'
+    );
+  }
+
+  if (parts.length === 0) return '未挂载或未启用世界书';
+  return parts.join(' ｜ ');
 }
 
 function formatPresetSummary(presetApplied) {
@@ -184,6 +201,8 @@ export function inspectActionPrompt({
   actionId = '',
   chatState = null,
   worldbooks = null,
+  hostWorldbooks = [],
+  hostWorldbookOverrides = null,
   presets = null,
   prefs = null,
   charName = '角色',
@@ -204,14 +223,28 @@ export function inspectActionPrompt({
   const effectiveContext = context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null);
   const slotInfo = inspectPresetSlots(presets, resolvedAppId);
   const contactsSummary = buildContactsPoolSummary(apps.contacts);
-  const recentText = summarizeRecentText(
-    Array.isArray(effectiveContext?.chat) ? effectiveContext.chat : recentMessages
-  );
-  const wbEval = evaluateAppWorldbooks(worldbooks?.[resolvedAppId], {
+  const rawChatList = Array.isArray(effectiveContext?.chat) ? effectiveContext.chat : recentMessages;
+  const recentFloors = (Array.isArray(rawChatList) ? rawChatList : [])
+    .slice(-16)
+    .map((m) => cleanChatMessageForHistory(m?.mes ?? m?.content ?? m?.text ?? ''))
+    .filter(Boolean);
+  const recentText = summarizeRecentText(rawChatList);
+  const actionHintText = [charName, userName, resolvedAppId, resolvedActionId].filter(Boolean).join(' ');
+  const hostWbEval = evaluateHostWorldbooks(hostWorldbooks, hostWorldbookOverrides, {
     recentText,
+    recentFloors,
+    actionText: actionHintText,
     charName,
     userName,
   });
+  const appWbEval = evaluateAppWorldbooks(worldbooks?.[resolvedAppId], {
+    recentText,
+    recentFloors,
+    actionText: actionHintText,
+    charName,
+    userName,
+  });
+  const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: effectiveContext,
     tavernHelper,
@@ -220,7 +253,9 @@ export function inspectActionPrompt({
     charName,
     userName,
     userPersona,
-    worldbookText: wbEval.text,
+    worldbookText: combinedWbText,
+    hostWorldbookText: hostWbEval.text,
+    appWorldbookText: appWbEval.text,
     contactsSummary,
     maxRequestedHistoryDepth: slotInfo.maxRequestedHistoryDepth,
     suppressHistory: Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
@@ -228,7 +263,7 @@ export function inspectActionPrompt({
   });
 
   const effectivePersona = slotInfo.usesPersonaSlot ? '' : userPersona;
-  const effectiveWbText = slotInfo.usesWorldbookSlot ? '' : wbEval.text;
+  const effectiveWbText = slotInfo.usesWorldbookSlot ? '' : combinedWbText;
   const maybeInjectContacts = (prompts) => (
     slotInfo.usesContactsSlot ? prompts : injectContactsPool(prompts, apps.contacts)
   );
@@ -511,7 +546,7 @@ export function inspectActionPrompt({
     memorySummary: formatMemorySummary(memorySnapshot, slotInfo, true),
     slotSummary: presetApplied.slotSummary || '未使用动态接口（0 字 / 0 tokens）',
     slotStats: presetApplied.slotStats || { totalChars: 0, totalTokens: 0, items: [] },
-    worldbookSummary: formatWorldbookSummary(wbEval),
+    worldbookSummary: formatWorldbookSummary(hostWbEval, appWbEval),
     presetSummary: formatPresetSummary(presetApplied),
     totalChars,
     totalTokens,

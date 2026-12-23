@@ -425,6 +425,7 @@ export function createCyberPhoneUI(callbacks) {
         contacts: contactsNorm,
         ai: aiNorm,
       }),
+      hostWorldbooks: normHostWorldbooks(r.hostWorldbooks),
       appWorldbooks: normAppWorldbooks(r.appWorldbooks),
       onlinePresets: normOnlinePresets(r.onlinePresets),
       apiCatalog: normApiCatalog(r.apiCatalog),
@@ -765,13 +766,25 @@ export function createCyberPhoneUI(callbacks) {
   function normWorldbookEntry(e, i) {
     if (!isObj(e)) return null;
     const uid = e.uid !== undefined && e.uid !== null ? e.uid : i;
+    const constant = e.constant === true;
+    const vectorized = !constant && e.vectorized === true;
+    const lightType = oneOf(str(e.lightType), ['constant', 'selective', 'vectorized'], constant ? 'constant' : (vectorized ? 'vectorized' : 'selective'));
+    const enabled = e.enabled !== false;
+    const hostEnabled = typeof e.hostEnabled === 'boolean' ? e.hostEnabled : enabled;
     return {
       uid,
       comment: str(e.comment).trim() || '未命名条目',
       keys: arr(e.keys).map((k) => str(k).trim()).filter(Boolean),
-      constant: e.constant === true,
-      enabled: e.enabled !== false,
+      secondaryKeys: arr(e.secondaryKeys).map((k) => str(k).trim()).filter(Boolean),
+      secondaryLogicLabel: str(e.secondaryLogicLabel).trim() || '与任意',
+      constant,
+      vectorized,
+      lightType,
+      enabled,
+      hostEnabled,
+      isOverridden: e.isOverridden === true,
       order: num(e.order) !== null ? num(e.order) : 100,
+      scanDepth: num(e.scanDepth) !== null && num(e.scanDepth) > 0 ? Math.floor(num(e.scanDepth)) : null,
       contentPreview: str(e.contentPreview),
       charCount: Math.max(0, Math.floor(num(e.charCount) || 0)),
     };
@@ -782,9 +795,18 @@ export function createCyberPhoneUI(callbacks) {
     return {
       id,
       name: str(b.name).trim() || `世界书 ${i + 1}`,
+      scopeBadge: str(b.scopeBadge).trim(),
       enabled: b.enabled !== false,
+      overrideCount: Math.max(0, Math.floor(num(b.overrideCount) || 0)),
       importedAt: str(b.importedAt),
       entries: arr(b.entries).map(normWorldbookEntry).filter(Boolean),
+    };
+  }
+  function normHostWorldbooks(raw) {
+    const src = isObj(raw) ? raw : {};
+    return {
+      enabled: src.enabled !== false,
+      books: arr(src.books).map(normWorldbookBook).filter(Boolean),
     };
   }
   function normAppWorldbooks(raw) {
@@ -829,7 +851,7 @@ export function createCyberPhoneUI(callbacks) {
       comments: {},
       commentDelivery: {},
     },
-    pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, presetImport: false, dataImport: false, dataExport: false },
+    pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, hostWbSync: false, presetImport: false, dataImport: false, dataExport: false },
     walletTab: 'phone',
     localCatalog: { source: '', currentModel: '', models: [], proxyPresets: [], byPreset: {} },
     catalogStatus: { phone: null, ai: null },
@@ -853,6 +875,9 @@ export function createCyberPhoneUI(callbacks) {
     wbAppId: 'weibo',
     wbExpandedBooks: new Set(),
     wbStatus: null,
+    hostWbExpandedBooks: new Set(),
+    hostWbSearch: {},
+    hostWbLightFilter: {},
     presetScopeId: 'global',
     presetExpanded: new Set(),
     presetStatus: null,
@@ -5582,6 +5607,218 @@ export function createCyberPhoneUI(callbacks) {
       paint(true);
     }
   }
+  function buildLightPill(entry) {
+    if (entry.constant || entry.lightType === 'constant') {
+      return h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--const', text: '🔵 蓝灯常驻' });
+    }
+    if (entry.vectorized || entry.lightType === 'vectorized') {
+      return h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--vec', text: '🔗 向量' });
+    }
+    return h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--key', text: '🟢 绿灯触发' });
+  }
+
+  function buildHostWorldbookSection(group) {
+    const hostCfg = vm.hostWorldbooks || { enabled: true, books: [] };
+    const books = arr(hostCfg.books);
+    const totalEntries = books.reduce((s, b) => s + b.entries.length, 0);
+    const enabledEntries = books.reduce((s, b) => s + (b.enabled ? b.entries.filter((e) => e.enabled).length : 0), 0);
+
+    const rows = [
+      h('div', { class: 'st-cp-row' },
+        h('div', { class: 'st-cp-row__text' },
+          h('span', { class: 'st-cp-row__label', text: '启用本角色与本聊天世界书' }),
+          h('span', {
+            class: 'st-cp-row__desc',
+            text: books.length
+              ? `已自动同步 ${books.length} 本（小手机内启用 ${enabledEntries}/${totalEntries} 条） · 这里开关条目只对小手机生效，绝不改动酒馆主聊天的状态栏/世界书开关`
+              : '自动只读同步当前角色卡（主书/附加书/内嵌书）与当前聊天绑定的世界书，可单独关掉状态栏或正文格式条目',
+          })),
+        switchEl(hostCfg.enabled, '启用本角色与本聊天世界书', (next) => {
+          hostCfg.enabled = next;
+          paint(true);
+          emit('onToggleHostWorldbooksEnabled', { enabled: next });
+        }, 'host-wb-enabled')),
+      h('div', { class: 'st-cp-row st-cp-row--actions' },
+        h('span', { class: 'st-cp-row__desc', text: '🔵 蓝灯=每次必带常驻 ｜ 🟢 绿灯=按近期剧情+小手机当前聊天对象/热搜关键词+链式递归点亮' }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+          'data-cp-focus': 'host-wb-refresh',
+          disabled: ui.pending.hostWbSync ? true : null,
+          onclick: async () => {
+            if (ui.pending.hostWbSync) return;
+            ui.pending.hostWbSync = true;
+            paint(true);
+            try {
+              await callAsync('onRefreshHostWorldbooks');
+            } catch (_) { /* ignore */ }
+            finally {
+              ui.pending.hostWbSync = false;
+              paint(true);
+            }
+          },
+        }, icon('refresh'), ui.pending.hostWbSync ? '同步中…' : '刷新同步')),
+    ];
+
+    if (!books.length) {
+      rows.push(h('div', {
+        class: 'st-cp-wb-empty',
+        text: '当前角色与聊天暂未检测到绑定的酒馆世界书（如果你刚在酒馆绑定了世界书，点上方「刷新同步」即可）',
+      }));
+    } else {
+      for (const book of books) {
+        const expanded = ui.hostWbExpandedBooks.has(book.id);
+        const activeEntries = book.entries.filter((e) => e.enabled);
+        const constCount = book.entries.filter((e) => e.constant).length;
+        const keyCount = book.entries.filter((e) => !e.constant && !e.vectorized).length;
+        const searchQ = str(ui.hostWbSearch[book.id]).trim().toLowerCase();
+        const lightFilter = oneOf(ui.hostWbLightFilter[book.id], ['all', 'const', 'key', 'on'], 'all');
+
+        const filteredEntries = book.entries.filter((entry) => {
+          if (lightFilter === 'const' && !entry.constant) return false;
+          if (lightFilter === 'key' && (entry.constant || entry.vectorized)) return false;
+          if (lightFilter === 'on' && !entry.enabled) return false;
+          if (!searchQ) return true;
+          const hay = `${entry.comment} ${entry.keys.join(' ')} ${entry.secondaryKeys.join(' ')} ${entry.contentPreview}`.toLowerCase();
+          return hay.includes(searchQ);
+        });
+
+        rows.push(h('div', { class: `st-cp-wb-book${book.enabled && hostCfg.enabled ? '' : ' is-off'}` },
+          h('div', { class: 'st-cp-wb-book__head' },
+            h('span', { class: 'st-cp-wb-book__icon', 'aria-hidden': 'true' }, icon('book')),
+            h('div', { class: 'st-cp-wb-book__info' },
+              h('div', { class: 'st-cp-wb-entry__top' },
+                book.scopeBadge ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--scope', text: book.scopeBadge }) : null,
+                h('div', { class: 'st-cp-wb-book__name', text: book.name })),
+              h('div', {
+                class: 'st-cp-wb-book__meta',
+                text: `已启 ${activeEntries.length}/${book.entries.length} · 🔵蓝灯 ${constCount} · 🟢绿灯 ${keyCount}${book.overrideCount > 0 ? ` · 小手机已改 ${book.overrideCount} 项` : ''}`,
+              })),
+            switchEl(book.enabled, `开关绑定世界书 ${book.name}`, (next) => {
+              book.enabled = next;
+              paint(true);
+              emit('onToggleHostWorldbookBook', { bookId: book.id, enabled: next });
+            }, `host-wb-book:${book.id}`)),
+          h('div', { class: 'st-cp-wb-book__btns' },
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              'aria-expanded': expanded ? 'true' : 'false',
+              'data-cp-focus': `host-wb-expand:${book.id}`,
+              onclick: () => {
+                if (expanded) ui.hostWbExpandedBooks.delete(book.id);
+                else ui.hostWbExpandedBooks.add(book.id);
+                paint(true);
+              },
+            }, expanded ? '收起条目' : `展开开关条目 (${book.entries.length})`),
+            book.overrideCount > 0 ? h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              'data-cp-focus': `host-wb-reset:${book.id}`,
+              onclick: () => {
+                emit('onResetHostWorldbookOverrides', { bookId: book.id });
+              },
+            }, '恢复跟随酒馆') : null),
+          expanded ? h('div', { class: 'st-cp-wb-entries' },
+            h('div', { class: 'st-cp-wb-toolbar' },
+              h('input', {
+                type: 'text',
+                class: 'st-cp-wb-search',
+                'data-cp-focus': `host-wb-search:${book.id}`,
+                placeholder: '搜索条目名 / 关键词 / 内容（例如搜：状态栏、思维链、格式）…',
+                value: str(ui.hostWbSearch[book.id]),
+                oninput: (ev) => {
+                  ui.hostWbSearch[book.id] = ev.target.value;
+                  paint(true);
+                },
+              }),
+              h('div', { class: 'st-cp-wb-toolbar__filters' },
+                [
+                  ['all', `全部 (${book.entries.length})`],
+                  ['const', `🔵蓝灯 (${constCount})`],
+                  ['key', `🟢绿灯 (${keyCount})`],
+                  ['on', `已开 (${activeEntries.length})`],
+                ].map(([code, lbl]) => h('button', {
+                  type: 'button',
+                  class: `st-cp-chip${lightFilter === code ? ' is-active' : ''}`,
+                  'data-cp-focus': `host-wb-flt:${book.id}:${code}`,
+                  onclick: () => {
+                    ui.hostWbLightFilter[book.id] = code;
+                    paint(true);
+                  },
+                }, lbl)),
+                filteredEntries.length > 0 ? h('button', {
+                  type: 'button',
+                  class: 'st-cp-chip',
+                  'data-cp-focus': `host-wb-batch-off:${book.id}`,
+                  onclick: () => {
+                    filteredEntries.forEach((e) => { e.enabled = false; });
+                    paint(true);
+                    emit('onBatchHostWorldbookEntries', {
+                      bookId: book.id,
+                      entries: filteredEntries.map((e) => ({ uid: e.uid, hostEnabled: e.hostEnabled })),
+                      enabled: false,
+                    });
+                  },
+                }, searchQ ? `关掉筛出 (${filteredEntries.length})` : '本筛选全关') : null,
+                filteredEntries.length > 0 ? h('button', {
+                  type: 'button',
+                  class: 'st-cp-chip',
+                  'data-cp-focus': `host-wb-batch-on:${book.id}`,
+                  onclick: () => {
+                    filteredEntries.forEach((e) => { e.enabled = true; });
+                    paint(true);
+                    emit('onBatchHostWorldbookEntries', {
+                      bookId: book.id,
+                      entries: filteredEntries.map((e) => ({ uid: e.uid, hostEnabled: e.hostEnabled })),
+                      enabled: true,
+                    });
+                  },
+                }, searchQ ? `开启筛出 (${filteredEntries.length})` : '本筛选全开') : null)),
+            filteredEntries.length
+              ? filteredEntries.map((entry) => {
+                const secNote = !entry.constant && entry.secondaryKeys.length
+                  ? ` ｜ 次要词(${entry.secondaryLogicLabel})：${entry.secondaryKeys.slice(0, 4).join('、')}`
+                  : '';
+                const depthNote = !entry.constant && entry.scanDepth
+                  ? ` ｜ 仅扫近 ${entry.scanDepth} 楼`
+                  : '';
+                return h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },
+                  h('div', { class: 'st-cp-wb-entry__main' },
+                    h('div', { class: 'st-cp-wb-entry__top' },
+                      buildLightPill(entry),
+                      !entry.hostEnabled ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--muted', text: '酒馆原关' }) : null,
+                      entry.isOverridden ? h('span', { class: 'st-cp-wb-pill st-cp-wb-pill--isolated', text: entry.enabled ? '小手机特开' : '小手机已关' }) : null,
+                      h('span', { class: 'st-cp-wb-entry__title', text: entry.comment }),
+                      entry.charCount ? h('span', { class: 'st-cp-wb-entry__chars', text: `${entry.charCount} 字` }) : null),
+                    !entry.constant && entry.keys.length
+                      ? h('div', { class: 'st-cp-wb-entry__keys', text: `触发词：${entry.keys.slice(0, 8).join('、')}${secNote}${depthNote}` })
+                      : null,
+                    entry.contentPreview
+                      ? h('div', { class: 'st-cp-wb-entry__preview', text: entry.contentPreview })
+                      : null),
+                  switchEl(entry.enabled, `开关条目 ${entry.comment}`, (next) => {
+                    entry.enabled = next;
+                    entry.isOverridden = next !== entry.hostEnabled;
+                    paint(true);
+                    emit('onToggleHostWorldbookEntry', {
+                      bookId: book.id,
+                      entryUid: entry.uid,
+                      enabled: next,
+                      hostEnabled: entry.hostEnabled,
+                    });
+                  }, `host-wb-entry:${book.id}:${entry.uid}`));
+              })
+              : h('div', { class: 'st-cp-wb-empty', text: '没有匹配筛选条件的条目' })) : null));
+      }
+    }
+
+    return group(
+      '本角色 / 本聊天世界书（实时同步 · 独立开关）',
+      rows,
+      '命中内容默认汇入 {{cp_worldbook}}（也可在预设用 {{cp_char_worldbook}} 单独定位）；关掉状态栏/格式条目不影响主聊天。'
+    );
+  }
   function buildWorldbookSection(group) {
     const appId = oneOf(ui.wbAppId, WB_APP_IDS, 'weibo');
     const cfg = vm.appWorldbooks[appId] || { enabled: true, mode: 'append', books: [] };
@@ -5700,7 +5937,7 @@ export function createCyberPhoneUI(callbacks) {
               ? book.entries.map((entry) => h('div', { class: `st-cp-wb-entry${entry.enabled ? '' : ' is-off'}` },
                 h('div', { class: 'st-cp-wb-entry__main' },
                   h('div', { class: 'st-cp-wb-entry__top' },
-                    h('span', { class: `st-cp-wb-pill st-cp-wb-pill--${entry.constant ? 'const' : 'key'}`, text: entry.constant ? '常驻' : '关键词' }),
+                    buildLightPill(entry),
                     h('span', { class: 'st-cp-wb-entry__title', text: entry.comment }),
                     entry.charCount ? h('span', { class: 'st-cp-wb-entry__chars', text: `${entry.charCount} 字` }) : null),
                   !entry.constant && entry.keys.length
@@ -7084,6 +7321,7 @@ export function createCyberPhoneUI(callbacks) {
           group('刷帖模型设置', [walletEntryRow], '已在桌面「钱包」中统一管理 3 档零密钥模型分流与连通性测试。'),
           buildMemoryBridgeSection(group, row),
           buildOnlinePresetSection(group),
+          buildHostWorldbookSection(group),
           buildWorldbookSection(group),
           buildPromptInspectorSection(group))));
   }

@@ -51,6 +51,9 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_im_recent_messages}}', label: 'iMessage 与当前联系人的近期私聊原文（支持 {{cp_im_recent_messages::20}} 指定条数）', group: 'imessage' },
   { token: '{{cp_im_unsummarized_messages}}', label: 'iMessage 仅供「信息·总结」预设使用的待总结增量私聊原文', group: 'imessage' },
   { token: '{{cp_im_summary_focus}}', label: 'iMessage 手动触发记忆总结时填写的「本次总结侧重提示」', group: 'imessage' },
+  { token: '{{cp_notes_delta}}', label: '备忘录：自上次水位线以来勾选保留的各 App 新增手机互动原始记录', group: 'notes' },
+  { token: '{{cp_notes_floor_span}}', label: '备忘录：本次手机互动所处的主对话楼层锚点描述', group: 'notes' },
+  { token: '{{cp_notes_focus}}', label: '备忘录：玩家选填的本次总结侧重提示（为空自动填默认高信噪比说明）', group: 'notes' },
 ]);
 
 const SELF_EXTENSION_PROMPT_KEYS = new Set([
@@ -1664,6 +1667,7 @@ export function buildMemoryBridgeSnapshot({
   contactsSummary = '',
   aiPublicDossierText = '',
   imessageContext = null,
+  notesContext = null,
   incognitoNoPersona = false,
   maxRequestedHistoryDepth = 0,
   suppressHistory = false,
@@ -1688,6 +1692,13 @@ export function buildMemoryBridgeSnapshot({
       : () => redactSecrets(String(imCtxSrc.recentMessagesText || '').trim()),
     unsummarizedMessagesText: redactSecrets(String(imCtxSrc.unsummarizedMessagesText || '').trim()),
     summaryFocusText: redactSecrets(String(imCtxSrc.summaryFocusText || '').trim()),
+  };
+  const notesCtxSrc = isPlainObject(notesContext) ? notesContext : {};
+  const rawNotesFocus = redactSecrets(String(notesCtxSrc.focusText || '').trim());
+  const normalizedNotesContext = {
+    deltaText: redactSecrets(String(notesCtxSrc.deltaText || '').trim()),
+    floorSpanText: redactSecrets(String(notesCtxSrc.floorSpanText || '').trim()),
+    focusText: rawNotesFocus || '（无额外侧重，请按标准高信噪比原则提取）',
   };
 
   if (!enabledForContext) {
@@ -1729,6 +1740,7 @@ export function buildMemoryBridgeSnapshot({
       appWorldbookText: String(appWorldbookText || ''),
       contactsSummary: '',
       imessage: normalizedImContext,
+      notes: normalizedNotesContext,
       expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
     };
   }
@@ -1886,6 +1898,7 @@ export function buildMemoryBridgeSnapshot({
     appWorldbookText: String(appWorldbookText || '').trim(),
     contactsSummary: String(contactsSummary || '').trim(),
     imessage: normalizedImContext,
+    notes: normalizedNotesContext,
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
   };
 }

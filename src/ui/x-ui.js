@@ -1909,7 +1909,12 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     input.value = local.searchQuery;
     input.setAttribute('aria-label', '搜索 X 趋势与推文');
     input.setAttribute('data-x-focus', 'explore-search');
-    input.addEventListener('input', () => {
+    input.addEventListener('input', (e) => {
+      local.searchQuery = input.value;
+      if (e && e.isComposing) return;
+      rerenderSelf();
+    });
+    input.addEventListener('compositionend', () => {
       local.searchQuery = input.value;
       rerenderSelf();
     });

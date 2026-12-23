@@ -81,6 +81,10 @@ import {
   createDefaultMemoryConfig,
   sanitizeMemoryConfig,
 } from './memory-bridge.js';
+import {
+  createFreshNotesState,
+  normalizeNotesState,
+} from './notes-protocol.js';
 
 export const EXTENSION_SETTINGS_KEY = 'st_cyber_phone';
 export const CHAT_METADATA_KEY = 'cyber_phone';
@@ -131,6 +135,7 @@ const VALID_PRESET_OVERRIDE_SCOPES = new Set([
   'ai_user',
   'ai_meta',
   'ai_dossier',
+  'notes_digest',
 ]);
 const MAX_FORUM_POSTS = 60;
 const MAX_FORUM_COMMENTS_PER_POST = 120;
@@ -768,6 +773,7 @@ export function createDefaultChatState() {
       wechat: createFreshWeChatState(),
       contacts: createFreshContactsState('玩家'),
       ai: createFreshAiState(),
+      notes: createFreshNotesState(),
     },
   };
 }
@@ -946,6 +952,7 @@ export function normalizeChatState(raw) {
       wechat: normalizeWeChatState(raw.apps?.wechat),
       contacts: normalizedContactsApp,
       ai: normalizeAiState(raw.apps?.ai),
+      notes: normalizeNotesState(raw.apps?.notes),
     },
   };
 }
@@ -3545,6 +3552,8 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
   fresh.apps.ai.threads = [];
   fresh.apps.ai.activeThreadId = '';
   fresh.apps.ai.publicDossier = { text: '', updatedAt: 0 };
+
+  fresh.apps.notes = createFreshNotesState();
 
   return normalizeChatState(fresh);
 }

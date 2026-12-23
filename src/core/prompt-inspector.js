@@ -21,6 +21,10 @@ import {
   buildStandaloneAiPrompt,
   buildStandaloneAiDossierTriggerPrompt,
 } from './ai-protocol.js';
+import {
+  collectNotesIncrementalDelta,
+  buildStandaloneNotesDigestTriggerPrompt,
+} from './notes-protocol.js';
 import { evaluateAppWorldbooks, evaluateHostWorldbooks } from './worldbook.js';
 import {
   applyOnlinePresetToOrderedPrompts,
@@ -128,6 +132,13 @@ export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
       { id: 'chat_user', label: 'A · 作为 User 聊', desc: '以玩家手机随身 AI 助手视角聊天时发出的提示词（走 AI 专属卡）' },
       { id: 'chat_meta', label: 'B · Meta / 人设创作', desc: '戏外创作者/人设打磨视角对话时发出的提示词（走 AI 专属卡）' },
       { id: 'distill_dossier', label: '蒸馏 AI 公共常识档案', desc: '生成/更新 User 模式公共常识库时发出的完整提示词' },
+    ],
+  },
+  {
+    appId: 'notes',
+    appLabel: '备忘录',
+    actions: [
+      { id: 'notes_digest', label: '生成跨应用增量纪要', desc: '按水位线采集勾选 App 新增动态并生成防天眼备忘录时发出的提示词（走备忘录·总结预设）' },
     ],
   },
 ]);
@@ -249,11 +260,12 @@ export function inspectActionPrompt({
   const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId === 'chat_user';
   const isImProfileAction = resolvedAppId === 'imessage' && resolvedActionId === 'generate_profile';
   const isImMemoryAction = resolvedAppId === 'imessage' && resolvedActionId === 'summarize_memory';
+  const isNotesDigestAction = resolvedAppId === 'notes';
   const presetScopeId = resolvedAppId === 'ai'
     ? (isAiDossierAction ? 'ai_dossier' : (isAiUserAction ? 'ai_user' : 'ai_meta'))
     : resolvedAppId === 'imessage'
       ? (isImProfileAction ? 'imessage_profile' : (isImMemoryAction ? 'imessage_memory' : 'imessage'))
-      : resolvedAppId;
+      : (isNotesDigestAction ? 'notes_digest' : resolvedAppId);
   const effectiveContext = isAiUserAction
     ? null
     : (context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null));
@@ -355,6 +367,18 @@ export function inspectActionPrompt({
     };
   }
 
+  let notesContext = null;
+  let notesDelta = null;
+  if (isNotesDigestAction) {
+    const currentStoryFloor = Math.max(0, (Array.isArray(rawChatList) ? rawChatList.length : 0) - 1);
+    notesDelta = collectNotesIncrementalDelta(chatState, { currentStoryFloor, charName, userName });
+    notesContext = {
+      deltaText: notesDelta.deltaText || '（示例预览：自上次归档水位线以来各勾选 App 的新增互动记录）',
+      floorSpanText: notesDelta.floorSpanText,
+      focusText: apps.notes?.focusDraft || '',
+    };
+  }
+
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: effectiveContext,
     tavernHelper,
@@ -369,6 +393,7 @@ export function inspectActionPrompt({
     contactsSummary: resolvedAppId === 'imessage' ? '' : contactsSummary,
     aiPublicDossierText: (isAiUserAction || isAiDossierAction) ? String(apps.ai?.publicDossier?.text || '') : '',
     imessageContext,
+    notesContext,
     maxRequestedHistoryDepth: isAiUserAction ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserAction || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
@@ -677,6 +702,11 @@ export function inspectActionPrompt({
         skills: prefs?.aiSkills,
       });
     }
+  } else if (isNotesDigestAction) {
+    baseOrderedPrompts = buildStandaloneNotesDigestTriggerPrompt({
+      floorSpanText: notesDelta?.floorSpanText || '',
+      includedAppLabels: notesDelta?.includedAppLabels || [],
+    });
   }
 
   const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, presetScopeId, {

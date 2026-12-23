@@ -438,9 +438,51 @@ function readLocalFileAsText(file) {
   });
 }
 
+function splitLeadingForwardedQuote(rawText) {
+  const normalized = String(rawText ?? '').replace(/\r\n?/g, '\n');
+  const match = /^>\s*\[转发自\s+([^\]·]+?)(?:\s*·\s*([^\]]+))?\][ \t]*(?:\n((?:>.*(?:\n|$))*))?/.exec(
+    normalized
+  );
+  if (!match) {
+    return { quote: null, restText: normalized };
+  }
+  const appLabel = String(match[1] || '').trim();
+  const author = String(match[2] || '').trim();
+  const header = author ? `转发自 ${appLabel} · ${author}` : `转发自 ${appLabel}`;
+  const rawBody = String(match[3] || '');
+  const bodyLines = rawBody.split('\n');
+  if (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '') {
+    bodyLines.pop();
+  }
+  const body = bodyLines
+    .map((line) => line.replace(/^>\s?/, ''))
+    .join('\n')
+    .trim();
+  const restText = normalized.slice(match[0].length).replace(/^(?:[ \t]*\n)+/, '');
+  return {
+    quote: {
+      header,
+      appLabel,
+      author,
+      body,
+    },
+    restText,
+  };
+}
+
+function formatForwardedQuoteMarkdown(quote) {
+  if (!quote || !quote.header) return '';
+  const bodyLines = String(quote.body || '')
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  return bodyLines ? `> [${quote.header}]\n${bodyLines}` : `> [${quote.header}]`;
+}
+
 export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
   const local = {
     draft: '',
+    attachedQuote: null,
     includeContext: true,
     activeSkillId: '',
     skillMenuOpen: false,
@@ -514,6 +556,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function resetState() {
     local.draft = '';
+    local.attachedQuote = null;
     local.includeContext = true;
     local.activeSkillId = '';
     local.skillMenuOpen = false;
@@ -622,8 +665,40 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return normalizeAiSkillsList(vm?.prefs?.aiSkills);
   }
 
+  function focusComposerInput() {
+    if (!rootEl) return;
+    const findInput = (node) => {
+      if (typeof node.getAttribute === 'function' && node.getAttribute('data-ai-focus') === 'composer-input') {
+        return node;
+      }
+      for (const c of node.children || []) {
+        const hit = findInput(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const inp = findInput(rootEl);
+    if (inp && typeof inp.focus === 'function') {
+      try {
+        inp.focus();
+        if (typeof inp.setSelectionRange === 'function' && typeof inp.value === 'string') {
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      } catch {
+        // Ignore synthetic DOM focus limitations.
+      }
+    }
+  }
+
   function prefillDraft(text, { focus = true, clearSkill = false } = {}) {
-    local.draft = String(text ?? '');
+    const parsed = splitLeadingForwardedQuote(text);
+    if (parsed.quote) {
+      local.attachedQuote = parsed.quote;
+      local.draft = parsed.restText;
+    } else {
+      local.attachedQuote = null;
+      local.draft = String(text ?? '');
+    }
     if (clearSkill) local.activeSkillId = '';
     local.drawerOpen = false;
     local.modePopoverOpen = false;
@@ -634,29 +709,37 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.skillManagerOpen = false;
     local.editingSkillDraft = null;
     rerenderSelf();
-    if (focus && rootEl) {
-      const findInput = (node) => {
-        if (typeof node.getAttribute === 'function' && node.getAttribute('data-ai-focus') === 'composer-input') {
-          return node;
-        }
-        for (const c of node.children || []) {
-          const hit = findInput(c);
-          if (hit) return hit;
-        }
-        return null;
-      };
-      const inp = findInput(rootEl);
-      if (inp && typeof inp.focus === 'function') {
-        try {
-          inp.focus();
-          if (typeof inp.setSelectionRange === 'function' && typeof inp.value === 'string') {
-            inp.setSelectionRange(inp.value.length, inp.value.length);
-          }
-        } catch {
-          // Ignore synthetic DOM focus limitations.
-        }
-      }
-    }
+    if (focus) focusComposerInput();
+  }
+
+  function setSharedQuote({ appLabel = '', author = '', snippet = '', note = '', focus = true, clearSkill = false } = {}) {
+    const cleanApp = String(appLabel || '').trim() || '分享';
+    const cleanAuthor = String(author || '').trim();
+    const header = cleanAuthor ? `转发自 ${cleanApp} · ${cleanAuthor}` : `转发自 ${cleanApp}`;
+    const body = String(snippet ?? '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/^>\s?/, '').trim())
+      .filter(Boolean)
+      .join('\n');
+    local.attachedQuote = {
+      header,
+      appLabel: cleanApp,
+      author: cleanAuthor,
+      body,
+    };
+    local.draft = String(note ?? '');
+    if (clearSkill) local.activeSkillId = '';
+    local.drawerOpen = false;
+    local.modePopoverOpen = false;
+    local.skillMenuOpen = false;
+    local.skillMenuSource = '';
+    local.skillQuery = '';
+    local.skillMatchRange = null;
+    local.skillManagerOpen = false;
+    local.editingSkillDraft = null;
+    rerenderSelf();
+    if (focus) focusComposerInput();
   }
   function resolveBrand(vm) {
     const raw = str(vm?.desktop?.aiBrand || vm?.prefs?.desktop?.aiBrand || vm?.aiBrand, 'chatgpt')
@@ -875,7 +958,21 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (msg.role === 'user') {
         const row = makeEl(doc, 'article', 'st-cp-ai-msg st-cp-ai-msg--user');
         row.dataset.msgId = msg.id;
-        row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', msg.content));
+        const parsed = splitLeadingForwardedQuote(msg.content);
+        if (parsed.quote) {
+          const quoteCard = makeEl(doc, 'div', 'st-cp-ai-msg-quote-card');
+          quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-badge', parsed.quote.header));
+          if (parsed.quote.body) {
+            quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-body', parsed.quote.body));
+          }
+          row.appendChild(quoteCard);
+          const cleanRest = parsed.restText.trim();
+          if (cleanRest) {
+            row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', cleanRest));
+          }
+        } else {
+          row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', msg.content));
+        }
         stream.appendChild(row);
         return;
       }
@@ -971,6 +1068,30 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     const form = makeEl(doc, 'form', 'st-cp-ai-composer-box');
 
+    if (local.attachedQuote) {
+      const q = local.attachedQuote;
+      const quoteCard = makeEl(doc, 'div', 'st-cp-ai-compose-quote');
+      const quoteHead = makeEl(doc, 'div', 'st-cp-ai-compose-quote-head');
+      quoteHead.appendChild(makeEl(doc, 'span', 'st-cp-ai-compose-quote-source', q.header));
+
+      const removeQuoteBtn = makeEl(doc, 'button', 'st-cp-ai-compose-quote-close', '×');
+      removeQuoteBtn.type = 'button';
+      removeQuoteBtn.setAttribute('aria-label', '移除引用卡片');
+      removeQuoteBtn.title = '移除引用卡片';
+      removeQuoteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        local.attachedQuote = null;
+        rerenderSelf();
+      });
+      quoteHead.appendChild(removeQuoteBtn);
+      quoteCard.appendChild(quoteHead);
+
+      if (q.body) {
+        quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-compose-quote-body', q.body));
+      }
+      form.appendChild(quoteCard);
+    }
+
     if (activeSkill) {
       const activePillRow = makeEl(doc, 'div', 'st-cp-ai-active-skill-row');
       const activePill = makeEl(
@@ -1008,7 +1129,9 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     textarea.setAttribute('data-ai-focus', 'composer-input');
 
     const hasSendableContent = () =>
-      Boolean(activeSkill) || Boolean(String(local.draft || textarea.value || '').trim());
+      Boolean(activeSkill) ||
+      Boolean(local.attachedQuote) ||
+      Boolean(String(local.draft || textarea.value || '').trim());
 
     const syncHeightAndSendState = (sendBtnEl) => {
       if (textarea.style && typeof textarea.scrollHeight === 'number' && textarea.scrollHeight > 0) {
@@ -1319,7 +1442,8 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     function submitDraft() {
       if (isGenerating) return;
       const extraText = String(local.draft || textarea.value || '').trim();
-      if (!activeSkill && !extraText) return;
+      const attachedQuote = local.attachedQuote;
+      if (!activeSkill && !attachedQuote && !extraText) return;
 
       let finalText = extraText;
       let resolvedSkillId = '';
@@ -1332,14 +1456,20 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
         } else {
           finalText = `${activeSkill.trigger} ${extraText}`;
         }
-      } else {
+      } else if (extraText) {
         const detected = detectAiSkillFromText(extraText, '', skillsList);
         if (detected && detected.skill) {
           resolvedSkillId = detected.skill.id;
         }
       }
 
+      if (attachedQuote) {
+        const quoteMarkdown = formatForwardedQuoteMarkdown(attachedQuote);
+        finalText = finalText ? `${quoteMarkdown}\n\n${finalText}` : quoteMarkdown;
+      }
+
       local.draft = '';
+      local.attachedQuote = null;
       local.activeSkillId = '';
       local.skillMenuOpen = false;
       local.skillMenuSource = '';
@@ -2082,5 +2212,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     render,
     resetState,
     prefillDraft,
+    setDraft: prefillDraft,
+    setSharedQuote,
   };
 }

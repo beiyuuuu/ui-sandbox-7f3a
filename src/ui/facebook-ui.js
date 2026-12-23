@@ -767,16 +767,23 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     render(lastVm, lastCallbacks);
   }
 
-  function resolvePerson(state, id) {
-    return (
-      findFacebookPerson(state, id) || {
-        id: id || 'unknown',
-        name: 'Facebook User',
-        bio: '',
-        avatar: '',
-        cover: '',
-        work: '',
-        location: '',
+  function resolvePerson(state, id, fallbackMeta = {}) {
+    const rawRef = isObj(id)
+      ? str(id.id || id.authorId || id.name || id.authorName).trim()
+      : str(id).trim();
+    const viewer = state?.viewer || { id: 'viewer', name: '玩家' };
+    const viewerId = str(viewer.id, 'viewer').trim() || 'viewer';
+    const refLower = rawRef.toLowerCase();
+
+    if (!rawRef) {
+      return {
+        id: 'unknown',
+        name: str(fallbackMeta?.name).trim() || 'Facebook User',
+        bio: str(fallbackMeta?.bio).trim(),
+        avatar: str(fallbackMeta?.avatar).trim(),
+        cover: str(fallbackMeta?.cover).trim(),
+        work: str(fallbackMeta?.work).trim(),
+        location: str(fallbackMeta?.location).trim(),
         education: '',
         links: '',
         contact: '',
@@ -785,8 +792,68 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         following: false,
         friendCycle: 0,
         initialized: false,
-      }
+      };
+    }
+
+    if (refLower === 'viewer' || rawRef === viewerId) {
+      return viewer;
+    }
+
+    const people = Array.isArray(state?.people) ? state.people : [];
+    const exactIdHit = people.find((owner) => owner && str(owner.id) === rawRef);
+    if (exactIdHit) return exactIdHit;
+    const lowerIdHit = people.find((owner) => owner && str(owner.id).trim().toLowerCase() === refLower);
+    if (lowerIdHit) return lowerIdHit;
+    const nameHit = people.find((owner) => owner && str(owner.name).trim().toLowerCase() === refLower);
+    if (nameHit) return nameHit;
+
+    const protoHit = findFacebookPerson(state, rawRef);
+    if (protoHit && protoHit.id !== viewerId) return protoHit;
+    if (
+      protoHit &&
+      protoHit.id === viewerId &&
+      refLower === str(viewer.name).trim().toLowerCase()
+    ) {
+      return protoHit;
+    }
+
+    const posts = Array.isArray(state?.posts) ? state.posts : [];
+    const stories = Array.isArray(state?.stories) ? state.stories : [];
+    const matchingPost = posts.find(
+      (p) =>
+        p &&
+        (str(p.author).trim().toLowerCase() === refLower ||
+          str(p.authorId).trim().toLowerCase() === refLower ||
+          str(p.authorName).trim().toLowerCase() === refLower)
     );
+    const matchingStory = stories.find(
+      (s) =>
+        s &&
+        (str(s.author).trim().toLowerCase() === refLower ||
+          str(s.authorId).trim().toLowerCase() === refLower ||
+          str(s.authorName).trim().toLowerCase() === refLower)
+    );
+    const guestName =
+      str(fallbackMeta?.name || matchingPost?.authorName || matchingStory?.authorName).trim() ||
+      (!/^u_fb_/i.test(rawRef) && !/^unknown$/i.test(rawRef) ? rawRef : 'Facebook User');
+
+    return {
+      id: rawRef,
+      name: guestName,
+      bio: str(fallbackMeta?.bio || matchingPost?.authorBio || '').trim(),
+      avatar: str(fallbackMeta?.avatar || matchingPost?.authorAvatar || matchingStory?.authorAvatar || '').trim(),
+      cover: str(fallbackMeta?.cover || '').trim(),
+      work: str(fallbackMeta?.work || '').trim(),
+      location: str(fallbackMeta?.location || matchingPost?.location || '').trim(),
+      education: '',
+      links: '',
+      contact: '',
+      friends: '',
+      friend: 'none',
+      following: false,
+      friendCycle: 0,
+      initialized: false,
+    };
   }
 
   function buildButton(
@@ -1106,7 +1173,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   }
 
   function buildPostHeader(doc, state, post) {
-    const owner = resolvePerson(state, post.author);
+    const owner = resolvePerson(state, post.author || post.authorId || post.authorName, {
+      name: post.authorName || '',
+      avatar: post.authorAvatar || '',
+      bio: post.authorBio || '',
+      location: post.location || '',
+    });
     const header = makeEl(doc, 'header', 'st-cp-fb-post-header');
 
     const avatarBtn = buildButton(
@@ -1497,7 +1569,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   }
 
   function buildCommentNode(doc, state, post, comment, isReply = false, parentAuthorName = '') {
-    const owner = resolvePerson(state, comment.author);
+    const owner = resolvePerson(state, comment.author || comment.authorId || comment.authorName, {
+      name: comment.authorName || '',
+      avatar: comment.authorAvatar || '',
+    });
     const row = makeEl(doc, 'article', `st-cp-fb-comment${isReply ? ' st-cp-fb-reply' : ''}`);
     row.dataset.commentId = comment.id;
 
@@ -1513,7 +1588,23 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const main = makeEl(doc, 'div', 'st-cp-fb-comment-main');
     const bubble = makeEl(doc, 'div', 'st-cp-fb-comment-bubble');
     const title = makeEl(doc, 'div', 'st-cp-fb-comment-title');
-    title.appendChild(makeEl(doc, 'span', 'st-cp-fb-comment-name', owner.name));
+    const commentNameEl = makeEl(doc, 'span', 'st-cp-fb-comment-name', owner.name);
+    commentNameEl.setAttribute('role', 'button');
+    commentNameEl.tabIndex = 0;
+    commentNameEl.style.cursor = 'pointer';
+    commentNameEl.dataset.fbStatic = 'true';
+    commentNameEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openProfile(owner.id, { fetchRemote: false });
+    });
+    commentNameEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        openProfile(owner.id, { fetchRemote: false });
+      }
+    });
+    title.appendChild(commentNameEl);
     title.appendChild(makeEl(doc, 'span', 'st-cp-fb-comment-time', `· ${comment.time}`));
 
     if (comment.author === post.author) {
@@ -1822,7 +1913,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       `st-cp-fb-iconbtn st-cp-fb-iconbtn--refresh${isGenerating ? ' is-spinning' : ''}`,
       '刷新 Facebook',
       () => {
-        if (local.view === 'profile' && (local.profileId || state.viewer.id) !== state.viewer.id) {
+        if (
+          local.view === 'profile' &&
+          resolvePerson(state, local.profileId || state.viewer.id).id !== state.viewer.id
+        ) {
           const owner = resolvePerson(state, local.profileId);
           emit('onRefreshFacebook', {
             kind: 'profile',
@@ -1870,7 +1964,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       input.setAttribute('aria-label', 'Search posts and people');
       input.setAttribute('data-fb-focus', 'search-input');
       input.value = local.searchQuery;
-      input.addEventListener('input', () => {
+      input.addEventListener('input', (e) => {
+        local.searchQuery = input.value;
+        if (e && e.isComposing) return;
+        rerenderSelf();
+      });
+      input.addEventListener('compositionend', () => {
         local.searchQuery = input.value;
         rerenderSelf();
       });
@@ -1894,8 +1993,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       ['profile', 'Profile', null, 0],
     ];
 
+    const viewingOwnProfile =
+      local.view === 'profile' &&
+      resolvePerson(state, local.profileId || state.viewer.id).id === state.viewer.id;
+
     for (const [view, label, iconName, badge] of tabs) {
-      const active = local.view === view;
+      const active = view === 'profile' ? viewingOwnProfile : local.view === view;
       const btn = buildButton(
         doc,
         `st-cp-fb-tab${active ? ' st-cp-fb-active' : ''}`,
@@ -2146,7 +2249,18 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       row.appendChild(avBtn);
 
       const info = makeEl(doc, 'div', 'st-cp-fb-friend-info');
-      info.appendChild(makeEl(doc, 'div', 'st-cp-fb-friend-name', owner.name));
+      const friendNameEl = makeEl(doc, 'div', 'st-cp-fb-friend-name', owner.name);
+      friendNameEl.setAttribute('role', 'button');
+      friendNameEl.tabIndex = 0;
+      friendNameEl.style.cursor = 'pointer';
+      friendNameEl.addEventListener('click', () => openProfile(owner.id));
+      friendNameEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openProfile(owner.id);
+        }
+      });
+      info.appendChild(friendNameEl);
       info.appendChild(makeEl(doc, 'div', 'st-cp-fb-friend-meta', metaText));
       row.appendChild(info);
 
@@ -2228,7 +2342,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     for (const item of state.notifications) {
-      const owner = resolvePerson(state, item.actor);
+      const owner = resolvePerson(state, item.actor || item.actorId || item.actorName, {
+        name: item.actorName || '',
+      });
       const row = buildButton(
         doc,
         `st-cp-fb-notification${item.read ? '' : ' st-cp-fb-unread'}`,
@@ -2240,7 +2356,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           if (item.postId && findFacebookPost(state, item.postId)) {
             openPostDetail(item.postId);
           } else {
-            openProfile(item.actor, { fetchRemote: false });
+            openProfile(owner.id, { fetchRemote: false });
           }
         }
       );
@@ -2548,7 +2664,23 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
     container.appendChild(filters);
 
-    const posts = getFacebookProfilePosts(state, owner.id);
+    let posts = getFacebookProfilePosts(state, owner.id);
+    if (posts.length === 0 && !own) {
+      const ownerIdLower = str(owner.id).trim().toLowerCase();
+      const ownerNameLower = str(owner.name).trim().toLowerCase();
+      posts = (Array.isArray(state.posts) ? state.posts : []).filter((p) => {
+        if (!p) return false;
+        const a = str(p.author).trim().toLowerCase();
+        const aid = str(p.authorId).trim().toLowerCase();
+        const an = str(p.authorName).trim().toLowerCase();
+        return (
+          (ownerIdLower && (a === ownerIdLower || aid === ownerIdLower)) ||
+          (ownerNameLower &&
+            ownerNameLower !== 'facebook user' &&
+            (a === ownerNameLower || an === ownerNameLower))
+        );
+      });
+    }
     if (local.profileTab === 'photos') {
       container.appendChild(buildProfilePhotos(doc, state, posts));
       return container;

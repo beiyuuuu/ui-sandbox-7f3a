@@ -75,6 +75,24 @@ import {
   normalizeAiSkillsList,
 } from './src/core/ai-protocol.js';
 import {
+  createFreshNotesState,
+  normalizeNotesState,
+  collectNotesIncrementalDelta,
+  advanceNotesCursor,
+  extractNotesDigestPayload,
+  buildStandaloneNotesDigestTriggerPrompt,
+  commitGeneratedNoteDigest,
+  replaceRegeneratedNoteDigest,
+  createManualBlankNote,
+  updateNoteItemState,
+  deleteNoteItemState,
+  setNotesFilterAppsState,
+  setNotesPrefsState,
+  bindQueuedNotesOnGenerationStart,
+  reconcileNotesWithStoryFloor,
+  buildCuratedNotesMainChatInjection,
+} from './src/core/notes-protocol.js';
+import {
   buildPublicDigest,
   buildContactsPoolSummary,
   buildAiPhoneSummary,
@@ -362,6 +380,11 @@ function recordPromptTrace({ appId = 'weibo', label = '', routeSummary = '', ord
   };
 }
 
+function getCurrentLastFloorIdx(context = getHostContext()) {
+  const len = Array.isArray(context?.chat) ? context.chat.length : 0;
+  return len > 0 ? len - 1 : 0;
+}
+
 function buildViewModel() {
   const context = getHostContext();
   const charKey = getCharacterKey(context);
@@ -369,13 +392,19 @@ function buildViewModel() {
   const injectEnabled = runtimeState.prefs.injectMainContext !== false;
   const charName = getCharName(context);
   const userName = getUserName(context);
+  const currentStoryFloor = getCurrentLastFloorIdx(context);
+  const notesState = normalizeNotesState(runtimeState.chatState.apps?.notes);
+  const notesMode = notesState.injectionMode || 'notes_curated';
   const mainDigest = enabled && injectEnabled
-    ? buildPublicDigest(runtimeState.chatState, { charName, userName })
+    ? (notesMode === 'legacy_auto'
+        ? buildPublicDigest(runtimeState.chatState, { charName, userName })
+        : buildCuratedNotesMainChatInjection(notesState, { currentLastFloorIdx: currentStoryFloor, charName }))
     : '';
 
   return {
     charName,
     userName,
+    currentStoryFloor,
     isEnabledForCurrentChar: enabled,
     isOpen: runtimeState.isOpen,
     activeScreen: runtimeState.activeScreen,
@@ -431,7 +460,9 @@ function buildViewModel() {
           }
         : {
             key: PROMPT_KEY,
-            positionLabel: '系统提示词内 · 深度 2（零协议防天眼）',
+            positionLabel: notesMode === 'legacy_auto'
+              ? '系统提示词内 · 深度 2（旧版自动摘要防天眼）'
+              : '系统提示词内 · 深度 2（精选备忘录防天眼回传）',
             active: Boolean(enabled && mainDigest),
             pausedByIsolation: false,
             charCount: mainDigest.length,
@@ -580,12 +611,15 @@ async function prepareAppPromptContext(
     extraActionText = '',
     incognitoNoPersona = false,
     imessageContext = null,
+    notesContext = null,
   } = {}
 ) {
   const isAiUserScope = appId === 'ai_user';
   const wbAppId = (appId === 'ai_user' || appId === 'ai_meta' || appId === 'ai_dossier')
     ? 'ai'
-    : ((appId === 'imessage_profile' || appId === 'imessage_memory') ? 'imessage' : appId);
+    : ((appId === 'imessage_profile' || appId === 'imessage_memory')
+        ? 'imessage'
+        : (appId === 'notes_digest' ? 'notes' : appId));
   if (!isAiUserScope) {
     await refreshHostWorldbooks(context, { silentRender: true });
   }
@@ -643,6 +677,7 @@ async function prepareAppPromptContext(
     appWorldbookText: appWbEval.text,
     contactsSummary: (wbAppId === 'imessage') ? '' : contactsSummary,
     imessageContext,
+    notesContext,
     maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
@@ -705,12 +740,21 @@ function syncExtensionPrompt() {
     return;
   }
 
-  // 主对话零协议污染 + 严格防天眼：仅注入 {{char}} 合理可知的「线上公开近况」，
-  // 绝不包含任何 XML/JSON 输出格式协议、匿名小号、锁推小号、与他人私聊或 AI 助手内容。
-  const digest = buildPublicDigest(runtimeState.chatState, {
-    charName: getCharName(context),
-    userName: getUserName(context),
-  });
+  // 主对话零协议污染 + 严格防天眼：
+  // 默认 'notes_curated' 仅注入玩家勾选「待带入下一层」的精选备忘录（0 条时写空字符串 0 tokens）；
+  // 若玩家切回 'legacy_auto'，沿用旧版公开近况摘要。
+  const notesState = normalizeNotesState(runtimeState.chatState.apps?.notes);
+  const notesMode = notesState.injectionMode || 'notes_curated';
+  const charName = getCharName(context);
+  const digest = notesMode === 'legacy_auto'
+    ? buildPublicDigest(runtimeState.chatState, {
+        charName,
+        userName: getUserName(context),
+      })
+    : buildCuratedNotesMainChatInjection(notesState, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(context),
+        charName,
+      });
   context.setExtensionPrompt(PROMPT_KEY, digest, position, depth);
 }
 
@@ -2218,6 +2262,149 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
     text: saved.publicDossier.text,
     skippedReason: saved.publicDossier.text ? '' : 'empty_reply',
   };
+}
+
+async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = {}) {
+  const context = getHostContext();
+  if (runtimeState.isGenerating) {
+    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+    return;
+  }
+  const currentStoryFloor = getCurrentLastFloorIdx(context);
+  const charName = getCharName(context);
+  const userName = getUserName(context);
+  const currentNotes = normalizeNotesState(runtimeState.chatState.apps?.notes);
+  runtimeState.chatState.apps.notes = currentNotes;
+
+  let existingNote = null;
+  let deltaReport = null;
+  let notesContext = null;
+  let floorSpanText = '';
+  let includedAppLabels = [];
+
+  if (regenerateNoteId) {
+    existingNote = currentNotes.items.find((it) => it && it.id === regenerateNoteId) || null;
+    if (!existingNote) {
+      notifyIsland('未找到要重新总结的备忘录', 'error');
+      return;
+    }
+    const snapText = String(existingNote.rawDeltaSnapshot || '').trim();
+    if (!snapText) {
+      notifyIsland('这条备忘录没有保存原始增量快照，无法重总结', 'info');
+      return;
+    }
+    floorSpanText = existingNote.floorEnd > 0
+      ? (existingNote.floorStart > 0 && existingNote.floorEnd > existingNote.floorStart
+        ? `第 ${existingNote.floorEnd} 楼之后（涵盖第 ${existingNote.floorStart} 楼～第 ${existingNote.floorEnd} 楼间隙）`
+        : `第 ${existingNote.floorEnd} 楼之后`)
+      : '开局期间';
+    notesContext = {
+      deltaText: snapText,
+      floorSpanText,
+      focusText: String(focusText || currentNotes.focusDraft || '').trim(),
+    };
+    includedAppLabels = existingNote.includedApps || [];
+  } else {
+    deltaReport = collectNotesIncrementalDelta(runtimeState.chatState, {
+      currentStoryFloor,
+      charName,
+      userName,
+      selectedApps: currentNotes.selectedDeltaApps,
+    });
+    if (!String(deltaReport.deltaText || '').trim()) {
+      notifyIsland('请至少勾选一个有新增动态的应用', 'info');
+      return;
+    }
+    floorSpanText = deltaReport.floorSpanText;
+    includedAppLabels = deltaReport.includedAppLabels;
+    notesContext = {
+      deltaText: deltaReport.deltaText,
+      floorSpanText: deltaReport.floorSpanText,
+      focusText: String(focusText || currentNotes.focusDraft || '').trim(),
+    };
+  }
+
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = regenerateNoteId ? '备忘录正在重新总结…' : '备忘录正在整理本段增量…';
+  runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: null });
+  renderAll();
+
+  try {
+    const ctxPack = await prepareAppPromptContext('notes_digest', context, {
+      includeContactsByDefault: true,
+      notesContext,
+    });
+    const basePrompts = buildStandaloneNotesDigestTriggerPrompt({
+      floorSpanText,
+      includedAppLabels,
+    });
+    const presetApplied = ctxPack.finalizePrompts(basePrompts);
+    recordPromptTrace({
+      appId: 'notes_digest',
+      label: runtimeState.generatingLabel,
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'notes_digest'),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+    const sampling = presetApplied.sampling?.maxTokens
+      ? presetApplied.sampling
+      : { temperature: 0.4, topP: 0.92, maxTokens: 8192 };
+
+    const rawText = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'notes_digest'),
+      sampling,
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+
+    const parsed = extractNotesDigestPayload(rawText, {
+      fallbackFloorSpan: existingNote
+        ? (existingNote.floorEnd > 0 ? `第 ${existingNote.floorEnd} 楼后` : '开局期间')
+        : (deltaReport?.floorSpanShort || '本段剧情后'),
+    });
+    if (!parsed.ok) {
+      const errMsg = parsed.error || '未能解析出有效的备忘录总结';
+      runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: errMsg });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(errMsg, 'error');
+      return;
+    }
+
+    if (existingNote) {
+      runtimeState.chatState.apps.notes = replaceRegeneratedNoteDigest(runtimeState.chatState.apps.notes, {
+        noteId: existingNote.id,
+        title: parsed.title,
+        content: parsed.content,
+      });
+      notifyIsland('备忘录已重新总结', 'success');
+    } else {
+      const committed = commitGeneratedNoteDigest(runtimeState.chatState.apps.notes, {
+        title: parsed.title,
+        content: parsed.content,
+        floorStart: deltaReport.floorStart,
+        floorEnd: deltaReport.floorEnd,
+        includedApps: deltaReport.includedApps,
+        rawDeltaSnapshot: deltaReport.deltaText,
+        deltaReport,
+        currentStoryFloor,
+      });
+      runtimeState.chatState.apps.notes = committed.state;
+      notifyIsland('已生成备忘录（待带入下一层正戏）', 'success');
+    }
+
+    saveChatState(context, runtimeState.chatState);
+    syncExtensionPrompt();
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: errMsg });
+    saveChatState(context, runtimeState.chatState);
+    setStatusBanner(errMsg, 'error', 5500);
+    notifyIsland('备忘录总结失败', 'error');
+  } finally {
+    runtimeState.isGenerating = false;
+    runtimeState.generatingLabel = '';
+    renderAll();
+  }
 }
 
 async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}) {
@@ -4880,6 +5067,102 @@ function createUICallbacks() {
       renderAll();
       return { ok: true };
     },
+
+    onToggleNotesDeltaApp: ({ appId, selected } = {}) => {
+      const context = getHostContext();
+      const cur = normalizeNotesState(runtimeState.chatState.apps?.notes);
+      const nextSet = new Set(cur.selectedDeltaApps || []);
+      if (selected) nextSet.add(appId);
+      else nextSet.delete(appId);
+      runtimeState.chatState.apps.notes = setNotesFilterAppsState(cur, [...nextSet]);
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onUpdateNotesPrefs: (patch = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps?.notes, patch);
+      saveChatState(context, runtimeState.chatState);
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'injectionMode')) {
+        syncExtensionPrompt();
+      }
+      renderAll();
+    },
+
+    onGenerateNotesDigest: async ({ focusText = '' } = {}) => {
+      await runSilentNotesDigest({ focusText });
+    },
+
+    onRegenerateNoteDigest: async ({ noteId = '' } = {}) => {
+      await runSilentNotesDigest({ regenerateNoteId: noteId });
+    },
+
+    onDismissNotesDelta: () => {
+      const context = getHostContext();
+      const currentStoryFloor = getCurrentLastFloorIdx(context);
+      const cur = normalizeNotesState(runtimeState.chatState.apps?.notes);
+      const deltaReport = collectNotesIncrementalDelta(runtimeState.chatState, {
+        currentStoryFloor,
+        charName: getCharName(context),
+        userName: getUserName(context),
+      });
+      runtimeState.chatState.apps.notes = advanceNotesCursor(cur, deltaReport, {
+        selectedAppsOnly: false,
+        currentStoryFloor,
+      });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland('已忽略本段未归档动态', 'info');
+      renderAll();
+    },
+
+    onCreateManualNote: () => {
+      const context = getHostContext();
+      const currentStoryFloor = getCurrentLastFloorIdx(context);
+      const created = createManualBlankNote(runtimeState.chatState.apps?.notes, { currentStoryFloor });
+      runtimeState.chatState.apps.notes = created.state;
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onSelectNote: ({ noteId = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps?.notes, {
+        activeNoteId: noteId || '',
+      });
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+    },
+
+    onToggleNoteStatus: ({ noteId = '', status = 'queued' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState.apps.notes = updateNoteItemState(runtimeState.chatState.apps?.notes, {
+        noteId,
+        status,
+      });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      renderAll();
+    },
+
+    onUpdateNoteItem: ({ noteId = '', title, content } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState.apps.notes = updateNoteItemState(runtimeState.chatState.apps?.notes, {
+        noteId,
+        title,
+        content,
+      });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+    },
+
+    onDeleteNoteItem: ({ noteId = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState.apps.notes = deleteNoteItemState(runtimeState.chatState.apps?.notes, { noteId });
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除备忘录（游标不回滚）', 'info');
+      renderAll();
+    },
   };
 }
 
@@ -5058,8 +5341,55 @@ function attachHostEvents(context) {
 
   subscribe(eventTypes.MESSAGE_RECEIVED, (messageId) => {
     processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
+    if (!runtimeState.isGenerating) {
+      const ctx = getHostContext();
+      const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+        eventType: 'message_received',
+      });
+      if (rec.changed) {
+        runtimeState.chatState.apps.notes = rec.state;
+        saveChatState(ctx, runtimeState.chatState);
+        syncExtensionPrompt();
+        renderAll();
+      }
+    }
     hideAllVisibleWeiboMarkup();
   });
+
+  if (eventTypes.MESSAGE_SENT) {
+    subscribe(eventTypes.MESSAGE_SENT, () => {
+      if (runtimeState.isGenerating) return;
+      const ctx = getHostContext();
+      const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+        eventType: 'user_message',
+      });
+      if (rec.changed) {
+        runtimeState.chatState.apps.notes = rec.state;
+        saveChatState(ctx, runtimeState.chatState);
+      }
+      syncExtensionPrompt();
+      renderAll();
+    });
+  }
+
+  if (eventTypes.USER_MESSAGE_RENDERED) {
+    subscribe(eventTypes.USER_MESSAGE_RENDERED, () => {
+      if (runtimeState.isGenerating) return;
+      const ctx = getHostContext();
+      const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+        eventType: 'user_message',
+      });
+      if (rec.changed) {
+        runtimeState.chatState.apps.notes = rec.state;
+        saveChatState(ctx, runtimeState.chatState);
+      }
+      syncExtensionPrompt();
+      renderAll();
+    });
+  }
 
   subscribe(eventTypes.MESSAGE_UPDATED, (messageId) => {
     processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
@@ -5068,15 +5398,39 @@ function attachHostEvents(context) {
 
   subscribe(eventTypes.MESSAGE_SWIPED, (messageId) => {
     processChatMessageAt(typeof messageId === 'number' ? messageId : undefined);
+    syncExtensionPrompt();
+    renderAll();
     hideAllVisibleWeiboMarkup();
   });
 
   subscribe(eventTypes.MESSAGE_DELETED, () => {
+    const ctx = getHostContext();
+    const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
+      currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+      eventType: 'message_deleted',
+    });
+    if (rec.changed) {
+      runtimeState.chatState.apps.notes = rec.state;
+      saveChatState(ctx, runtimeState.chatState);
+    }
     syncExtensionPrompt();
     renderAll();
   });
 
   subscribe(eventTypes.CHARACTER_MESSAGE_RENDERED, (messageId) => {
+    if (!runtimeState.isGenerating) {
+      const ctx = getHostContext();
+      const rec = reconcileNotesWithStoryFloor(runtimeState.chatState.apps?.notes, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+        eventType: 'message_received',
+      });
+      if (rec.changed) {
+        runtimeState.chatState.apps.notes = rec.state;
+        saveChatState(ctx, runtimeState.chatState);
+        syncExtensionPrompt();
+        renderAll();
+      }
+    }
     const doc = globalThis.document;
     if (doc && typeof messageId === 'number') {
       const mesEl = doc.querySelector(`#chat .mes[mesid="${messageId}"]`);
@@ -5087,6 +5441,16 @@ function attachHostEvents(context) {
   });
 
   subscribe(eventTypes.GENERATION_STARTED, () => {
+    if (!runtimeState.isGenerating) {
+      const ctx = getHostContext();
+      const bound = bindQueuedNotesOnGenerationStart(runtimeState.chatState.apps?.notes, {
+        currentLastFloorIdx: getCurrentLastFloorIdx(ctx),
+      });
+      if (bound.changed) {
+        runtimeState.chatState.apps.notes = bound.state;
+        saveChatState(ctx, runtimeState.chatState);
+      }
+    }
     syncExtensionPrompt();
   });
 

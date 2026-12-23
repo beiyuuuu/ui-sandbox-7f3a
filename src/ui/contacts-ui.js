@@ -524,7 +524,12 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     searchInput.setAttribute('aria-label', '搜索联系人');
     searchInput.setAttribute('data-ct-focus', 'search-input');
     searchInput.value = local.searchQuery;
-    searchInput.addEventListener('input', () => {
+    searchInput.addEventListener('input', (e) => {
+      local.searchQuery = searchInput.value;
+      if (e && e.isComposing) return;
+      rerenderSelf();
+    });
+    searchInput.addEventListener('compositionend', () => {
       local.searchQuery = searchInput.value;
       rerenderSelf();
     });

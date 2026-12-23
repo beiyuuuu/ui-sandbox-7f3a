@@ -15,7 +15,13 @@ import { createXSubApp } from './x-ui.js';
 import { createWeChatSubApp } from './wechat-ui.js';
 import { createContactsSubApp } from './contacts-ui.js';
 import { createAiSubApp } from './ai-ui.js';
+import { createNotesSubApp } from './notes-ui.js';
 import { NATIVE_APP_ICONS } from './app-icons.js';
+import {
+  createFreshNotesState,
+  normalizeNotesState,
+  collectNotesIncrementalDelta,
+} from '../core/notes-protocol.js';
 import {
   sanitizeIMessageImageUrl,
   parseIMessageImageContent,
@@ -34,7 +40,7 @@ export function createCyberPhoneUI(callbacks) {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const ROOT_ID = 'st-cyber-phone-root';
   const ORB_ID = 'st-cyber-phone-orb';
-  const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'wallet', 'appstore', 'contacts', 'settings'];
+  const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'notes', 'wallet', 'appstore', 'contacts', 'settings'];
   const TOGGLEABLE_APPS = ['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai'];
   const WEIBO_TABS = ['feed', 'hot', 'mutual', 'me'];
   const RELATIONS = ['mutual', 'following', 'follower', 'none'];
@@ -66,6 +72,7 @@ export function createCyberPhoneUI(callbacks) {
     ['ai_user', 'AI·User'],
     ['ai_meta', 'AI·Meta'],
     ['ai_dossier', 'AI·蒸馏'],
+    ['notes_digest', '备忘录·总结'],
   ];
   const PRESET_SCOPE_IDS = PRESET_SCOPES.map(([id]) => id);
   const AI_SHARE_RECIPIENT = '__ai_assistant__';
@@ -301,6 +308,24 @@ export function createCyberPhoneUI(callbacks) {
     const wechatRaw = isObj(apps.wechat) ? apps.wechat : {};
     const contactsRaw = isObj(apps.contacts) ? apps.contacts : {};
     const aiRaw = isObj(apps.ai) ? apps.ai : {};
+    const notesNorm = isObj(apps.notes) ? normalizeNotesState(apps.notes) : createFreshNotesState();
+    const currentStoryFloor = Math.max(
+      0,
+      num(r.currentStoryFloor) !== null
+        ? Math.floor(num(r.currentStoryFloor))
+        : Math.max(0, (num(memStatusRaw.totalChatFloors) || 1) - 1)
+    );
+    const charNameNorm = str(r.charName).trim();
+    const userNameNorm = str(r.userName).trim();
+    const notesDeltaReport = collectNotesIncrementalDelta(
+      { apps: { ...apps, notes: notesNorm } },
+      {
+        currentStoryFloor,
+        charName: charNameNorm || '角色',
+        userName: userNameNorm || '玩家',
+        selectedApps: notesNorm.selectedDeltaApps,
+      }
+    );
     const sb = isObj(r.statusBanner) ? r.statusBanner : null;
     let lastError = '';
     if (typeof wb.lastError === 'string') lastError = wb.lastError;
@@ -446,6 +471,9 @@ export function createCyberPhoneUI(callbacks) {
       wechat: wechatNorm,
       contacts: contactsNorm,
       ai: aiNorm,
+      notes: notesNorm,
+      notesDeltaReport,
+      currentStoryFloor,
       dataStats: normDataStats(r.dataStats, {
         weibo: weiboNorm,
         imessage: imessageNorm,
@@ -994,9 +1022,10 @@ export function createCyberPhoneUI(callbacks) {
   };
 
   const refs = {};
-  const timers = { clock: 0, ticker: 0, island: 0, flush: 0 };
+  const timers = { clock: 0, ticker: 0, island: 0, flush: 0, notesToast: 0 };
   const listeners = [];
   let composing = false;
+  let composingEl = null;
   let deferred = false;
   let isFullscreen = false;
   let shellPos = null;
@@ -1041,6 +1070,89 @@ export function createCyberPhoneUI(callbacks) {
     getWin: () => win,
     notifyIsland: (text, kind) => notifyIsland(text, kind),
   });
+  const safeNotesCall = (name, payload) => {
+    try {
+      const res = payload === undefined ? emit(name) : emit(name, payload);
+      if (res && typeof res.then === 'function') {
+        return res.catch((err) => {
+          notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        });
+      }
+      return res;
+    } catch (err) {
+      notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+      return undefined;
+    }
+  };
+  const notesSubApp = createNotesSubApp({
+    onClosePhone: () => setOpen(false),
+    onBackHome: () => switchScreen('home'),
+    onToggleNotesDeltaApp: (payload) => safeNotesCall('onToggleNotesDeltaApp', payload),
+    onUpdateNotesPrefs: (payload) => safeNotesCall('onUpdateNotesPrefs', payload),
+    onGenerateNotesDigest: (payload) => safeNotesCall('onGenerateNotesDigest', payload),
+    onDismissNotesDelta: () => safeNotesCall('onDismissNotesDelta'),
+    onCreateManualNote: () => safeNotesCall('onCreateManualNote'),
+    onSelectNote: (payload) => safeNotesCall('onSelectNote', payload),
+    onToggleNoteStatus: (payload) => safeNotesCall('onToggleNoteStatus', payload),
+    onRegenerateNoteDigest: (payload) => safeNotesCall('onRegenerateNoteDigest', payload),
+    onDeleteNoteItem: (payload) => safeNotesCall('onDeleteNoteItem', payload),
+    onUpdateNoteItem: (payload) => safeNotesCall('onUpdateNoteItem', payload),
+  });
+
+  function syncComposingLiveness() {
+    if (!composing) return;
+    if (!composingEl || !composingEl.isConnected || (doc && doc.activeElement && doc.activeElement !== composingEl)) {
+      composing = false;
+      composingEl = null;
+    }
+  }
+
+  function hideNotesCloseToast() {
+    if (win && timers.notesToast) {
+      win.clearTimeout(timers.notesToast);
+      timers.notesToast = 0;
+    }
+    if (refs.notesCloseToast && refs.notesCloseToast.parentNode) {
+      refs.notesCloseToast.parentNode.removeChild(refs.notesCloseToast);
+    }
+    refs.notesCloseToast = null;
+  }
+
+  function showNotesCloseToast(unarchivedCount) {
+    if (!mounted || destroyed || !refs.root || !doc || !win) return;
+    const count = Math.max(0, Math.floor(Number(unarchivedCount) || 0));
+    if (count <= 0) return;
+    hideNotesCloseToast();
+    const toast = h('div', {
+      class: 'st-cp-notes-close-toast',
+      role: 'status',
+      'aria-live': 'polite',
+    },
+      h('div', {
+        class: 'st-cp-notes-close-toast__text',
+        text: `📱 本段有 ${count} 条新手机动态尚未记入备忘录`,
+      }),
+      h('div', { class: 'st-cp-notes-close-toast__actions' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-notes-close-toast__btn st-cp-notes-close-toast__btn--primary',
+          onclick: () => {
+            hideNotesCloseToast();
+            open('notes');
+          },
+        }, '立即总结'),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-notes-close-toast__btn',
+          onclick: () => hideNotesCloseToast(),
+        }, '直接回正戏')));
+    refs.root.appendChild(toast);
+    refs.notesCloseToast = toast;
+    timers.notesToast = win.setTimeout(() => {
+      timers.notesToast = 0;
+      hideNotesCloseToast();
+    }, 4000);
+  }
 
   function on(target, type, fn, opts) {
     if (!target || typeof target.addEventListener !== 'function') return;
@@ -1413,6 +1525,12 @@ export function createCyberPhoneUI(callbacks) {
     if (vm.isOpen === open) return;
     const wasOpen = vm.isOpen;
     vm.isOpen = open;
+    if (open) {
+      hideNotesCloseToast();
+    } else {
+      composing = false;
+      composingEl = null;
+    }
     if (wasOpen && !open && vm.activeScreen === 'live') {
       try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
     }
@@ -1421,6 +1539,10 @@ export function createCyberPhoneUI(callbacks) {
       if (a && refs.root && refs.root.contains(a)) {
         try { a.blur(); } catch (_) { /* ignore */ }
         if (refs.orb && !refs.orb.hidden) { try { refs.orb.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+      }
+      const unarchived = vm.notesDeltaReport ? vm.notesDeltaReport.totalUnarchivedCount : 0;
+      if (wasOpen && unarchived > 0 && vm.notes && vm.notes.closeReminderEnabled !== false) {
+        showNotesCloseToast(unarchived);
       }
     }
     paint(true);
@@ -1434,6 +1556,8 @@ export function createCyberPhoneUI(callbacks) {
     }
   }
   function switchScreen(screen, opts) {
+    composing = false;
+    composingEl = null;
     const s = oneOf(screen, SCREENS, 'home');
     if (isObj(opts) && (opts.walletTab === 'ai' || opts.walletTab === 'phone')) {
       ui.walletTab = opts.walletTab;
@@ -2198,8 +2322,9 @@ export function createCyberPhoneUI(callbacks) {
     on(root, 'keydown', keyGuard);
     on(root, 'keyup', (e) => e.stopPropagation());
     on(root, 'keypress', (e) => e.stopPropagation());
-    on(root, 'compositionstart', () => { composing = true; });
-    on(root, 'compositionend', () => { composing = false; scheduleFlush(); });
+    on(root, 'compositionstart', (e) => { composing = true; composingEl = e.target || null; });
+    on(root, 'compositionend', () => { composing = false; composingEl = null; scheduleFlush(); });
+    on(root, 'compositioncancel', () => { composing = false; composingEl = null; scheduleFlush(); });
     on(root, 'focusout', () => scheduleFlush());
     on(root, 'blur', () => scheduleFlush(), true);
     on(root, 'wheel', (e) => e.stopPropagation(), { passive: true });
@@ -2238,6 +2363,7 @@ export function createCyberPhoneUI(callbacks) {
     if (timers.flush) win.clearTimeout(timers.flush);
     timers.flush = win.setTimeout(() => {
       timers.flush = 0;
+      syncComposingLiveness();
       if (deferred && !composing && !isTypingInPhone()) paint(true);
     }, 260);
   }
@@ -2629,6 +2755,7 @@ export function createCyberPhoneUI(callbacks) {
 
   function paint(force) {
     if (!mounted || destroyed) return;
+    syncComposingLiveness();
     applyRootState();
     paintOrb();
     paintIsland();
@@ -2728,6 +2855,7 @@ export function createCyberPhoneUI(callbacks) {
     if (vm.activeScreen === 'live') return buildLive();
     if (vm.activeScreen === 'x') return buildX();
     if (vm.activeScreen === 'ai') return buildAi();
+    if (vm.activeScreen === 'notes') return buildNotes();
     if (vm.activeScreen === 'wallet') return buildWallet();
     if (vm.activeScreen === 'appstore') return buildAppStore();
     if (vm.activeScreen === 'contacts') return buildContacts();
@@ -2775,6 +2903,31 @@ export function createCyberPhoneUI(callbacks) {
       onSaveAiSkills: (payload) => safeAiCall('onSaveAiSkills', payload),
     };
     return aiSubApp.render(aiVm, aiCallbacks);
+  }
+
+  function buildNotes() {
+    const notesVm = {
+      charName: vm.charName,
+      userName: vm.userName,
+      isGenerating: vm.isGenerating,
+      currentStoryFloor: vm.currentStoryFloor,
+      notes: vm.notes,
+      notesDeltaReport: vm.notesDeltaReport,
+      chatState: {
+        apps: {
+          weibo: vm.weibo,
+          wechat: vm.wechat,
+          imessage: vm.imessage,
+          forum: vm.forum,
+          facebook: vm.facebook,
+          live: vm.live,
+          x: vm.x,
+          contacts: vm.contacts,
+          notes: vm.notes,
+        },
+      },
+    };
+    return notesSubApp.render(doc, notesVm);
   }
 
   function buildWeChat() {
@@ -3269,6 +3422,7 @@ export function createCyberPhoneUI(callbacks) {
     const liveImg = nativeIconImg('live');
     const xImg = nativeIconImg('x');
     const aiImg = nativeIconImg(aiBrand);
+    const notesImg = nativeIconImg('notes');
     const walletImg = nativeIconImg('wallet');
     const appstoreImg = nativeIconImg('appstore');
     const msgImg = nativeIconImg('messages');
@@ -3290,7 +3444,21 @@ export function createCyberPhoneUI(callbacks) {
     for (const id of TOGGLEABLE_APPS) {
       if (installed.includes(id) && toggleableDefs[id]) gridIcons.push(toggleableDefs[id]());
     }
+    const notesUnarchived = vm.notesDeltaReport ? vm.notesDeltaReport.totalUnarchivedCount : 0;
+    const notesQueued = arr(vm.notes && vm.notes.items).filter((it) => it && it.status === 'queued').length;
+    const notesBadge = notesUnarchived > 0 ? notesUnarchived : notesQueued;
     gridIcons.push(
+      appIcon({
+        key: 'notes',
+        label: '备忘录',
+        glyph: notesImg || h('span', { class: 'st-cp-glyph', text: '记' }),
+        hasImg: !!notesImg,
+        badge: notesBadge,
+        aria: notesUnarchived > 0
+          ? `备忘录，${notesUnarchived} 条待总结动态`
+          : (notesQueued > 0 ? `备忘录，${notesQueued} 条待带入正戏` : '备忘录'),
+        onClick: () => switchScreen('notes'),
+      }),
       appIcon({ key: 'wallet', label: '钱包', glyph: walletImg || icon('wallet', 'st-cp-glyph-icon'), hasImg: !!walletImg, badge: 0, aria: '钱包 · API 与算力中心', onClick: () => switchScreen('wallet') }),
       appIcon({ key: 'appstore', label: 'App Store', glyph: appstoreImg || h('span', { class: 'st-cp-glyph', text: 'A' }), hasImg: !!appstoreImg, badge: 0, aria: 'App Store · 管理桌面应用', onClick: () => switchScreen('appstore') }),
     );
@@ -7596,6 +7764,7 @@ export function createCyberPhoneUI(callbacks) {
     { appId: 'x', appLabel: 'X', actions: [{ id: 'refresh', label: '刷新时间线', desc: '生成外网推文与趋势' }] },
     { appId: 'contacts', appLabel: '通讯录', actions: [{ id: 'sync', label: '根据剧情生成', desc: '从最近剧情提取联系人' }] },
     { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }, { id: 'distill_dossier', label: '蒸馏 AI 公共常识档案', desc: '生成/更新 User 模式公共常识库时发出的完整提示词' }] },
+    { appId: 'notes', appLabel: '备忘录', actions: [{ id: 'notes_digest', label: '生成增量备忘录', desc: '跨应用增量动态总结' }] },
   ];
   function approxUiTokenCount(rawText, precomputed) {
     const pre = num(precomputed);
@@ -8447,6 +8616,8 @@ export function createCyberPhoneUI(callbacks) {
     try { wechatSubApp.resetState(); } catch (_) { /* ignore */ }
     try { contactsSubApp.resetState(); } catch (_) { /* ignore */ }
     try { aiSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { notesSubApp.resetState(); } catch (_) { /* ignore */ }
+    hideNotesCloseToast();
     teardownDom();
     destroyed = true;
   }

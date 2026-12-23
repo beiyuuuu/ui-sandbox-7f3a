@@ -15,6 +15,7 @@ export const PRESET_SCOPE_IDS = [
   'ai_user',
   'ai_meta',
   'ai_dossier',
+  'notes_digest',
 ];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
@@ -39,6 +40,7 @@ const PROTOCOL_ANCHOR_TAGS = {
   ai_user: '',
   ai_meta: '',
   ai_dossier: '<world_public_commonsense>...</world_public_commonsense>',
+  notes_digest: '<notes_digest>...</notes_digest>',
 };
 
 function isPlainObject(value) {
@@ -280,7 +282,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier)$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier|notes_(?:delta|floor_span|focus))$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -904,6 +906,9 @@ const IM_UNSUMMARIZED_SLOT_RE = /\{\{\s*cp_im_unsummarized_messages\s*\}\}/gi;
 const IM_DIRECTORY_CARD_SLOT_RE = /\{\{\s*cp_im_directory_card\s*\}\}/gi;
 const IM_SUMMARY_FOCUS_SLOT_RE = /\{\{\s*cp_im_summary_focus\s*\}\}/gi;
 const IM_CONTACT_NAME_SLOT_RE = /\{\{\s*cp_im_contact_name\s*\}\}/gi;
+const NOTES_DELTA_SLOT_RE = /\{\{\s*cp_notes_delta\s*\}\}/gi;
+const NOTES_FLOOR_SPAN_SLOT_RE = /\{\{\s*cp_notes_floor_span\s*\}\}/gi;
+const NOTES_FOCUS_SLOT_RE = /\{\{\s*cp_notes_focus\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
@@ -934,6 +939,9 @@ export function inspectPresetSlots(presetsState, appId) {
     usesImUnsummarizedSlot: false,
     usesImDirectoryCardSlot: false,
     usesImSummaryFocusSlot: false,
+    usesNotesDeltaSlot: false,
+    usesNotesFloorSpanSlot: false,
+    usesNotesFocusSlot: false,
     activeSlotNames: [],
   };
   if (!info.hasPreset) return info;
@@ -1039,6 +1047,21 @@ export function inspectPresetSlots(presetsState, appId) {
     if (IM_CONTACT_NAME_SLOT_RE.test(txt)) {
       slotSet.add('{{cp_im_contact_name}}');
     }
+    NOTES_DELTA_SLOT_RE.lastIndex = 0;
+    if (NOTES_DELTA_SLOT_RE.test(txt)) {
+      info.usesNotesDeltaSlot = true;
+      slotSet.add('{{cp_notes_delta}}');
+    }
+    NOTES_FLOOR_SPAN_SLOT_RE.lastIndex = 0;
+    if (NOTES_FLOOR_SPAN_SLOT_RE.test(txt)) {
+      info.usesNotesFloorSpanSlot = true;
+      slotSet.add('{{cp_notes_floor_span}}');
+    }
+    NOTES_FOCUS_SLOT_RE.lastIndex = 0;
+    if (NOTES_FOCUS_SLOT_RE.test(txt)) {
+      info.usesNotesFocusSlot = true;
+      slotSet.add('{{cp_notes_focus}}');
+    }
   }
   info.activeSlotNames = [...slotSet];
   return info;
@@ -1125,6 +1148,7 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return out
       .replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_im_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_notes_[a-z0-9_]+\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_history\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
   }
@@ -1363,6 +1387,23 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return val;
   });
 
+  const notesSnap = memorySnapshot.notes || {};
+  out = out.replace(/\{\{\s*cp_notes_delta\s*\}\}/gi, (m) => {
+    const val = notesSnap.deltaText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_notes_floor_span\s*\}\}/gi, (m) => {
+    const val = notesSnap.floorSpanText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_notes_focus\s*\}\}/gi, (m) => {
+    const val = notesSnap.focusText || '（无额外侧重，请按标准高信噪比原则提取）';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+
   return out;
 }
 
@@ -1513,6 +1554,7 @@ export function applyOnlinePresetToOrderedPrompts(
     x: /<(?:x[-_]?app|twitter)>/i,
     contacts: /<(?:contacts[-_]?app|phone[-_]?contacts)>/i,
     ai_dossier: /<world_public_commonsense>/i,
+    notes_digest: /<notes[-_]?digest>/i,
   };
 
   const allPresetCombined = [...beforeMsgs, ...afterMsgs].map((m) => m.content).join('\n');

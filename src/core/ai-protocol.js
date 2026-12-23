@@ -1114,6 +1114,50 @@ export function ensureAiUserThread(aiState, options = {}) {
 }
 
 /**
+ * Builds the concise single `role: 'user'` trigger message for the `ai_dossier`
+ * preset pipeline (`distillAiPublicDossierIfNeeded` & Prompt Inspector `distill_dossier`).
+ */
+export function buildStandaloneAiDossierTriggerPrompt({
+  weiboHotSearches = [],
+  xTrends = [],
+} = {}) {
+  const publicBuzz = [];
+  if (Array.isArray(weiboHotSearches)) {
+    const wbTags = weiboHotSearches
+      .map((item) => cleanSingleLine(typeof item === 'string' ? item : (item?.tag || item?.title || ''), 60, ''))
+      .filter(Boolean)
+      .slice(0, 8);
+    if (wbTags.length > 0) {
+      publicBuzz.push(`- 微博公开热搜：${wbTags.join(' / ')}`);
+    }
+  }
+  if (Array.isArray(xTrends)) {
+    const trendTags = xTrends
+      .map((item) => cleanSingleLine(typeof item === 'string' ? item : (item?.topic || item?.tag || item?.title || ''), 60, ''))
+      .filter(Boolean)
+      .slice(0, 8);
+    if (trendTags.length > 0) {
+      publicBuzz.push(`- X 公开趋势：${trendTags.join(' / ')}`);
+    }
+  }
+
+  const lines = [];
+  if (publicBuzz.length > 0) {
+    lines.push('【当前公开社媒热搜/趋势参考】');
+    lines.push(...publicBuzz);
+    lines.push('');
+  }
+  lines.push('请基于上方全部设定、故事梗概与近期正文进展，立即执行公私分拣并输出最新的《AI 所知公共常识档案》。');
+
+  return [
+    {
+      role: 'user',
+      content: lines.join('\n'),
+    },
+  ];
+}
+
+/**
  * Builds a single-turn lightweight prompt to distill `<world_public_commonsense>`
  * strictly stripped of all private character secrets, crushes, traumas, and hidden plots.
  */

@@ -12,6 +12,7 @@ export const PRESET_SCOPE_IDS = [
   'contacts',
   'ai_user',
   'ai_meta',
+  'ai_dossier',
 ];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
@@ -33,6 +34,7 @@ const PROTOCOL_ANCHOR_TAGS = {
   ai: '',
   ai_user: '',
   ai_meta: '',
+  ai_dossier: '<world_public_commonsense>...</world_public_commonsense>',
 };
 
 function isPlainObject(value) {
@@ -1237,6 +1239,7 @@ export function applyOnlinePresetToOrderedPrompts(
     live: /<live[-_]?(?:room|lobby|stream)>/i,
     x: /<(?:x[-_]?app|twitter)>/i,
     contacts: /<(?:contacts[-_]?app|phone[-_]?contacts)>/i,
+    ai_dossier: /<world_public_commonsense>/i,
   };
 
   const allPresetCombined = [...beforeMsgs, ...afterMsgs].map((m) => m.content).join('\n');

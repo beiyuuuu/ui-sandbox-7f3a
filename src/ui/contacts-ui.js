@@ -567,8 +567,9 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
       myCardBtn.addEventListener('click', () => openMyCardEditor(state));
       scroll.appendChild(myCardBtn);
 
-      // Auto-sync toggle strip
+      // Auto-sync toggle strip (temporarily hidden in UI; logic kept intact)
       const autoRow = makeEl(doc, 'div', 'st-cp-ct-autosync-row');
+      autoRow.hidden = true;
       autoRow.appendChild(
         makeEl(doc, 'span', 'st-cp-ct-autosync-label', '随剧情自动补充新角色进通讯录')
       );

@@ -63,6 +63,7 @@ export function createCyberPhoneUI(callbacks) {
     ['contacts', '通讯录'],
     ['ai_user', 'AI·User'],
     ['ai_meta', 'AI·Meta'],
+    ['ai_dossier', 'AI·蒸馏'],
   ];
   const PRESET_SCOPE_IDS = PRESET_SCOPES.map(([id]) => id);
   const AI_SHARE_RECIPIENT = '__ai_assistant__';
@@ -6669,7 +6670,7 @@ export function createCyberPhoneUI(callbacks) {
     { appId: 'live', appLabel: 'TikTok', actions: [{ id: 'lobby', label: '刷新直播大厅', desc: '按方向发现直播间' }, { id: 'room', label: '刷新直播间画面', desc: '推进直播画面与弹幕' }] },
     { appId: 'x', appLabel: 'X', actions: [{ id: 'refresh', label: '刷新时间线', desc: '生成外网推文与趋势' }] },
     { appId: 'contacts', appLabel: '通讯录', actions: [{ id: 'sync', label: '根据剧情生成', desc: '从最近剧情提取联系人' }] },
-    { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }] },
+    { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }, { id: 'distill_dossier', label: '蒸馏 AI 公共常识档案', desc: '生成/更新 User 模式公共常识库时发出的完整提示词' }] },
   ];
   function approxUiTokenCount(rawText, precomputed) {
     const pre = num(precomputed);

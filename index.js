@@ -60,7 +60,7 @@ import {
 } from './src/core/contacts-protocol.js';
 import {
   buildStandaloneAiPrompt,
-  buildAiPublicDossierDistillPrompt,
+  buildStandaloneAiDossierTriggerPrompt,
   normalizeAiSkillsList,
 } from './src/core/ai-protocol.js';
 import {
@@ -553,7 +553,7 @@ async function prepareAppPromptContext(
   } = {}
 ) {
   const isAiUserScope = appId === 'ai_user';
-  const wbAppId = (appId === 'ai_user' || appId === 'ai_meta') ? 'ai' : appId;
+  const wbAppId = (appId === 'ai_user' || appId === 'ai_meta' || appId === 'ai_dossier') ? 'ai' : appId;
   if (!isAiUserScope) {
     await refreshHostWorldbooks(context, { silentRender: true });
   }
@@ -564,7 +564,7 @@ async function prepareAppPromptContext(
   const recentFloors = isAiUserScope ? [] : getRecentChatFloors(context, 16);
   const recentText = recentFloors.slice(-8).join('\n');
   const actionText = [buildAppActionScanHint(wbAppId), extraActionText].filter(Boolean).join('\n');
-  const hostWbEval = isAiUserScope
+  let hostWbEval = isAiUserScope
     ? { text: '', activeEntriesCount: 0, constantHitCount: 0, selectiveHitCount: 0, hasEnabledBooks: false, totalBoundBooks: 0 }
     : evaluateHostWorldbooks(
         runtimeState.loadedHostBooks,
@@ -578,7 +578,7 @@ async function prepareAppPromptContext(
     charName,
     userName,
   });
-  const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+  let combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const contactsSummary = isAiUserScope ? '' : buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
   const effectiveMemoryConfig = isAiUserScope
     ? {
@@ -603,7 +603,9 @@ async function prepareAppPromptContext(
     userName,
     userPersona: rawPersona,
     incognitoNoPersona,
-    aiPublicDossierText: isAiUserScope ? String(runtimeState.chatState.apps.ai?.publicDossier?.text || '') : '',
+    aiPublicDossierText: (isAiUserScope || appId === 'ai_dossier')
+      ? String(runtimeState.chatState.apps.ai?.publicDossier?.text || '')
+      : '',
     worldbookText: combinedWbText,
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
@@ -612,6 +614,22 @@ async function prepareAppPromptContext(
     suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
   });
+  if (appId === 'ai_dossier' && memorySnapshot.combinedMemoryText) {
+    hostWbEval = evaluateHostWorldbooks(
+      runtimeState.loadedHostBooks,
+      runtimeState.hostWorldbookOverrides,
+      {
+        recentText,
+        recentFloors,
+        actionText: [actionText, memorySnapshot.combinedMemoryText].filter(Boolean).join('\n'),
+        charName,
+        userName,
+      }
+    );
+    combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+    memorySnapshot.hostWorldbookText = String(hostWbEval.text || '').trim();
+    memorySnapshot.worldbookText = String(combinedWbText || '').trim();
+  }
 
   return {
     charName,
@@ -1817,38 +1835,44 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
     return { distilled: false, text: existing, skippedReason: 'cached' };
   }
 
-  await refreshHostWorldbooks(context, { silentRender: true });
-  const charName = getCharName(context);
-  const userName = getUserName(context);
-  const recentFloors = getRecentChatFloors(context, 16);
-  const hostWbEval = evaluateHostWorldbooks(
-    runtimeState.loadedHostBooks,
-    runtimeState.hostWorldbookOverrides,
-    {
-      recentText: recentFloors.slice(-8).join('\n'),
-      recentFloors,
-      actionText: charName,
-      charName,
-      userName,
-    }
+  const ctxPack = await prepareAppPromptContext('ai_dossier', context, { enabledForContext: true });
+  const { charDescription, scenario } = readCharacterSourceForDossier(context);
+  const snap = ctxPack.memorySnapshot || {};
+  const historyText = String(
+    (typeof snap.getHistoryBody === 'function' ? snap.getHistoryBody() : snap.defaultHistoryBlockText) || ''
+  ).trim();
+  const hasAnySource = Boolean(
+    charDescription ||
+    scenario ||
+    String(snap.hostWorldbookText || '').trim() ||
+    String(snap.combinedMemoryText || '').trim() ||
+    historyText
   );
-  const { charDescription, charPersonality, scenario } = readCharacterSourceForDossier(context);
-  const distillPrompts = buildAiPublicDossierDistillPrompt({
-    charName,
-    charDescription,
-    charPersonality,
-    scenario,
-    hostWorldbookText: hostWbEval.text,
-  });
 
-  if (!distillPrompts) {
+  if (!hasAnySource) {
     return { distilled: false, text: '', skippedReason: 'no_source' };
   }
 
+  const basePrompts = buildStandaloneAiDossierTriggerPrompt({
+    weiboHotSearches: runtimeState.chatState.apps.weibo?.hotSearches,
+    xTrends: runtimeState.chatState.apps.x?.trends,
+  });
+  const presetApplied = ctxPack.finalizePrompts(basePrompts);
+  recordPromptTrace({
+    appId: 'ai_dossier',
+    label: runtimeState.generatingLabel || '蒸馏 AI 公共常识档案',
+    routeSummary: describeAiApiConfig(runtimeState.prefs.aiApiConfig, runtimeState.prefs.apiConfig),
+    orderedPrompts: presetApplied.orderedPrompts,
+  });
+
+  const sampling = presetApplied.sampling?.maxTokens
+    ? presetApplied.sampling
+    : { temperature: 0.35, topP: 0.92, maxTokens: 8192 };
+
   const rawDossier = await runBackgroundGeneration({
-    orderedPrompts: distillPrompts,
+    orderedPrompts: presetApplied.orderedPrompts,
     apiConfig: resolveAiApiConfig(runtimeState.prefs),
-    sampling: { temperature: 0.3, topP: 0.9, maxTokens: 1400 },
+    sampling,
     context,
     tavernHelper: globalThis.TavernHelper,
   });
@@ -1880,7 +1904,7 @@ async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}
     } else if (!silentIfNoSource) {
       notifyIsland(
         res.skippedReason === 'no_source'
-          ? '当前暂无角色描述或世界书可供提取公共常识'
+          ? '当前暂无设定、世界书、故事梗概或近期正文可供提取公共常识'
           : '未能生成常识档案，请检查 AI 模型连接后重试',
         'info'
       );

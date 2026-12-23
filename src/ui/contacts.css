@@ -526,6 +526,10 @@
   background: var(--ct-search-bg);
 }
 
+#st-cyber-phone-root .st-cp-ct-autosync-row[hidden] {
+  display: none !important;
+}
+
 #st-cyber-phone-root .st-cp-ct-autosync-label {
   font-size: 12px;
   font-weight: 500;

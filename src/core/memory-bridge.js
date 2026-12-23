@@ -1556,6 +1556,21 @@ export function expandHostMacrosSafely(rawText, { context = null, charName = '',
       // Keep unexpanded text safely if host macro evaluator throws
     }
   }
+  if (context && typeof context === 'object' && text.includes('{{')) {
+    const cid = context.characterId;
+    const cObj = (cid !== undefined && cid !== null && Array.isArray(context.characters))
+      ? context.characters[cid]
+      : null;
+    if (cObj || 'description' in context || 'personality' in context || 'scenario' in context) {
+      const desc = String(context.description ?? cObj?.description ?? cObj?.data?.description ?? '');
+      const pers = String(context.personality ?? cObj?.personality ?? cObj?.data?.personality ?? '');
+      const scen = String(context.scenario ?? cObj?.scenario ?? cObj?.data?.scenario ?? '');
+      text = text
+        .replace(/\{\{description\}\}/gi, desc)
+        .replace(/\{\{personality\}\}/gi, pers)
+        .replace(/\{\{scenario\}\}/gi, scen);
+    }
+  }
   return redactSecrets(text);
 }
 

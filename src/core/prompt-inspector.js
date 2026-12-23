@@ -6,7 +6,10 @@ import { buildStandaloneLivePrompt, buildStandaloneLiveLobbyPrompt } from './liv
 import { buildStandaloneXPrompt } from './x-protocol.js';
 import { buildStandaloneWeChatPrompt } from './wechat-protocol.js';
 import { buildStandaloneContactsPrompt } from './contacts-protocol.js';
-import { buildStandaloneAiPrompt } from './ai-protocol.js';
+import {
+  buildStandaloneAiPrompt,
+  buildStandaloneAiDossierTriggerPrompt,
+} from './ai-protocol.js';
 import { evaluateAppWorldbooks, evaluateHostWorldbooks } from './worldbook.js';
 import {
   applyOnlinePresetToOrderedPrompts,
@@ -105,6 +108,7 @@ export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
     actions: [
       { id: 'chat_user', label: 'A · 作为 User 聊', desc: '以玩家手机随身 AI 助手视角聊天时发出的提示词（走 AI 专属卡）' },
       { id: 'chat_meta', label: 'B · Meta / 人设创作', desc: '戏外创作者/人设打磨视角对话时发出的提示词（走 AI 专属卡）' },
+      { id: 'distill_dossier', label: '蒸馏 AI 公共常识档案', desc: '生成/更新 User 模式公共常识库时发出的完整提示词' },
     ],
   },
 ]);
@@ -222,9 +226,10 @@ export function inspectActionPrompt({
   const resolvedActionId = actionDef.id;
 
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
-  const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId !== 'chat_meta';
+  const isAiDossierAction = resolvedAppId === 'ai' && resolvedActionId === 'distill_dossier';
+  const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId === 'chat_user';
   const presetScopeId = resolvedAppId === 'ai'
-    ? (isAiUserAction ? 'ai_user' : 'ai_meta')
+    ? (isAiDossierAction ? 'ai_dossier' : (isAiUserAction ? 'ai_user' : 'ai_meta'))
     : resolvedAppId;
   const effectiveContext = isAiUserAction
     ? null
@@ -240,7 +245,7 @@ export function inspectActionPrompt({
     .filter(Boolean);
   const recentText = summarizeRecentText(rawChatList);
   const actionHintText = [charName, userName, resolvedAppId, resolvedActionId].filter(Boolean).join(' ');
-  const hostWbEval = isAiUserAction
+  let hostWbEval = isAiUserAction
     ? { text: '', activeEntriesCount: 0, constantHitCount: 0, selectiveHitCount: 0, hasEnabledBooks: false, totalBoundBooks: 0 }
     : evaluateHostWorldbooks(hostWorldbooks, hostWorldbookOverrides, {
         recentText,
@@ -256,7 +261,7 @@ export function inspectActionPrompt({
     charName,
     userName,
   });
-  const combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+  let combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const effectiveMemoryConfig = isAiUserAction
     ? {
         ...prefs?.memoryConfig,
@@ -283,11 +288,23 @@ export function inspectActionPrompt({
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
     contactsSummary,
-    aiPublicDossierText: isAiUserAction ? String(apps.ai?.publicDossier?.text || '') : '',
+    aiPublicDossierText: (isAiUserAction || isAiDossierAction) ? String(apps.ai?.publicDossier?.text || '') : '',
     maxRequestedHistoryDepth: isAiUserAction ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserAction || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
   });
+  if (isAiDossierAction && memorySnapshot.combinedMemoryText) {
+    hostWbEval = evaluateHostWorldbooks(hostWorldbooks, hostWorldbookOverrides, {
+      recentText,
+      recentFloors,
+      actionText: [actionHintText, memorySnapshot.combinedMemoryText].filter(Boolean).join('\n'),
+      charName,
+      userName,
+    });
+    combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+    memorySnapshot.hostWorldbookText = String(hostWbEval.text || '').trim();
+    memorySnapshot.worldbookText = String(combinedWbText || '').trim();
+  }
 
   const effectivePersona = slotInfo.usesPersonaSlot ? '' : userPersona;
   const effectiveWbText = slotInfo.usesWorldbookSlot ? '' : combinedWbText;
@@ -521,27 +538,34 @@ export function inspectActionPrompt({
       includeBuiltinFormat: true,
     });
   } else if (resolvedAppId === 'ai') {
-    const aiState = apps.ai || {};
-    const mode = resolvedActionId === 'chat_meta' ? 'meta' : 'user';
-    const matchingThread = (Array.isArray(aiState.threads) ? aiState.threads : []).find(
-      (t) => t && t.mode === mode
-    ) || aiState.threads?.[0] || null;
-    const threadMessages = Array.isArray(matchingThread?.messages) && matchingThread.messages.length > 0
-      ? matchingThread.messages
-      : [{ role: 'user', content: mode === 'meta' ? '帮我看看现在的互动张力或打磨一下 User 人设。' : '帮我看看刚才转发给你的这段话怎么回比较得体？' }];
-    baseOrderedPrompts = buildStandaloneAiPrompt({
-      mode,
-      brand: chatState?.desktop?.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
-      charName: mode === 'meta' ? charName : '',
-      userName,
-      userPersona: effectivePersona,
-      recentMessages: [],
-      phoneSummary: mode === 'meta' ? buildAiPhoneSummary(chatState, { userName }) : '',
-      threadMessages,
-      includeContext: true,
-      worldbookText: effectiveWbText,
-      skills: prefs?.aiSkills,
-    });
+    if (isAiDossierAction) {
+      baseOrderedPrompts = buildStandaloneAiDossierTriggerPrompt({
+        weiboHotSearches: apps.weibo?.hotSearches,
+        xTrends: apps.x?.trends,
+      });
+    } else {
+      const aiState = apps.ai || {};
+      const mode = resolvedActionId === 'chat_meta' ? 'meta' : 'user';
+      const matchingThread = (Array.isArray(aiState.threads) ? aiState.threads : []).find(
+        (t) => t && t.mode === mode
+      ) || aiState.threads?.[0] || null;
+      const threadMessages = Array.isArray(matchingThread?.messages) && matchingThread.messages.length > 0
+        ? matchingThread.messages
+        : [{ role: 'user', content: mode === 'meta' ? '帮我看看现在的互动张力或打磨一下 User 人设。' : '帮我看看刚才转发给你的这段话怎么回比较得体？' }];
+      baseOrderedPrompts = buildStandaloneAiPrompt({
+        mode,
+        brand: chatState?.desktop?.aiBrand === 'gemini' ? 'gemini' : 'chatgpt',
+        charName: mode === 'meta' ? charName : '',
+        userName,
+        userPersona: effectivePersona,
+        recentMessages: [],
+        phoneSummary: mode === 'meta' ? buildAiPhoneSummary(chatState, { userName }) : '',
+        threadMessages,
+        includeContext: true,
+        worldbookText: effectiveWbText,
+        skills: prefs?.aiSkills,
+      });
+    }
   }
 
   const presetApplied = applyOnlinePresetToOrderedPrompts(baseOrderedPrompts, presets, presetScopeId, {

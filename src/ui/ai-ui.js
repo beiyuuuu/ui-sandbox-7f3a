@@ -94,6 +94,12 @@ const ICON_SPECS = Object.freeze({
       ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1', fill: 'none' }],
     ],
   },
+  shareForward: {
+    viewBox: '0 0 24 24',
+    nodes: [
+      ['path', { d: 'm14.2 4.5 7.3 6.8-7.3 6.8v-4.2c-5.6 0-9.1 1.9-11.2 5.6.8-6.8 4.4-10.7 11.2-10.7V4.5Z', fill: 'none' }],
+    ],
+  },
   // Exact Weibo single-arc refresh SVG standard
   refresh: {
     viewBox: '0 0 24 24',
@@ -787,7 +793,46 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return emblem;
   }
 
-  function buildTopbar(doc, { brand, activeMode, isGenerating }) {
+  function formatAiThreadTranscript(thread, { brandLabel = 'ChatGPT', userName = '我' } = {}) {
+    const speakerUser = str(userName).trim() || '我';
+    const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
+    const blocks = [];
+    for (const m of msgs) {
+      const raw = str(m && m.content).trim();
+      if (!raw) continue;
+      if (m.role === 'user') {
+        const parsed = splitLeadingForwardedQuote(raw);
+        if (parsed.quote) {
+          const qLine = parsed.quote.body
+            ? `「${parsed.quote.header}：${parsed.quote.body}」`
+            : `「${parsed.quote.header}」`;
+          const rest = parsed.restText.trim();
+          blocks.push(`${speakerUser}：${rest ? `${qLine} ${rest}` : qLine}`);
+        } else {
+          blocks.push(`${speakerUser}：${raw}`);
+        }
+      } else {
+        blocks.push(`${brandLabel}：${raw}`);
+      }
+    }
+    return blocks.join('\n\n');
+  }
+
+  function shareWholeAiThread(activeThread, { brandLabel = 'ChatGPT', userName = '我' } = {}) {
+    if (!activeThread || !Array.isArray(activeThread.messages) || activeThread.messages.length === 0) return;
+    const transcript = formatAiThreadTranscript(activeThread, { brandLabel, userName });
+    if (!transcript) return;
+    const modeSuffix = activeThread.mode === 'meta' ? ' · Meta' : '';
+    emit('onOpenShareToIMessage', {
+      appId: 'ai',
+      appLabel: brandLabel,
+      itemId: str(activeThread.id),
+      author: `${brandLabel}${modeSuffix} 对话记录（${activeThread.messages.length}条）`,
+      snippet: transcript,
+    });
+  }
+
+  function buildTopbar(doc, { brand, activeMode, activeThread, isGenerating, userName }) {
     const brandLabel = brand === 'gemini' ? 'Gemini' : 'ChatGPT';
     const bar = makeEl(doc, 'header', 'st-cp-ai-topbar');
 
@@ -845,6 +890,22 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     bar.appendChild(brandPill);
 
     const right = makeEl(doc, 'div', 'st-cp-ai-topbar-right');
+    if (activeThread && Array.isArray(activeThread.messages) && activeThread.messages.length > 0) {
+      const shareThreadTopBtn = makeEl(doc, 'button', 'st-cp-ai-iconbtn');
+      shareThreadTopBtn.type = 'button';
+      shareThreadTopBtn.setAttribute('aria-label', '转发整段 AI 对话到信息');
+      shareThreadTopBtn.title = '转发整段对话（含提问与回答）到信息';
+      shareThreadTopBtn.appendChild(createSvgIcon(doc, 'shareForward', 16.5, 1.9));
+      shareThreadTopBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        local.drawerOpen = false;
+        local.modePopoverOpen = false;
+        local.skillMenuOpen = false;
+        shareWholeAiThread(activeThread, { brandLabel, userName });
+      });
+      right.appendChild(shareThreadTopBtn);
+    }
+
     const newBtn = makeEl(doc, 'button', 'st-cp-ai-iconbtn');
     newBtn.type = 'button';
     newBtn.disabled = isGenerating;
@@ -948,7 +1009,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return wrap;
   }
 
-  function buildMessageStream(doc, { brand, activeThread, isGenerating, generatingLabel }) {
+  function buildMessageStream(doc, { brand, activeThread, isGenerating, generatingLabel, userName }) {
     const brandLabel = brand === 'gemini' ? 'Gemini' : 'ChatGPT';
     const stream = makeEl(doc, 'div', 'st-cp-ai-stream');
     const messages = activeThread?.messages || [];
@@ -1010,6 +1071,37 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       copyBtn.appendChild(makeEl(doc, 'span', '', isCopied ? '已复制' : '复制'));
       copyBtn.addEventListener('click', () => handleCopyText(msg.content, msg.id));
       actions.appendChild(copyBtn);
+
+      const shareReplyBtn = makeEl(doc, 'button', 'st-cp-ai-act-btn');
+      shareReplyBtn.type = 'button';
+      shareReplyBtn.setAttribute('aria-label', '转发此条回答到信息');
+      shareReplyBtn.title = '转发此条 AI 回答到信息';
+      shareReplyBtn.appendChild(createSvgIcon(doc, 'shareForward', 13.5, 1.95));
+      shareReplyBtn.appendChild(makeEl(doc, 'span', '', '转发回答'));
+      shareReplyBtn.addEventListener('click', () => {
+        const modeSuffix = activeThread?.mode === 'meta' ? ' · Meta' : '';
+        emit('onOpenShareToIMessage', {
+          appId: 'ai',
+          appLabel: brandLabel,
+          itemId: str(activeThread?.id),
+          author: `${brandLabel}${modeSuffix} 回复`,
+          snippet: str(msg.content).trim(),
+        });
+      });
+      actions.appendChild(shareReplyBtn);
+
+      if (idx === lastAssistantIdx && activeThread && messages.length > 0) {
+        const shareThreadBtn = makeEl(doc, 'button', 'st-cp-ai-act-btn');
+        shareThreadBtn.type = 'button';
+        shareThreadBtn.setAttribute('aria-label', '转发整段对话到信息');
+        shareThreadBtn.title = '转发包含提问与回答的整段 AI 对话到信息';
+        shareThreadBtn.appendChild(createSvgIcon(doc, 'chatBubble', 13, 1.95));
+        shareThreadBtn.appendChild(makeEl(doc, 'span', '', '转发整段对话'));
+        shareThreadBtn.addEventListener('click', () => {
+          shareWholeAiThread(activeThread, { brandLabel, userName });
+        });
+        actions.appendChild(shareThreadBtn);
+      }
 
       if (idx === lastAssistantIdx && activeThread) {
         const regenBtn = makeEl(
@@ -2123,8 +2215,9 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rootEl.dataset.aiBrand = brand;
     rootEl.dataset.aiMode = activeMode;
 
+    const viewerUserName = str(vm?.userName).trim() || '我';
     const children = [];
-    children.push(buildTopbar(doc, { brand, activeMode, isGenerating }));
+    children.push(buildTopbar(doc, { brand, activeMode, activeThread, isGenerating, userName: viewerUserName }));
 
     const scrollEl = makeEl(doc, 'div', 'st-cp-ai-scroll');
     scrollEl.addEventListener('click', () => {
@@ -2152,6 +2245,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
           activeThread,
           isGenerating,
           generatingLabel,
+          userName: viewerUserName,
         })
       );
     }

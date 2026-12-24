@@ -782,12 +782,19 @@
 }
 
 /* AI 消息底部克制操作栏（复制 + 微博单弧线 ↻ 重新生成） */
+#st-cyber-phone-root .st-cp-ai-topbar-right .st-cp-ai-iconbtn {
+  min-width: 31px;
+  width: 31px;
+  height: 31px;
+}
+
 #st-cyber-phone-root .st-cp-ai-msg-actions {
   margin-top: 6px;
   margin-left: -7px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 2px 3px;
 }
 
 #st-cyber-phone-root .st-cp-ai .st-cp-ai-act-btn {

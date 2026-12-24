@@ -121,6 +121,11 @@ export const HARD_MAX_IMESSAGE_PER_CONTACT = 10000;
 export const DEFAULT_IMESSAGE_SUMMARY_THRESHOLD = 24;
 const MAX_IMESSAGE_MEMORY_ENTRIES = 500;
 const MAX_IMESSAGE_OPEN_MATTERS = 200;
+const MAX_CUSTOM_AVATARS = 80;
+const MAX_CUSTOM_AVATAR_DATA_URL_LEN = 120000;
+const MAX_WALLPAPER_DATA_URL_LEN = 420000;
+const VALID_WALLPAPER_TEXT_MODES = new Set(['auto', 'light', 'dark']);
+const VALID_WALLPAPER_AUTO_TONES = new Set(['light', 'dark']);
 const VALID_PRESET_OVERRIDE_SCOPES = new Set([
   'weibo',
   'wechat',
@@ -195,7 +200,79 @@ export function createDefaultPrefs() {
     },
     aiSkills: createDefaultAiSkills(),
     memoryConfig: createDefaultMemoryConfig(),
+    wallpaper: '',
+    wallpaperTextMode: 'auto',
+    wallpaperAutoTone: 'light',
+    customAvatars: {},
   };
+}
+
+export function sanitizeCustomMediaUrl(url, { maxDataLen = MAX_CUSTOM_AVATAR_DATA_URL_LEN } = {}) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed.length <= maxDataLen ? trimmed : '';
+  }
+  if (/^https?:\/\/[^\s"'()<>\\]+$/i.test(trimmed) && trimmed.length <= 2048) {
+    return trimmed;
+  }
+  return '';
+}
+
+export function normalizeCustomAvatarKey(rawKey) {
+  const s = clampString(rawKey, 80, '').toLowerCase();
+  if (!s) return '';
+  if (s === '__self__' || s === '__weibo_alt__' || s === '__x_priv__') return s;
+  if (s.startsWith('name:') || s.startsWith('handle:')) {
+    const body = s.slice(s.indexOf(':') + 1).trim();
+    return body ? `${s.slice(0, s.indexOf(':') + 1)}${body}` : '';
+  }
+  return `name:${s}`;
+}
+
+export function buildPersonAvatarKey(name) {
+  const clean = clampString(name, 60, '').toLowerCase();
+  return clean ? `name:${clean}` : '';
+}
+
+export function sanitizeCustomAvatarsMap(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= MAX_CUSTOM_AVATARS) break;
+    const cleanKey = normalizeCustomAvatarKey(k);
+    const cleanUrl = sanitizeCustomMediaUrl(v, { maxDataLen: MAX_CUSTOM_AVATAR_DATA_URL_LEN });
+    if (cleanKey && cleanUrl) {
+      out[cleanKey] = cleanUrl;
+      count += 1;
+    }
+  }
+  return out;
+}
+
+export function resolveCustomAvatarUrl(
+  prefs,
+  { isSelf = false, altScope = '', name = '', handle = '', fallbackUrl = '' } = {}
+) {
+  const map = isPlainObject(prefs?.customAvatars) ? prefs.customAvatars : {};
+  if (altScope) {
+    const altKey = normalizeCustomAvatarKey(altScope);
+    if (altKey && map[altKey]) return map[altKey];
+  }
+  if (isSelf && map.__self__) {
+    return map.__self__;
+  }
+  const cleanHandle = String(handle || '').trim().replace(/^@+/, '').toLowerCase();
+  if (cleanHandle && map[`handle:${cleanHandle}`]) {
+    return map[`handle:${cleanHandle}`];
+  }
+  const cleanName = String(name || '').trim().toLowerCase();
+  if (cleanName && map[`name:${cleanName}`]) {
+    return map[`name:${cleanName}`];
+  }
+  return typeof fallbackUrl === 'string' ? fallbackUrl.trim() : '';
 }
 
 function sanitizePresetApiOverrides(raw) {
@@ -295,6 +372,10 @@ export function sanitizePrefs(raw) {
     imessageConfig: sanitizeIMessageConfig(raw.imessageConfig),
     aiSkills: normalizeAiSkillsList(raw.aiSkills),
     memoryConfig: sanitizeMemoryConfig(raw.memoryConfig),
+    wallpaper: sanitizeCustomMediaUrl(raw.wallpaper, { maxDataLen: MAX_WALLPAPER_DATA_URL_LEN }),
+    wallpaperTextMode: VALID_WALLPAPER_TEXT_MODES.has(raw.wallpaperTextMode) ? raw.wallpaperTextMode : 'auto',
+    wallpaperAutoTone: VALID_WALLPAPER_AUTO_TONES.has(raw.wallpaperAutoTone) ? raw.wallpaperAutoTone : 'light',
+    customAvatars: sanitizeCustomAvatarsMap(raw.customAvatars),
   };
 }
 
@@ -366,12 +447,12 @@ function normalizeContactList(rawList) {
 
 function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
-  const original = clampString(raw.original, 1500, '');
+  const original = clampString(raw.original, 4000, '');
   if (!original) return null;
   const sender = clampString(raw.sender, 48, contactName || '');
   const side = raw.side === 'me' ? 'me' : 'other';
   const time = clampString(raw.time, 48, 'Today') || 'Today';
-  const translation = clampString(raw.translation, 1500, '');
+  const translation = clampString(raw.translation, 4000, '');
   const id = clampString(raw.id, 80, '') || `im_${fallbackIdx}_${side}_${time.replace(/\s+/g, '_')}`;
   const rawMoneyStatus = typeof raw.moneyStatus === 'string' ? raw.moneyStatus.trim() : '';
   const parsedMoney = parseIMessageMoneyContent(original);
@@ -1015,6 +1096,10 @@ export function loadPrefs(context, storageImpl = globalThis.localStorage) {
     enabledCharacters: {
       ...(isPlainObject(localData?.enabledCharacters) ? localData.enabledCharacters : {}),
       ...(isPlainObject(extData?.enabledCharacters) ? extData.enabledCharacters : {}),
+    },
+    customAvatars: {
+      ...(isPlainObject(localData?.customAvatars) ? localData.customAvatars : {}),
+      ...(isPlainObject(extData?.customAvatars) ? extData.customAvatars : {}),
     },
   };
   return sanitizePrefs(merged);

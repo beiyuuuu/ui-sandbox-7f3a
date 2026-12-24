@@ -5,6 +5,7 @@ import {
   createFreshWeChatState,
   normalizeWeChatState,
 } from '../core/wechat-protocol.js';
+import { buildPersonAvatarKey, resolveCustomAvatarUrl } from '../core/storage.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -464,11 +465,40 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rerenderSelf();
   }
 
-  function buildSquareAvatar(doc, { text = '微', color = '#576b95', extraClass = '' } = {}) {
-    const cls = ['st-cp-wx-avatar', extraClass].filter(Boolean).join(' ');
+  function buildSquareAvatar(doc, { text = '微', color = '#576b95', extraClass = '', imageUrl = '', onUpload = null, uploadLabel = '' } = {}) {
+    const clickable = typeof onUpload === 'function';
+    const cls = ['st-cp-wx-avatar', extraClass, clickable ? 'st-cp-avatar-uploadable' : ''].filter(Boolean).join(' ');
     const box = makeEl(doc, 'div', cls);
     box.style.background = color || '#576b95';
     box.appendChild(makeEl(doc, 'span', '', firstInitial(text)));
+    if (imageUrl) {
+      const img = makeEl(doc, 'img', 'st-cp-custom-avatar-img');
+      img.setAttribute('src', imageUrl);
+      img.setAttribute('alt', '');
+      img.setAttribute('draggable', 'false');
+      img.addEventListener('error', () => {
+        if (typeof img.remove === 'function') img.remove();
+      });
+      box.appendChild(img);
+    }
+    if (clickable) {
+      box.setAttribute('role', 'button');
+      box.tabIndex = 0;
+      const uLabel = str(uploadLabel || text || '头像').trim();
+      box.title = `点击上传「${uLabel}」的头像`;
+      box.setAttribute('aria-label', `上传 ${uLabel} 的头像`);
+      box.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onUpload();
+      });
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          onUpload();
+        }
+      });
+    }
     return box;
   }
 
@@ -617,6 +647,9 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
         text: lastViewerName,
         color: '#3b7a57',
         extraClass: 'st-cp-wx-hero-avatar',
+        imageUrl: resolveCustomAvatarUrl(lastVm?.prefs, { isSelf: true }),
+        uploadLabel: lastViewerName || '我',
+        onUpload: () => emit('onRequestAvatarUpload', { targetKey: '__self__', label: lastViewerName || '我' }),
       })
     );
     hero.appendChild(userFloat);
@@ -772,6 +805,15 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
       buildSquareAvatar(doc, {
         text: moment.avatarText || moment.authorName,
         color: moment.avatarColor,
+        imageUrl: resolveCustomAvatarUrl(lastVm?.prefs, {
+          isSelf: Boolean(moment.isPlayerPost),
+          name: moment.authorName,
+        }),
+        uploadLabel: moment.authorName,
+        onUpload: () => emit('onRequestAvatarUpload', {
+          targetKey: moment.isPlayerPost ? '__self__' : buildPersonAvatarKey(moment.authorName),
+          label: moment.authorName,
+        }),
       })
     );
 

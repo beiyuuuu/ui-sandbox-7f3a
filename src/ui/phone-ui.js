@@ -33,6 +33,12 @@ import {
   parseIMessageMoneyReceipt,
 } from '../core/imessage-protocol.js';
 import { PRESET_SLOT_CATALOG } from '../core/memory-bridge.js';
+import {
+  sanitizeCustomMediaUrl,
+  normalizeCustomAvatarKey,
+  buildPersonAvatarKey,
+  resolveCustomAvatarUrl,
+} from '../core/storage.js';
 
 export function createCyberPhoneUI(callbacks) {
   const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
@@ -142,6 +148,7 @@ export function createCyberPhoneUI(callbacks) {
     facebook: 'Facebook',
     x: 'X',
     live: 'TikTok LIVE',
+    ai: 'AI 助手',
   };
 
   function stripTag(t) { return str(t).replace(/^#+/, '').replace(/#+$/, ''); }
@@ -442,6 +449,19 @@ export function createCyberPhoneUI(callbacks) {
           customMacroTemplate: str(memRaw.customMacroTemplate).slice(0, 2000),
           autoInjectWhenNoSlot: memRaw.autoInjectWhenNoSlot !== false,
         },
+        wallpaper: sanitizeCustomMediaUrl(prefs.wallpaper, { maxDataLen: 420000 }),
+        wallpaperTextMode: oneOf(prefs.wallpaperTextMode, ['auto', 'light', 'dark'], 'auto'),
+        wallpaperAutoTone: oneOf(prefs.wallpaperAutoTone, ['light', 'dark'], 'light'),
+        customAvatars: (() => {
+          const rawMap = isObj(prefs.customAvatars) ? prefs.customAvatars : {};
+          const outMap = {};
+          for (const [k, v] of Object.entries(rawMap)) {
+            const ck = normalizeCustomAvatarKey(k);
+            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+            if (ck && cv) outMap[ck] = cv;
+          }
+          return outMap;
+        })(),
       },
       memoryStatus: {
         baibaiDetected: memStatusRaw.baibaiDetected === true,
@@ -1412,24 +1432,37 @@ export function createCyberPhoneUI(callbacks) {
     return svg;
   }
 
-  /** 把正文里的 #话题# 切成文字节点 + 可点击的话题按钮 */
+  /** 把正文里的 #话题# 与 @昵称 切成文字节点 + 高亮可点击按钮 */
   function richText(text, cls) {
     const wrap = h('span', { class: cls });
     const s = str(text);
-    const re = /#[^#\n]{1,40}#/g;
+    const re = /(#[^#\n]{1,40}#)|(?<![A-Za-z0-9._-])(@[\p{L}\p{N}_-]{1,30})/gu;
     let last = 0;
     let m;
     while ((m = re.exec(s)) !== null) {
       if (m.index > last) wrap.appendChild(doc.createTextNode(s.slice(last, m.index)));
-      const tag = m[0];
-      wrap.appendChild(h('button', {
-        type: 'button',
-        class: 'st-cp-topic',
-        text: tag,
-        'aria-label': `查看话题 ${tag}`,
-        onclick: (e) => { e.stopPropagation(); setTopicFilter(tag); },
-      }));
-      last = m.index + tag.length;
+      if (m[1]) {
+        const tag = m[1];
+        wrap.appendChild(h('button', {
+          type: 'button',
+          class: 'st-cp-topic',
+          text: tag,
+          'aria-label': `查看话题 ${tag}`,
+          onclick: (e) => { e.stopPropagation(); setTopicFilter(tag); },
+        }));
+        last = m.index + tag.length;
+      } else if (m[2]) {
+        const mention = m[2];
+        const bareName = mention.slice(1);
+        wrap.appendChild(h('button', {
+          type: 'button',
+          class: 'st-cp-mention',
+          text: mention,
+          'aria-label': `查看 ${mention} 相关微博`,
+          onclick: (e) => { e.stopPropagation(); setPersonFilter({ name: bareName, handle: mention }); },
+        }));
+        last = m.index + mention.length;
+      }
     }
     if (last < s.length) wrap.appendChild(doc.createTextNode(s.slice(last)));
     return wrap;
@@ -2720,6 +2753,19 @@ export function createCyberPhoneUI(callbacks) {
     refs.root.hidden = !vm.isEnabledForCurrentChar;
     refs.root.setAttribute('data-cp-open', vm.isOpen ? 'true' : 'false');
     refs.root.setAttribute('data-cp-screen', vm.activeScreen);
+    const wallUrl = sanitizeCustomMediaUrl(vm.prefs.wallpaper, { maxDataLen: 420000 });
+    if (wallUrl) {
+      const inkMode = vm.prefs.wallpaperTextMode === 'light'
+        ? 'light'
+        : (vm.prefs.wallpaperTextMode === 'dark' ? 'dark' : (vm.prefs.wallpaperAutoTone || 'light'));
+      refs.root.setAttribute('data-cp-has-wall', 'true');
+      refs.root.setAttribute('data-cp-wall-ink', inkMode);
+      refs.root.style.setProperty('--st-cp-custom-wall', `url("${wallUrl}")`);
+    } else {
+      refs.root.removeAttribute('data-cp-has-wall');
+      refs.root.removeAttribute('data-cp-wall-ink');
+      refs.root.style.removeProperty('--st-cp-custom-wall');
+    }
     const subview = vm.activeScreen === 'imessage' && vm.imessage && vm.imessage.activeContact
       ? 'im-chat'
       : '';
@@ -2906,6 +2952,7 @@ export function createCyberPhoneUI(callbacks) {
       onSetAiMode: (payload) => safeAiCall('onSetAiMode', payload),
       onRefreshAiPublicDossier: () => safeAiCall('onRefreshAiPublicDossier'),
       onSaveAiSkills: (payload) => safeAiCall('onSaveAiSkills', payload),
+      onOpenShareToIMessage: (payload) => openShareToIMessage(payload),
     };
     return aiSubApp.render(aiVm, aiCallbacks);
   }
@@ -2970,6 +3017,7 @@ export function createCyberPhoneUI(callbacks) {
       onCommentWeChatMoment: (payload) => safeWeChatCall('onCommentWeChatMoment', payload),
       onDeleteWeChatMoment: (payload) => safeWeChatCall('onDeleteWeChatMoment', payload),
       onEditWeChatMoment: (payload) => safeWeChatCall('onEditWeChatMoment', payload),
+      onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
     };
     return wechatSubApp.render(wechatVm, wechatCallbacks);
   }
@@ -3016,6 +3064,7 @@ export function createCyberPhoneUI(callbacks) {
       onDeleteContactEntry: (payload) => safeContactsCall('onDeleteContactEntry', payload),
       onUpdateMyContactCard: (payload) => safeContactsCall('onUpdateMyContactCard', payload),
       onToggleContactsAutoSync: (payload) => safeContactsCall('onToggleContactsAutoSync', payload),
+      onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
     };
     return contactsSubApp.render(contactsVm, contactsCallbacks);
   }
@@ -3053,6 +3102,7 @@ export function createCyberPhoneUI(callbacks) {
       onInteractX: (payload) => safeXCall('onInteractX', payload),
       onUpdateXFollow: (payload) => safeXCall('onUpdateXFollow', payload),
       onMarkXNotificationsRead: (payload) => safeXCall('onMarkXNotificationsRead', payload),
+      onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
     };
     return xSubApp.render(xVm, xCallbacks);
   }
@@ -3135,6 +3185,7 @@ export function createCyberPhoneUI(callbacks) {
       onUpdateFacebookRelation: (payload) => safeFbCall('onUpdateFacebookRelation', payload),
       onMarkFacebookNotificationRead: (payload) => safeFbCall('onMarkFacebookNotificationRead', payload),
       onEditFacebookCache: (payload) => safeFbCall('onEditFacebookCache', payload),
+      onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
     };
     return facebookSubApp.render(fbVm, fbCallbacks);
   }
@@ -3511,15 +3562,279 @@ export function createCyberPhoneUI(callbacks) {
     btn.setAttribute('data-cp-tag', item.tag);
   }
 
-  function wbAvatar(name, avatarText, verifyType, sizeMod) {
+  function attachCustomAvatarImg(el, url) {
+    const clean = sanitizeCustomMediaUrl(url, { maxDataLen: 120000 });
+    if (!clean || !el) return el;
+    const img = h('img', {
+      class: 'st-cp-custom-avatar-img',
+      src: clean,
+      alt: '',
+      draggable: 'false',
+    });
+    img.addEventListener('error', () => {
+      if (typeof img.remove === 'function') img.remove();
+    });
+    el.appendChild(img);
+    return el;
+  }
+
+  function saveAppearancePatch(patch, toastText = '', toastKind = 'success') {
+    const p = isObj(patch) ? patch : {};
+    if (p.wallpaper !== undefined) {
+      vm.prefs.wallpaper = sanitizeCustomMediaUrl(p.wallpaper, { maxDataLen: 420000 });
+    }
+    if (p.wallpaperTextMode !== undefined) {
+      vm.prefs.wallpaperTextMode = oneOf(p.wallpaperTextMode, ['auto', 'light', 'dark'], 'auto');
+    }
+    if (p.wallpaperAutoTone !== undefined) {
+      vm.prefs.wallpaperAutoTone = oneOf(p.wallpaperAutoTone, ['light', 'dark'], 'light');
+    }
+    if (p.clearAllAvatars === true) {
+      vm.prefs.customAvatars = {};
+    } else if (isObj(p.avatarPatch)) {
+      const nextMap = { ...(vm.prefs.customAvatars || {}) };
+      for (const [rk, rv] of Object.entries(p.avatarPatch)) {
+        const ck = normalizeCustomAvatarKey(rk);
+        if (!ck) continue;
+        const cv = sanitizeCustomMediaUrl(rv, { maxDataLen: 120000 });
+        if (cv) nextMap[ck] = cv;
+        else delete nextMap[ck];
+      }
+      vm.prefs.customAvatars = nextMap;
+    }
+    emit('onSaveAppearancePrefs', p);
+    if (toastText) notifyIsland(toastText, toastKind);
+    paint(true);
+  }
+
+  function compressAvatarFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || typeof FileReader === 'undefined') {
+        reject(new Error('当前环境不支持读取本地图片'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取头像图片失败'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        if (!win || typeof win.Image !== 'function' || !doc) {
+          const clean = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 120000 });
+          if (clean) resolve(clean);
+          else reject(new Error('头像体积过大，请换一张小一点的图片'));
+          return;
+        }
+        const img = new win.Image();
+        img.onerror = () => reject(new Error('头像图片解码失败'));
+        img.onload = () => {
+          try {
+            const side = 160;
+            const w = Math.max(1, img.naturalWidth || img.width || side);
+            const hgt = Math.max(1, img.naturalHeight || img.height || side);
+            const crop = Math.min(w, hgt);
+            const sx = Math.max(0, Math.round((w - crop) / 2));
+            const sy = Math.max(0, Math.round((hgt - crop) / 2));
+            const canvas = doc.createElement('canvas');
+            canvas.width = side;
+            canvas.height = side;
+            const ctx = canvas.getContext && canvas.getContext('2d');
+            if (!ctx) {
+              const fallback = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 120000 });
+              if (fallback) resolve(fallback);
+              else reject(new Error('浏览器无法处理头像画布'));
+              return;
+            }
+            ctx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
+            let out = canvas.toDataURL('image/jpeg', 0.85);
+            if (out.length > 115000) out = canvas.toDataURL('image/jpeg', 0.72);
+            const clean = sanitizeCustomMediaUrl(out, { maxDataLen: 120000 });
+            if (clean) resolve(clean);
+            else reject(new Error('压缩后头像仍过大，请换一张图片'));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function compressWallpaperFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || typeof FileReader === 'undefined') {
+        reject(new Error('当前环境不支持读取本地图片'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取壁纸图片失败'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        if (!win || typeof win.Image !== 'function' || !doc) {
+          const clean = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 420000 });
+          if (clean) resolve({ dataUrl: clean, autoTone: 'light' });
+          else reject(new Error('壁纸体积过大，请换一张图片'));
+          return;
+        }
+        const img = new win.Image();
+        img.onerror = () => reject(new Error('壁纸图片解码失败'));
+        img.onload = () => {
+          try {
+            const maxW = 440;
+            const maxH = 880;
+            const w = Math.max(1, img.naturalWidth || img.width || maxW);
+            const hgt = Math.max(1, img.naturalHeight || img.height || maxH);
+            const scale = Math.min(1, maxW / w, maxH / hgt);
+            const cw = Math.max(1, Math.round(w * scale));
+            const ch = Math.max(1, Math.round(hgt * scale));
+            const canvas = doc.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext && canvas.getContext('2d');
+            if (!ctx) {
+              const fallback = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 420000 });
+              if (fallback) resolve({ dataUrl: fallback, autoTone: 'light' });
+              else reject(new Error('浏览器无法处理壁纸画布'));
+              return;
+            }
+            ctx.drawImage(img, 0, 0, cw, ch);
+            let autoTone = 'light';
+            try {
+              const sample = ctx.getImageData(0, 0, cw, ch).data;
+              let lumaSum = 0;
+              let count = 0;
+              const step = Math.max(4, Math.floor(sample.length / 4 / 800) * 4);
+              for (let i = 0; i < sample.length; i += step) {
+                lumaSum += 0.299 * sample[i] + 0.587 * sample[i + 1] + 0.114 * sample[i + 2];
+                count += 1;
+              }
+              const avgLuma = count > 0 ? lumaSum / count : 90;
+              autoTone = avgLuma > 168 ? 'dark' : 'light';
+            } catch (_) {
+              autoTone = 'light';
+            }
+            let out = canvas.toDataURL('image/jpeg', 0.82);
+            if (out.length > 360000) out = canvas.toDataURL('image/jpeg', 0.68);
+            const clean = sanitizeCustomMediaUrl(out, { maxDataLen: 420000 });
+            if (clean) resolve({ dataUrl: clean, autoTone });
+            else reject(new Error('压缩后壁纸仍过大，请换一张图片'));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  let sharedAvatarInput = null;
+  let pendingAvatarTarget = null;
+  function ensureSharedAvatarInput() {
+    if (sharedAvatarInput && sharedAvatarInput.ownerDocument === doc) return sharedAvatarInput;
+    const inp = h('input', {
+      type: 'file',
+      accept: 'image/*',
+      class: 'st-cp-sr-only',
+      tabindex: '-1',
+    });
+    inp.addEventListener('change', async () => {
+      const f = inp.files && inp.files[0];
+      const target = pendingAvatarTarget;
+      inp.value = '';
+      if (!f || !target) return;
+      try {
+        const dataUrl = await compressAvatarFileToDataUrl(f);
+        saveAppearancePatch(
+          { avatarPatch: { [target.targetKey]: dataUrl } },
+          `已更新「${target.label || '头像'}」的自定义头像`,
+          'success'
+        );
+      } catch (err) {
+        notifyIsland(errText(err, '上传头像失败'), 'error');
+      }
+    });
+    sharedAvatarInput = inp;
+    return inp;
+  }
+
+  function openAvatarFilePicker(rawTarget = {}) {
+    const t = isObj(rawTarget) ? rawTarget : {};
+    const targetKey = normalizeCustomAvatarKey(t.targetKey || (t.isSelf ? '__self__' : buildPersonAvatarKey(t.label || t.name || '')));
+    if (!targetKey) return;
+    const label = str(t.label || t.name || (targetKey === '__self__' ? '我' : targetKey.replace(/^(?:name|handle):/, ''))).trim() || '头像';
+    pendingAvatarTarget = { targetKey, label };
+    const inp = ensureSharedAvatarInput();
+    if (refs.root && !refs.root.contains(inp)) refs.root.appendChild(inp);
+    inp.click();
+  }
+
+  let sharedWallpaperInput = null;
+  function openWallpaperFilePicker() {
+    if (!sharedWallpaperInput || sharedWallpaperInput.ownerDocument !== doc) {
+      const inp = h('input', {
+        type: 'file',
+        accept: 'image/*',
+        class: 'st-cp-sr-only',
+        tabindex: '-1',
+      });
+      inp.addEventListener('change', async () => {
+        const f = inp.files && inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        try {
+          const { dataUrl, autoTone } = await compressWallpaperFileToDataUrl(f);
+          saveAppearancePatch(
+            { wallpaper: dataUrl, wallpaperAutoTone: autoTone },
+            '主屏壁纸已更换',
+            'success'
+          );
+        } catch (err) {
+          notifyIsland(errText(err, '上传主屏壁纸失败'), 'error');
+        }
+      });
+      sharedWallpaperInput = inp;
+    }
+    if (refs.root && !refs.root.contains(sharedWallpaperInput)) {
+      refs.root.appendChild(sharedWallpaperInput);
+    }
+    sharedWallpaperInput.click();
+  }
+
+  function wbAvatar(name, avatarText, verifyType, sizeMod, opts = {}) {
     const isLg = sizeMod === 'lg';
+    const isSelf = Boolean(opts.isSelf);
+    const altScope = str(opts.altScope);
+    const targetKey = altScope || (isSelf ? '__self__' : buildPersonAvatarKey(name));
+    const customUrl = resolveCustomAvatarUrl(vm.prefs, { isSelf, altScope, name });
     const av = h('span', {
       class: `st-cp-avatar${isLg ? ' st-cp-avatar--lg' : ''} st-cp-avatar--c${hashIndex(name, 6)}`,
       'aria-hidden': 'true',
       text: firstChar(avatarText || name, '友'),
     });
+    attachCustomAvatarImg(av, customUrl);
     const vNode = verifyIcon(verifyType);
-    return h('span', { class: `st-cp-wb-avatarwrap${isLg ? ' st-cp-wb-avatarwrap--lg' : ''}` }, av, vNode);
+    const camNode = opts.showCamBadge
+      ? h('span', { class: 'st-cp-avatar-cam-badge', 'aria-hidden': 'true' }, icon('photo'))
+      : null;
+    const wrap = h('span', {
+      class: `st-cp-wb-avatarwrap${isLg ? ' st-cp-wb-avatarwrap--lg' : ''} st-cp-avatar-uploadable`,
+      role: 'button',
+      tabindex: '0',
+      title: `点击上传「${name || '我'}」的头像`,
+      'aria-label': `上传 ${name || '我'} 的头像`,
+      onclick: (e) => {
+        e.stopPropagation();
+        openAvatarFilePicker({ targetKey, label: name || '我' });
+      },
+    }, av, vNode, camNode);
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        openAvatarFilePicker({ targetKey, label: name || '我' });
+      }
+    });
+    return wrap;
   }
 
   function buildWeibo() {
@@ -3700,7 +4015,7 @@ export function createCyberPhoneUI(callbacks) {
   function buildPost(p) {
     const expanded = ui.expanded.has(p.id);
     const pulse = ui.likePulse.has(p.id);
-    const avatar = wbAvatar(p.authorName, p.avatarText, p.verifyType, 'md');
+    const avatar = wbAvatar(p.authorName, p.avatarText, p.verifyType, 'md', { isSelf: p.isPlayerPost, altScope: p.isPlayerPost && p.accountMode === 'alt' ? '__weibo_alt__' : '' });
     const metaBits = [p.createdAtLabel, p.authorHandle].filter(Boolean).join(' · ');
     const shownComments = p.commentsCount !== null ? Math.max(p.commentsCount, p.comments.length) : (p.comments.length || null);
 
@@ -3764,7 +4079,24 @@ export function createCyberPhoneUI(callbacks) {
       ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => {
         const cPulse = ui.likePulse.has(`c:${pid}:${c.id}`);
         return h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}` },
-          h('span', { class: `st-cp-avatar st-cp-avatar--sm st-cp-avatar--c${hashIndex(c.authorName, 6)}`, 'aria-hidden': 'true', text: firstChar(c.authorName, '友') }),
+          (() => {
+            const cAlt = c.isPlayerReply && c.accountMode === 'alt' ? '__weibo_alt__' : '';
+            const cKey = cAlt || (c.isPlayerReply ? '__self__' : buildPersonAvatarKey(c.authorName));
+            const cAv = h('span', {
+              class: `st-cp-avatar st-cp-avatar--sm st-cp-avatar--c${hashIndex(c.authorName, 6)} st-cp-avatar-uploadable`,
+              role: 'button',
+              tabindex: '0',
+              title: `点击上传「${c.authorName}」的头像`,
+              'aria-label': `上传 ${c.authorName} 的头像`,
+              text: firstChar(c.authorName, '友'),
+              onclick: (e) => {
+                e.stopPropagation();
+                openAvatarFilePicker({ targetKey: cKey, label: c.authorName });
+              },
+            });
+            attachCustomAvatarImg(cAv, resolveCustomAvatarUrl(vm.prefs, { isSelf: c.isPlayerReply, altScope: cAlt, name: c.authorName }));
+            return cAv;
+          })(),
           h('div', { class: 'st-cp-comment__main' },
             h('div', { class: 'st-cp-comment__nameline' },
               h('span', { class: 'st-cp-comment__name', text: c.authorName }),
@@ -3859,7 +4191,7 @@ export function createCyberPhoneUI(callbacks) {
       out.push(h('section', { class: `st-cp-card st-cp-profile st-cp-profile--${mode}` },
         h('div', { class: 'st-cp-profile__cover', 'aria-hidden': 'true' }),
         h('div', { class: 'st-cp-profile__head' },
-          wbAvatar(accountName(acc), firstChar(accountName(acc), '我'), acc.verifyType, 'lg'),
+          wbAvatar(accountName(acc), firstChar(accountName(acc), '我'), acc.verifyType, 'lg', { isSelf: true, altScope: mode === 'alt' ? '__weibo_alt__' : '', showCamBadge: true }),
           h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': 'pf-edit', onclick: startEditProfile }, icon('edit'), '编辑资料')),
         h('div', { class: 'st-cp-profile__nameline' },
           h('span', { class: 'st-cp-profile__name', text: accountName(acc) }),
@@ -4243,7 +4575,7 @@ export function createCyberPhoneUI(callbacks) {
 
   function openShareToIMessage(rawItem) {
     const src = isObj(rawItem) ? rawItem : {};
-    const appId = oneOf(str(src.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const appId = oneOf(str(src.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live', 'ai'], 'weibo');
     const appLabel = str(src.appLabel).trim() || SHARE_APP_LABELS[appId] || '动态';
     const itemId = str(src.itemId).trim();
     const author = str(src.author).trim() || appLabel;
@@ -4253,6 +4585,9 @@ export function createCyberPhoneUI(callbacks) {
     if (rawTitle && rawSnippet && !rawSnippet.includes(rawTitle)) {
       snippet = `${rawTitle} · ${rawSnippet}`;
     }
+    const cleanSnippet = appId === 'ai'
+      ? snippet.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+      : snippet.replace(/\s+/g, ' ').trim();
     const candidates = collectShareRecipients();
     const activeIm = str(vm.imessage && vm.imessage.activeContact).trim();
     const defaultRecipient = (activeIm && candidates.includes(activeIm)) ? activeIm : (candidates[0] || '');
@@ -4263,7 +4598,7 @@ export function createCyberPhoneUI(callbacks) {
         itemId,
         author,
         title: rawTitle,
-        snippet: snippet.replace(/\s+/g, ' ').trim(),
+        snippet: cleanSnippet,
         isLive: Boolean(src.isLive || appId === 'live'),
       },
       recipient: defaultRecipient,
@@ -4366,7 +4701,7 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function renderShareBrandBadge(appId, appLabel, isLive) {
-    const cleanId = oneOf(appId, ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const cleanId = oneOf(appId, ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live', 'ai'], 'weibo');
     const label = str(appLabel).trim() || SHARE_APP_LABELS[cleanId] || '动态';
     const liveFlag = Boolean(isLive || cleanId === 'live');
     return h('span', { class: `st-cp-share-badge st-cp-share-badge--${cleanId}` },
@@ -4445,10 +4780,13 @@ export function createCyberPhoneUI(callbacks) {
       isAiSelected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
     h('span', { class: 'st-cp-share-contact__name', text: '✦ AI 助手' }));
 
+    const isFromAi = sh.item.appId === 'ai';
     const contactNodes = [
-      aiContactNode,
+      ...(isFromAi ? [] : [aiContactNode]),
       ...candidates.map((name) => {
         const selected = !sh.customMode && sh.recipient === name;
+        const avSpan = h('span', { class: `st-cp-share-contact__avatar st-cp-imapp-avatar-tone-${imAvatarTone(name)}`, text: imFirstLetter(name) });
+        attachCustomAvatarImg(avSpan, resolveCustomAvatarUrl(vm.prefs, { name }));
         return h('button', {
           type: 'button',
           class: `st-cp-share-contact${selected ? ' is-selected' : ''}`,
@@ -4461,7 +4799,7 @@ export function createCyberPhoneUI(callbacks) {
           },
         },
         h('span', { class: 'st-cp-share-contact__ring' },
-          h('span', { class: `st-cp-share-contact__avatar st-cp-imapp-avatar-tone-${imAvatarTone(name)}`, text: imFirstLetter(name) }),
+          avSpan,
           selected ? h('span', { class: 'st-cp-share-contact__check', 'aria-hidden': 'true' }, icon('check')) : null),
         h('span', { class: 'st-cp-share-contact__name', text: name }));
       }),
@@ -4491,7 +4829,7 @@ export function createCyberPhoneUI(callbacks) {
     },
     h('span', { class: 'st-cp-share-sheet__grabber', 'aria-hidden': 'true' }),
     h('div', { class: 'st-cp-share-sheet__head' },
-      h('span', { class: 'st-cp-share-sheet__title', text: '转发到信息 / AI 助手' }),
+      h('span', { class: 'st-cp-share-sheet__title', text: isFromAi ? '转发 AI 内容到信息' : '转发到信息 / AI 助手' }),
       h('button', {
         type: 'button',
         class: 'st-cp-share-sheet__close',
@@ -4503,7 +4841,7 @@ export function createCyberPhoneUI(callbacks) {
       h('div', { class: 'st-cp-share-preview__top' },
         renderShareBrandBadge(sh.item.appId, sh.item.appLabel, sh.item.isLive),
         h('span', { class: 'st-cp-share-preview__author', text: sh.item.author })),
-      h('div', { class: 'st-cp-share-preview__snippet', text: sh.item.snippet })),
+      h('div', { class: `st-cp-share-preview__snippet${isFromAi ? ' is-multiline' : ''}`, text: sh.item.snippet })),
     h('div', { class: 'st-cp-share-contacts', role: 'group', 'aria-label': '选择转发收件人' }, contactNodes),
     customInput,
     noteInput,
@@ -4522,8 +4860,16 @@ export function createCyberPhoneUI(callbacks) {
 
   function jumpToSharedSource(parsed) {
     if (!parsed || !parsed.isShare) return;
-    const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+    const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live', 'ai'], 'weibo');
     const targetId = str(parsed.targetId).trim();
+    if (appId === 'ai') {
+      if (targetId && vm.ai) {
+        vm.ai.activeThreadId = targetId;
+        emit('onSelectAiThread', { threadId: targetId });
+      }
+      switchScreen('ai');
+      return;
+    }
     if (appId === 'weibo') {
       ui.topicFilter = '';
       ui.personFilter = null;
@@ -4901,9 +5247,30 @@ export function createCyberPhoneUI(callbacks) {
       h('div', { class: 'st-cp-imapp-detail-navtitle', text: '联系人档案与记忆' }),
       h('div', { class: 'st-cp-imapp-chat-right' }, closeBtn()));
 
+    const detailCustomAv = resolveCustomAvatarUrl(vm.prefs, { name: contact.name });
+    const detailAvBox = h('button', {
+      type: 'button',
+      class: `st-cp-im-detail-avatar st-cp-imapp-avatar-tone-${tone} st-cp-avatar-uploadable`,
+      title: `点击上传「${contact.name}」的头像`,
+      'aria-label': `上传 ${contact.name} 的头像`,
+      'data-cp-focus': 'im-detail-avatar-upload',
+      onclick: () => openAvatarFilePicker({ targetKey: buildPersonAvatarKey(contact.name), label: contact.name }),
+    },
+    h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contact.name) }),
+    h('span', { class: 'st-cp-avatar-cam-badge', 'aria-hidden': 'true' }, icon('photo')));
+    attachCustomAvatarImg(detailAvBox, detailCustomAv);
+
     const hero = h('section', { class: 'st-cp-im-detail-hero' },
-      h('div', { class: `st-cp-im-detail-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
-        h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contact.name) })),
+      detailAvBox,
+      detailCustomAv ? h('button', {
+        type: 'button',
+        class: 'st-cp-avatar-reset-link',
+        onclick: () => saveAppearancePatch(
+          { avatarPatch: { [buildPersonAvatarKey(contact.name)]: '' } },
+          `已恢复「${contact.name}」默认头像`,
+          'info'
+        ),
+      }, '恢复默认头像') : null,
       h('div', { class: 'st-cp-im-detail-name', text: contact.name }),
       contact.aliases.length
         ? h('div', { class: 'st-cp-im-detail-sub', text: `曾用名：${contact.aliases.join('、')}` })
@@ -5557,7 +5924,22 @@ export function createCyberPhoneUI(callbacks) {
           onclick: () => selectIMessageContact(c.name),
         },
         c.unread ? h('span', { class: 'st-cp-imapp-unread-dot', 'aria-label': '未读' }) : null,
-        h('div', { class: `st-cp-imapp-home-avatar st-cp-imapp-avatar-tone-${imAvatarTone(c.name)}`, 'aria-hidden': 'true', text: imFirstLetter(c.name) }),
+        (() => {
+          const homeAv = h('div', {
+            class: `st-cp-imapp-home-avatar st-cp-imapp-avatar-tone-${imAvatarTone(c.name)} st-cp-avatar-uploadable`,
+            role: 'button',
+            tabindex: '0',
+            title: `点击上传「${c.name}」的头像`,
+            'aria-label': `上传 ${c.name} 的头像`,
+            text: imFirstLetter(c.name),
+            onclick: (e) => {
+              e.stopPropagation();
+              openAvatarFilePicker({ targetKey: buildPersonAvatarKey(c.name), label: c.name });
+            },
+          });
+          attachCustomAvatarImg(homeAv, resolveCustomAvatarUrl(vm.prefs, { name: c.name }));
+          return homeAv;
+        })(),
         h('div', { class: 'st-cp-imapp-home-main' },
           h('div', { class: 'st-cp-imapp-home-topline' },
             h('div', { class: 'st-cp-imapp-home-contact', text: c.name }),
@@ -5616,8 +5998,12 @@ export function createCyberPhoneUI(callbacks) {
           paint(true);
         },
       },
-      h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
-        h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) })),
+      (() => {
+        const chatAv = h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
+          h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) }));
+        attachCustomAvatarImg(chatAv, resolveCustomAvatarUrl(vm.prefs, { name: contactName }));
+        return chatAv;
+      })(),
       h('div', { class: 'st-cp-imapp-contact-name-row' },
         h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
         icon('chevron', 'st-cp-imapp-name-arrow'))),
@@ -5673,11 +6059,12 @@ export function createCyberPhoneUI(callbacks) {
     };
 
     const renderShareCard = ({ parsed, pendingFlag, draftFlag, focusKey }) => {
-      const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live'], 'weibo');
+      const appId = oneOf(str(parsed.appId).trim(), ['weibo', 'wechat', 'forum', 'facebook', 'x', 'live', 'ai'], 'weibo');
       const appLabel = str(parsed.appLabel).trim() || SHARE_APP_LABELS[appId] || '动态';
       const isLive = appId === 'live' || /live|直播/i.test(appLabel);
-      const stateCls = `${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
-      const ctaText = isLive ? '进入直播间' : '查看原帖';
+      const isAi = appId === 'ai';
+      const stateCls = `${isAi ? ' st-cp-imapp-share-card--ai' : ''}${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+      const ctaText = isLive ? '进入直播间' : (isAi ? '查看 AI 对话' : '查看原帖');
       return h('button', {
         type: 'button',
         class: `st-cp-imapp-share-card${stateCls}`,
@@ -8497,10 +8884,154 @@ export function createCyberPhoneUI(callbacks) {
           bannerEls(false),
           group('小手机', enableRows, `当前角色：${vm.charName || '未选择'}${vm.userName ? ` · 当前人设：${vm.userName}` : ''}`),
           group('数据管理与测试隔离', dataRows, dataFooter),
-          group('外观', [
-            row('主题', segmented([{ value: 'day', label: '日间' }, { value: 'night', label: '夜间' }], vm.prefs.theme, setTheme, '主题', 'set-theme')),
-            row('默认显示语言', segmented([{ value: 'zh', label: '中文' }, { value: 'en', label: '英文' }], vm.prefs.defaultLanguage, setDefaultLanguage, '默认显示语言', 'set-lang'), '双语消息与海外帖子默认先看中文译文还是英文原文，单条仍可随时点按钮切换。'),
-          ]),
+          group('外观与个性化', (() => {
+            const selfName = vm.userName || '我';
+            const selfAvatarUrl = resolveCustomAvatarUrl(vm.prefs, { isSelf: true });
+            const selfAvPreview = h('button', {
+              type: 'button',
+              class: `st-cp-avatar st-cp-avatar--c${hashIndex(selfName, 6)} st-cp-set-avatar-btn st-cp-avatar-uploadable`,
+              title: '点击上传我的全局头像',
+              'aria-label': '上传我的头像',
+              'data-cp-focus': 'set-upload-self-avatar',
+              onclick: () => openAvatarFilePicker({ targetKey: '__self__', label: selfName }),
+            },
+            firstChar(selfName, '我'),
+            h('span', { class: 'st-cp-avatar-cam-badge', 'aria-hidden': 'true' }, icon('photo')));
+            attachCustomAvatarImg(selfAvPreview, selfAvatarUrl);
+
+            const otherAvatarEntries = Object.keys(vm.prefs.customAvatars || {}).filter((k) => k !== '__self__');
+            const labelForAvatarKey = (k) => {
+              if (k === '__weibo_alt__') return '微博小号';
+              if (k === '__x_priv__') return 'X 锁推小号';
+              return k.replace(/^(?:name|handle):/, '');
+            };
+
+            const hasWall = Boolean(vm.prefs.wallpaper);
+            const wallThumb = h('button', {
+              type: 'button',
+              class: `st-cp-set-wall-thumb${hasWall ? ' has-custom' : ''}`,
+              title: '点击上传主屏壁纸',
+              'aria-label': '点击上传主屏壁纸',
+              'data-cp-focus': 'set-wall-thumb',
+              onclick: openWallpaperFilePicker,
+            },
+            h('span', { class: 'st-cp-set-wall-thumb__island', 'aria-hidden': 'true' }),
+            h('span', { class: 'st-cp-set-wall-thumb__dock', 'aria-hidden': 'true' }));
+            if (hasWall) {
+              wallThumb.style.backgroundImage = `url("${vm.prefs.wallpaper}")`;
+            }
+
+            const wallUrlDraftVal = ui.wallUrlDraft !== undefined
+              ? str(ui.wallUrlDraft)
+              : (str(vm.prefs.wallpaper).startsWith('http') ? str(vm.prefs.wallpaper) : '');
+            const wallUrlInput = h('input', {
+              class: 'st-cp-input',
+              type: 'url',
+              placeholder: '或粘贴 https:// 壁纸图片直链…',
+              'aria-label': '主屏壁纸图片链接',
+              'data-cp-focus': 'set-wall-url',
+              value: wallUrlDraftVal,
+            });
+            wallUrlInput.addEventListener('input', () => { ui.wallUrlDraft = wallUrlInput.value; });
+            const applyWallUrl = () => {
+              const raw = str(wallUrlInput.value).trim();
+              if (!raw) {
+                ui.wallUrlDraft = '';
+                saveAppearancePatch({ wallpaper: '' }, '已恢复默认主屏壁纸', 'info');
+                return;
+              }
+              const clean = sanitizeCustomMediaUrl(raw, { maxDataLen: 420000 });
+              if (!clean) {
+                notifyIsland('请输入有效的 https:// 图片直链', 'error');
+                return;
+              }
+              ui.wallUrlDraft = clean;
+              saveAppearancePatch({ wallpaper: clean, wallpaperAutoTone: 'light' }, '已应用主屏壁纸链接', 'success');
+            };
+            wallUrlInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' && !e.isComposing && !composing) {
+                e.preventDefault();
+                applyWallUrl();
+              }
+            });
+
+            return [
+              row('主题', segmented([{ value: 'day', label: '日间' }, { value: 'night', label: '夜间' }], vm.prefs.theme, setTheme, '主题', 'set-theme')),
+              row('默认显示语言', segmented([{ value: 'zh', label: '中文' }, { value: 'en', label: '英文' }], vm.prefs.defaultLanguage, setDefaultLanguage, '默认显示语言', 'set-lang'), '双语消息与海外帖子默认先看中文译文还是英文原文，单条仍可随时点按钮切换。'),
+              h('div', { class: 'st-cp-row st-cp-row--stack' },
+                h('div', { class: 'st-cp-set-media-line' },
+                  selfAvPreview,
+                  h('div', { class: 'st-cp-row__text' },
+                    h('span', { class: 'st-cp-row__label', text: '个人与角色头像' }),
+                    h('span', { class: 'st-cp-row__desc', text: '点左侧头像可上传「我」的全局头像；在微博、信息、通讯录、朋友圈、Facebook 或 X 主页直接点击任意角色头像也能单独上传。' })),
+                  h('div', { class: 'st-cp-set-media-btns' },
+                    h('button', {
+                      type: 'button',
+                      class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                      'data-cp-focus': 'set-avatar-pick',
+                      onclick: () => openAvatarFilePicker({ targetKey: '__self__', label: selfName }),
+                    }, icon('upload'), '上传'),
+                    selfAvatarUrl ? h('button', {
+                      type: 'button',
+                      class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                      'data-cp-focus': 'set-avatar-clear-self',
+                      onclick: () => saveAppearancePatch({ avatarPatch: { __self__: '' } }, '已恢复我的默认头像', 'info'),
+                    }, '重置') : null)),
+                otherAvatarEntries.length > 0 ? h('div', { class: 'st-cp-set-avatar-chips' },
+                  ...otherAvatarEntries.map((ak) => h('button', {
+                    type: 'button',
+                    class: 'st-cp-chip',
+                    title: '点击恢复该角色默认头像',
+                    onclick: () => saveAppearancePatch(
+                      { avatarPatch: { [ak]: '' } },
+                      `已恢复「${labelForAvatarKey(ak)}」默认头像`,
+                      'info'
+                    ),
+                  }, `${labelForAvatarKey(ak)} ×`)),
+                  otherAvatarEntries.length > 1 ? h('button', {
+                    type: 'button',
+                    class: 'st-cp-chip st-cp-chip--danger',
+                    onclick: () => saveAppearancePatch({ clearAllAvatars: true }, '已清空全部自定义头像', 'info'),
+                  }, '全部重置') : null) : null),
+              h('div', { class: 'st-cp-row st-cp-row--stack' },
+                h('div', { class: 'st-cp-set-media-line' },
+                  wallThumb,
+                  h('div', { class: 'st-cp-row__text' },
+                    h('span', { class: 'st-cp-row__label', text: '主屏壁纸（桌面背景）' }),
+                    h('span', { class: 'st-cp-row__desc', text: hasWall ? '已启用自定义桌面壁纸（自动压缩适配手机视口）。' : '支持上传本地照片或粘贴图片直链作为主屏幕壁纸。' })),
+                  h('div', { class: 'st-cp-set-media-btns' },
+                    h('button', {
+                      type: 'button',
+                      class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
+                      'data-cp-focus': 'set-wall-pick',
+                      onclick: openWallpaperFilePicker,
+                    }, icon('upload'), hasWall ? '更换' : '上传壁纸'),
+                    hasWall ? h('button', {
+                      type: 'button',
+                      class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                      'data-cp-focus': 'set-wall-reset',
+                      onclick: () => {
+                        ui.wallUrlDraft = '';
+                        saveAppearancePatch({ wallpaper: '', wallpaperTextMode: 'auto' }, '已恢复默认渐变壁纸', 'info');
+                      },
+                    }, '恢复默认') : null)),
+                h('div', { class: 'st-cp-mem-macro-bar' },
+                  wallUrlInput,
+                  h('button', {
+                    type: 'button',
+                    class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
+                    'data-cp-focus': 'set-wall-url-apply',
+                    onclick: applyWallUrl,
+                  }, '应用链接')),
+                hasWall ? h('div', { class: 'st-cp-set-wall-tone' },
+                  h('span', { class: 'st-cp-row__desc', text: '桌面图标与状态栏字色' }),
+                  segmented([
+                    { value: 'auto', label: '智能识别' },
+                    { value: 'light', label: '浅色白字' },
+                    { value: 'dark', label: '深色黑字' },
+                  ], vm.prefs.wallpaperTextMode || 'auto', (v) => saveAppearancePatch({ wallpaperTextMode: v }), '桌面图标字色', 'set-wall-tone', 'st-cp-seg--sm')) : null),
+            ];
+          })()),
           group('显示方式', [
             radioRow('shell:auto', '自动：电脑小手机 / 手机全屏', '大屏显示小手机浮窗，手机上自动铺满全屏。', vm.prefs.shellMode === 'auto', () => setShellMode('auto')),
             radioRow('shell:floating', '强制小手机浮窗', '无论屏幕大小都用浮窗，可以拖动状态栏挪位置、拖边角等比缩放。', vm.prefs.shellMode === 'floating', () => setShellMode('floating')),

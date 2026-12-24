@@ -6,6 +6,7 @@ import {
   createFreshXState,
   normalizeXState,
 } from '../core/x-protocol.js';
+import { buildPersonAvatarKey, resolveCustomAvatarUrl } from '../core/storage.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1016,6 +1017,27 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     av.style.fontSize = `${Math.max(11, Math.round(size * 0.43))}px`;
     const span = makeEl(doc, 'span', '', avatarInitial(name, handle));
     av.appendChild(span);
+    const cleanH = str(handle).trim().replace(/^@+/, '').toLowerCase();
+    const mainH = str(lastState?.accounts?.main?.handle).trim().replace(/^@+/, '').toLowerCase();
+    const privH = str(lastState?.accounts?.priv?.handle).trim().replace(/^@+/, '').toLowerCase();
+    const isOwnMain = Boolean(cleanH && mainH && cleanH === mainH);
+    const isOwnPriv = Boolean(cleanH && privH && cleanH === privH);
+    const customSrc = resolveCustomAvatarUrl(lastVm?.prefs, {
+      isSelf: isOwnMain,
+      altScope: isOwnPriv ? '__x_priv__' : '',
+      name,
+      handle,
+    });
+    if (customSrc) {
+      const img = makeEl(doc, 'img', 'st-cp-custom-avatar-img');
+      img.setAttribute('src', customSrc);
+      img.setAttribute('alt', '');
+      img.setAttribute('draggable', 'false');
+      img.addEventListener('error', () => {
+        if (typeof img.remove === 'function') img.remove();
+      });
+      av.appendChild(img);
+    }
     return av;
   }
 
@@ -2272,7 +2294,21 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const card = makeEl(doc, 'div', 'st-cp-x-profile-card');
     const topRow = makeEl(doc, 'div', 'st-cp-x-profile-top-row');
 
-    const ring = makeEl(doc, 'div', 'st-cp-x-profile-avatar-ring');
+    const ring = makeEl(doc, 'div', 'st-cp-x-profile-avatar-ring st-cp-avatar-uploadable');
+    ring.setAttribute('role', 'button');
+    ring.tabIndex = 0;
+    ring.title = `点击上传「${profileData.name || profileData.handle}」的头像`;
+    ring.setAttribute('aria-label', `上传 ${profileData.name || profileData.handle} 的头像`);
+    ring.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetKey = isOwn
+        ? (activeMode === 'priv' ? '__x_priv__' : '__self__')
+        : buildPersonAvatarKey(profileData.name || profileData.handle);
+      emit('onRequestAvatarUpload', {
+        targetKey,
+        label: profileData.name || profileData.handle,
+      });
+    });
     ring.appendChild(
       buildAvatar(doc, {
         name: profileData.name,

@@ -3450,6 +3450,33 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onSaveAppearancePrefs: (patch = {}) => {
+      const p = patch && typeof patch === 'object' ? patch : {};
+      const nextAvatars = p.clearAllAvatars === true
+        ? {}
+        : { ...(runtimeState.prefs.customAvatars || {}) };
+      if (p.avatarPatch && typeof p.avatarPatch === 'object') {
+        for (const [rawKey, rawVal] of Object.entries(p.avatarPatch)) {
+          const k = String(rawKey || '').trim().toLowerCase();
+          if (!k) continue;
+          if (!rawVal) {
+            delete nextAvatars[k];
+          } else {
+            nextAvatars[k] = String(rawVal);
+          }
+        }
+      }
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        ...(p.wallpaper !== undefined ? { wallpaper: String(p.wallpaper || '') } : {}),
+        ...(p.wallpaperTextMode !== undefined ? { wallpaperTextMode: String(p.wallpaperTextMode || 'auto') } : {}),
+        ...(p.wallpaperAutoTone !== undefined ? { wallpaperAutoTone: String(p.wallpaperAutoTone || 'light') } : {}),
+        customAvatars: nextAvatars,
+      });
+      renderAll();
+      return runtimeState.prefs;
+    },
+
     onSaveIMessageConfig: (patch = {}) => {
       const nextImCfg = sanitizeIMessageConfig({
         ...(runtimeState.prefs.imessageConfig || {}),

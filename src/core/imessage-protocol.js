@@ -52,12 +52,25 @@ const DEFAULT_SHARE_APP_LABELS = {
   facebook: 'Facebook',
   x: 'X',
   live: 'TikTok LIVE',
+  ai: 'AI 助手',
 };
 
-function cleanShareSegment(value, maxLen = 140) {
-  return String(value ?? '')
+function cleanShareSegment(value, maxLen = 140, { preserveNewlines = false } = {}) {
+  const safe = String(value ?? '')
     .replace(/[|｜]/g, '·')
-    .replace(/\]/g, '')
+    .replace(/\[/g, '「')
+    .replace(/\]/g, '」');
+  if (preserveNewlines) {
+    return safe
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, maxLen);
+  }
+  return safe
     .replace(/\r?\n+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -67,6 +80,7 @@ function cleanShareSegment(value, maxLen = 140) {
 function inferShareAppId(appLabel = '') {
   const lower = String(appLabel || '').trim().toLowerCase();
   if (!lower) return '';
+  if (/chatgpt|gemini|ai\s*助手|\bai\b/.test(lower)) return 'ai';
   if (/微博|weibo/.test(lower)) return 'weibo';
   if (/朋友圈|微信|wechat|moments|pyq/.test(lower)) return 'wechat';
   if (/reddit|论坛|forum/.test(lower)) return 'forum';
@@ -120,7 +134,12 @@ export function formatIMessageShareToken({
   const cleanItemId = cleanShareSegment(itemId, 80).replace(/\s+/g, '');
   const label = cleanShareSegment(appLabel, 32) || DEFAULT_SHARE_APP_LABELS[cleanAppId] || '动态';
   const cleanAuthor = cleanShareSegment(author, 48) || '匿名用户';
-  const cleanSnippet = cleanShareSegment(snippet, 140) || '分享了一条内容';
+  const isAiShare = cleanAppId === 'ai' || inferShareAppId(label) === 'ai';
+  const cleanSnippet = cleanShareSegment(
+    snippet,
+    isAiShare ? 2400 : 140,
+    { preserveNewlines: isAiShare }
+  ) || '分享了一条内容';
 
   if (cleanAppId && cleanItemId) {
     return `[分享｜${label}｜${cleanAuthor}｜${cleanSnippet}｜${cleanAppId}:${cleanItemId}]`;
@@ -480,7 +499,7 @@ export function parseIMessageBlock(rawBlock, { userName = '' } = {}) {
               const sender = clampString(m.sender, 48, contact);
               const side = m.side === 'me' || isIMessageMeName(sender, userName) ? 'me' : 'other';
               const parsed = m.translation !== undefined
-                ? { original: clampString(m.original, 1500, ''), translation: clampString(m.translation, 1500, '') }
+                ? { original: clampString(m.original, 4000, ''), translation: clampString(m.translation, 4000, '') }
                 : parseIMessageTranslation(m.original ?? m.text ?? '');
               return {
                 id: clampString(m.id, 80, ''),

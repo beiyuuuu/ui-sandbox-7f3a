@@ -13,6 +13,7 @@ import {
   applyFacebookCacheEdit,
   splitFacebookTranslation,
 } from '../core/facebook-protocol.js';
+import { buildPersonAvatarKey, resolveCustomAvatarUrl } from '../core/storage.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const AVATAR_COLORS = ['#4b6b94', '#7b639e', '#4c7c6b', '#9d6550', '#4a7a8c', '#885b7c'];
@@ -185,6 +186,26 @@ const ICON_SPECS = {
         stroke: 'none',
       },
     ],
+  ],
+  globeFilled: [
+    ['circle', { cx: '12', cy: '12', r: '9.5', fill: 'currentColor', opacity: '0.28', stroke: 'none' }],
+    ['path', { d: 'M11.2 2.6c-2.6.3-4.9 1.7-6.4 3.8l1.7 1.3c.8.6 1.9.5 2.6-.2l1.2-1.2c.6-.6.9-1.5.9-2.4V2.6Zm5.9 2.2-1.5 1.6c-.7.7-.8 1.8-.2 2.6l1.3 1.7c.5.7.5 1.6 0 2.3l-1.6 2.3c-.5.7-1.4.8-2.1.3l-1.4-1c-.8-.6-1.9-.4-2.4.4l-.8 1.3c-.4.7-.3 1.6.3 2.2l1.9 1.9c.2 0 .4 0 .6 0 5.1 0 9.2-4.1 9.2-9.2 0-2.5-1-4.8-2.3-6.4ZM3.1 10.1c-.2.6-.3 1.2-.3 1.9 0 3.7 2.2 6.9 5.4 8.4l.4-1.8c.2-.9-.2-1.8-1-2.3l-2.1-1.3c-.8-.5-1.3-1.4-1.3-2.3l-1.1-2.6Z', fill: 'currentColor', stroke: 'none' }],
+  ],
+  commentBubble: [
+    ['path', { d: 'M20.5 11.8c0 4.6-3.8 8.2-8.5 8.2-1.4 0-2.8-.3-4-.9L3.5 20.5l1.3-4.2C3.9 15 3.5 13.5 3.5 11.8 3.5 7.2 7.3 3.5 12 3.5s8.5 3.7 8.5 8.3Z' }],
+  ],
+  shareForward: [
+    ['path', { d: 'm14.2 4.5 7.3 6.8-7.3 6.8v-4.2c-5.6 0-9.1 1.9-11.2 5.6.8-6.8 4.4-10.7 11.2-10.7V4.5Z' }],
+  ],
+  bookmark: [
+    ['path', { d: 'M6 4.2A1.7 1.7 0 0 1 7.7 2.5h8.6A1.7 1.7 0 0 1 18 4.2v16.6l-6-4.1-6 4.1V4.2Z' }],
+  ],
+  bookmarkFilled: [
+    ['path', { d: 'M6 4.2A1.7 1.7 0 0 1 7.7 2.5h8.6A1.7 1.7 0 0 1 18 4.2v16.6l-6-4.1-6 4.1V4.2Z', fill: 'currentColor', stroke: 'none' }],
+  ],
+  plusCircle: [
+    ['circle', { cx: '12', cy: '12', r: '9' }],
+    ['path', { d: 'M12 8.2v7.6M8.2 12h7.6' }],
   ],
 };
 
@@ -619,6 +640,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     translatedKeys: new Set(),
     showOriginalComments: new Set(),
     viewedStories: new Set(),
+    savedPosts: new Set(),
     commentSort: 'relevant', // 'relevant' | 'newest' | 'all'
     commentDrafts: new Map(),
     commentReplyTo: new Map(),
@@ -876,19 +898,39 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return btn;
   }
 
+  function createAvatarSilhouetteSvg(doc) {
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 40 40');
+    svg.setAttribute('class', 'st-cp-fb-avatar-silhouette');
+    svg.setAttribute('aria-hidden', 'true');
+    const head = doc.createElementNS(SVG_NS, 'circle');
+    head.setAttribute('cx', '20');
+    head.setAttribute('cy', '14.6');
+    head.setAttribute('r', '7.2');
+    head.setAttribute('fill', 'currentColor');
+    const body = doc.createElementNS(SVG_NS, 'path');
+    body.setAttribute('d', 'M5.6 38.5c1.8-8.6 7.4-13.4 14.4-13.4s12.6 4.8 14.4 13.4H5.6Z');
+    body.setAttribute('fill', 'currentColor');
+    svg.appendChild(head);
+    svg.appendChild(body);
+    return svg;
+  }
+
   function buildAvatar(doc, owner, size = 38) {
     const el = makeEl(doc, 'span', 'st-cp-fb-avatar');
-    const text = initials(owner?.name || 'F', size);
-    const ratio = text.length > 1 ? 0.35 : 0.43;
     el.style.width = `${size}px`;
     el.style.height = `${size}px`;
-    el.style.fontSize = `${Math.max(10, Math.round(size * ratio))}px`;
-    el.style.background = AVATAR_COLORS[hashText(owner?.name || owner?.id) % AVATAR_COLORS.length];
-    el.appendChild(makeEl(doc, 'span', '', text));
-    if (owner?.avatar) {
+    el.appendChild(createAvatarSilhouetteSvg(doc));
+    const isViewer = Boolean(owner && lastState?.viewer && str(owner.id) === str(lastState.viewer.id));
+    const resolvedSrc = resolveCustomAvatarUrl(lastVm?.prefs, {
+      isSelf: isViewer,
+      name: owner?.name,
+      fallbackUrl: owner?.avatar,
+    });
+    if (resolvedSrc) {
       const img = doc.createElement('img');
-      img.src = owner.avatar;
-      img.alt = `${owner.name}'s profile picture`;
+      img.src = resolvedSrc;
+      img.alt = `${owner?.name || 'User'}'s profile picture`;
       img.loading = 'lazy';
       img.referrerPolicy = 'no-referrer';
       img.addEventListener('error', () => {
@@ -1107,83 +1149,20 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return Boolean(post) && !local.hiddenPosts.has(post.id) && isFacebookPostVisible(state, post);
   }
 
-  function buildDetailNavbar(doc, state, post, isGenerating = false) {
-    const owner = resolvePerson(state, post.author);
-    const navbar = makeEl(doc, 'header', 'st-cp-fb-detail-navbar');
-
-    const backBtn = buildButton(
-      doc,
-      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
-      'Back to Feed',
-      (e) => {
-        e.stopPropagation();
-        local.view = local.returnView && local.returnView !== 'post' ? local.returnView : 'feed';
-        rerenderSelf();
-      },
-      'back',
-      19,
-      2.1
-    );
-    backBtn.style.width = '34px';
-    backBtn.style.height = '34px';
-    backBtn.dataset.fbStatic = 'true';
-    navbar.appendChild(backBtn);
-
-    navbar.appendChild(makeEl(doc, 'h1', 'st-cp-fb-detail-nav-title', `${owner.name}'s Post`));
-
-    const refreshPostBtn = buildButton(
-      doc,
-      `st-cp-fb-iconbtn st-cp-fb-iconbtn--refresh${isGenerating ? ' is-spinning' : ''}`,
-      '刷新帖子评论',
-      (e) => {
-        e.stopPropagation();
-        emit('onRefreshFacebook', {
-          kind: 'post',
-          target: post.id,
-          postId: post.id,
-          deliveryMode: 'silent_refresh',
-        });
-      },
-      'refresh',
-      18,
-      2
-    );
-    refreshPostBtn.disabled = isGenerating;
-    refreshPostBtn.dataset.fbStatic = 'true';
-    navbar.appendChild(refreshPostBtn);
-
-    const closeBtn = buildButton(
-      doc,
-      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
-      '收起手机',
-      (e) => {
-        e.stopPropagation();
-        emit('onToggleOpen', false);
-      },
-      'close',
-      17,
-      2.1
-    );
-    closeBtn.style.width = '34px';
-    closeBtn.style.height = '34px';
-    closeBtn.dataset.fbStatic = 'true';
-    navbar.appendChild(closeBtn);
-
-    return navbar;
-  }
-
-  function buildPostHeader(doc, state, post) {
+  function buildPostAuthorCluster(doc, state, post, { inNavbar = false } = {}) {
     const owner = resolvePerson(state, post.author || post.authorId || post.authorName, {
       name: post.authorName || '',
       avatar: post.authorAvatar || '',
       bio: post.authorBio || '',
       location: post.location || '',
     });
-    const header = makeEl(doc, 'header', 'st-cp-fb-post-header');
+    const hasStory = Array.isArray(state.stories) && state.stories.some(
+      (s) => s && resolvePerson(state, s.author).id === owner.id
+    );
 
     const avatarBtn = buildButton(
       doc,
-      'st-cp-fb-avatar-btn',
+      `st-cp-fb-avatar-btn${(inNavbar || hasStory) ? ' has-story-ring' : ''}`,
       `${owner.name}'s profile`,
       (e) => {
         e.stopPropagation();
@@ -1191,8 +1170,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       }
     );
     avatarBtn.dataset.fbStatic = 'true';
-    avatarBtn.appendChild(buildAvatar(doc, owner, 40));
-    header.appendChild(avatarBtn);
+    avatarBtn.appendChild(buildAvatar(doc, owner, inNavbar ? 36 : 38));
 
     const block = makeEl(doc, 'div', 'st-cp-fb-author-block');
     const headline = makeEl(doc, 'div', 'st-cp-fb-author-headline');
@@ -1204,6 +1182,27 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       openProfile(owner.id, { fetchRemote: false });
     });
     headline.appendChild(authorBtn);
+
+    if (post.feeling) {
+      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-sep', ` is feeling ${post.feeling}`));
+    }
+    if (post.taggedPeople) {
+      headline.appendChild(
+        makeEl(doc, 'span', 'st-cp-fb-headline-sep', post.feeling ? ' with ' : ' is with ')
+      );
+      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-entity', post.taggedPeople));
+    }
+    if (post.location) {
+      headline.appendChild(
+        makeEl(
+          doc,
+          'span',
+          'st-cp-fb-headline-sep',
+          post.feeling || post.taggedPeople ? ' at ' : ' is at '
+        )
+      );
+      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-entity', `${post.location}.`));
+    }
 
     if (owner.id !== state.viewer.id && owner.friend !== 'friends') {
       const dot = makeEl(doc, 'span', 'st-cp-fb-headline-sep', ' · ');
@@ -1225,18 +1224,6 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       });
       headline.appendChild(followBtn);
     }
-
-    if (post.feeling) {
-      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-sep', ` is feeling ${post.feeling}`));
-    }
-    if (post.taggedPeople) {
-      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-sep', ' with '));
-      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-entity', post.taggedPeople));
-    }
-    if (post.location) {
-      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-sep', ' at '));
-      headline.appendChild(makeEl(doc, 'span', 'st-cp-fb-headline-entity', post.location));
-    }
     block.appendChild(headline);
 
     const meta = makeEl(doc, 'div', 'st-cp-fb-meta');
@@ -1244,7 +1231,11 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const audienceDot = makeEl(doc, 'span', 'st-cp-fb-meta-dot', '·');
     audienceDot.setAttribute('aria-hidden', 'true');
     meta.appendChild(audienceDot);
-    meta.appendChild(createSvgIcon(doc, post.audience === 'friends' ? 'friends' : 'globe', 12, 1.9));
+    meta.appendChild(
+      post.audience === 'friends'
+        ? createSvgIcon(doc, 'friends', 12, 1.9)
+        : createSvgIcon(doc, 'globeFilled', 12, 0)
+    );
 
     if (post.music) {
       const musicDot = makeEl(doc, 'span', 'st-cp-fb-meta-dot', '·');
@@ -1258,6 +1249,77 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
     block.appendChild(meta);
 
+    return { avatarBtn, block };
+  }
+
+  function buildDetailNavbar(doc, state, post, isGenerating = false) {
+    const navbar = makeEl(doc, 'header', 'st-cp-fb-detail-navbar');
+
+    const backBtn = buildButton(
+      doc,
+      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-detail-back',
+      'Back to Feed',
+      (e) => {
+        e.stopPropagation();
+        local.view = local.returnView && local.returnView !== 'post' ? local.returnView : 'feed';
+        rerenderSelf();
+      },
+      'back',
+      22,
+      1.85
+    );
+    backBtn.dataset.fbStatic = 'true';
+    navbar.appendChild(backBtn);
+
+    const { avatarBtn, block } = buildPostAuthorCluster(doc, state, post, { inNavbar: true });
+    navbar.appendChild(avatarBtn);
+    navbar.appendChild(block);
+
+    const actions = makeEl(doc, 'div', 'st-cp-fb-detail-nav-actions');
+    const refreshPostBtn = buildButton(
+      doc,
+      `st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-iconbtn--refresh${isGenerating ? ' is-spinning' : ''}`,
+      '刷新帖子评论',
+      (e) => {
+        e.stopPropagation();
+        emit('onRefreshFacebook', {
+          kind: 'post',
+          target: post.id,
+          postId: post.id,
+          deliveryMode: 'silent_refresh',
+        });
+      },
+      'refresh',
+      16,
+      1.95
+    );
+    refreshPostBtn.disabled = isGenerating;
+    refreshPostBtn.dataset.fbStatic = 'true';
+    actions.appendChild(refreshPostBtn);
+
+    const moreBtn = buildButton(
+      doc,
+      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
+      'Post options',
+      (e) => {
+        e.stopPropagation();
+        local.overlay = { kind: 'postOptions', postId: post.id };
+        rerenderSelf();
+      },
+      'more',
+      19
+    );
+    moreBtn.dataset.fbStatic = 'true';
+    actions.appendChild(moreBtn);
+
+    navbar.appendChild(actions);
+    return navbar;
+  }
+
+  function buildPostHeader(doc, state, post) {
+    const header = makeEl(doc, 'header', 'st-cp-fb-post-header');
+    const { avatarBtn, block } = buildPostAuthorCluster(doc, state, post, { inNavbar: false });
+    header.appendChild(avatarBtn);
     header.appendChild(block);
 
     const moreBtn = buildButton(
@@ -1401,86 +1463,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   }
 
   function buildEngagementBar(doc, post, detail = false) {
-    const wrap = makeEl(doc, 'div', 'st-cp-fb-engagement-wrap');
+    const wrap = makeEl(doc, 'div', `st-cp-fb-engagement-wrap${detail ? ' is-detail' : ''}`);
     const totalComments = countPostComments(post);
+    const totalShares = Number(post.shares) || 0;
     const displayLikes = Math.max(Number(post.likes) || 0, post.reaction ? 1 : 0);
-
-    if (displayLikes > 0 || totalComments > 0 || (Number(post.shares) || 0) > 0) {
-      const statsRow = makeEl(doc, 'div', 'st-cp-fb-engagement-stats');
-
-      if (displayLikes > 0) {
-        const summary = makeEl(doc, 'div', 'st-cp-fb-reaction-summary');
-        summary.setAttribute('aria-label', `${formatCount(displayLikes)} reactions`);
-        const stack = makeEl(doc, 'span', 'st-cp-fb-reaction-stack');
-
-        const miniLike = makeEl(doc, 'span', 'st-cp-fb-reaction-mini');
-        miniLike.appendChild(createSvgIcon(doc, 'thumbFilled', 10, 0));
-        stack.appendChild(miniLike);
-
-        if (displayLikes > 1 || post.reaction === 'love') {
-          const miniLove = makeEl(doc, 'span', 'st-cp-fb-reaction-mini st-cp-fb-love');
-          miniLove.appendChild(createSvgIcon(doc, 'heartFilled', 10, 0));
-          stack.appendChild(miniLove);
-        }
-
-        if (post.reaction && post.reaction !== 'like' && post.reaction !== 'love') {
-          stack.appendChild(
-            makeEl(
-              doc,
-              'span',
-              'st-cp-fb-reaction-mini st-cp-fb-custom-mini',
-              REACTION_EMOJI[post.reaction] || '👍'
-            )
-          );
-        }
-
-        summary.appendChild(stack);
-        summary.appendChild(makeEl(doc, 'span', 'st-cp-fb-reaction-count', formatCount(displayLikes)));
-        statsRow.appendChild(summary);
-      }
-
-      if (totalComments > 0 || (Number(post.shares) || 0) > 0) {
-        const counts = makeEl(doc, 'div', 'st-cp-fb-engagement-counts');
-        if (totalComments > 0) {
-          const commentStat = makeEl(
-            doc,
-            'button',
-            'st-cp-fb-stat-link',
-            `${formatCount(totalComments)} ${totalComments === 1 ? 'comment' : 'comments'}`
-          );
-          commentStat.type = 'button';
-          commentStat.dataset.fbStatic = 'true';
-          commentStat.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (!detail) openPostDetail(post.id);
-          });
-          counts.appendChild(commentStat);
-        }
-        if (totalComments > 0 && (Number(post.shares) || 0) > 0) {
-          const sep = makeEl(doc, 'span', '', '·');
-          sep.setAttribute('aria-hidden', 'true');
-          counts.appendChild(sep);
-        }
-        if ((Number(post.shares) || 0) > 0) {
-          const shareStat = makeEl(
-            doc,
-            'button',
-            'st-cp-fb-stat-link',
-            `${formatCount(post.shares)} ${Number(post.shares) === 1 ? 'share' : 'shares'}`
-          );
-          shareStat.type = 'button';
-          shareStat.dataset.fbStatic = 'true';
-          shareStat.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (!detail) openPostDetail(post.id);
-          });
-          counts.appendChild(shareStat);
-        }
-        statsRow.appendChild(counts);
-      }
-
-      wrap.appendChild(statsRow);
-    }
 
     const bar = makeEl(doc, 'div', 'st-cp-fb-engagement');
     const isCustomReaction = Boolean(post.reaction && post.reaction !== 'like');
@@ -1500,8 +1486,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           reaction: post.reaction ? null : 'like',
         });
       },
-      isCustomReaction ? null : 'like',
-      18
+      isCustomReaction ? null : (post.reaction === 'like' ? 'thumbFilled' : 'like'),
+      19,
+      1.75
     );
     likeBtn.dataset.fbStatic = 'true';
     likeBtn.setAttribute('aria-pressed', String(Boolean(post.reaction)));
@@ -1510,9 +1497,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         makeEl(doc, 'span', 'st-cp-fb-reaction-emoji', REACTION_EMOJI[post.reaction] || '👍')
       );
     }
-    likeBtn.appendChild(
-      makeEl(doc, 'span', '', REACTION_LABELS[post.reaction] || 'Like')
-    );
+    if (displayLikes > 0) {
+      likeBtn.appendChild(makeEl(doc, 'span', 'st-cp-fb-engagement-num', formatCount(displayLikes)));
+    }
 
     const commentBtn = buildButton(
       doc,
@@ -1530,16 +1517,19 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           openPostDetail(post.id);
         }
       },
-      'comment',
-      18
+      'commentBubble',
+      19,
+      1.75
     );
     commentBtn.dataset.fbStatic = 'true';
-    commentBtn.appendChild(makeEl(doc, 'span', '', 'Comment'));
+    if (totalComments > 0) {
+      commentBtn.appendChild(makeEl(doc, 'span', 'st-cp-fb-engagement-num', formatCount(totalComments)));
+    }
 
     const shareBtn = buildButton(
       doc,
       'st-cp-fb-engagement-button',
-      `Share, ${formatCount(post.shares)} shares`,
+      `Share, ${formatCount(totalShares)} shares`,
       (e) => {
         e.stopPropagation();
         emit('onReactFacebook', { postId: post.id, commentId: null, reaction: 'share' });
@@ -1555,15 +1545,66 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           toast('已转发动态', 'info');
         }
       },
-      'shareCurved',
-      18
+      'shareForward',
+      19,
+      1.75
     );
     shareBtn.dataset.fbStatic = 'true';
-    shareBtn.appendChild(makeEl(doc, 'span', '', 'Share'));
+    if (totalShares > 0) {
+      shareBtn.appendChild(makeEl(doc, 'span', 'st-cp-fb-engagement-num', formatCount(totalShares)));
+    }
+
+    const isSaved = local.savedPosts.has(post.id);
+    const saveBtn = buildButton(
+      doc,
+      `st-cp-fb-engagement-button st-cp-fb-engagement-save${isSaved ? ' st-cp-fb-active' : ''}`,
+      isSaved ? 'Remove bookmark' : 'Bookmark post',
+      (e) => {
+        e.stopPropagation();
+        if (isSaved) local.savedPosts.delete(post.id);
+        else local.savedPosts.add(post.id);
+        rerenderSelf();
+      },
+      isSaved ? 'bookmarkFilled' : 'bookmark',
+      18,
+      1.75
+    );
+    saveBtn.dataset.fbStatic = 'true';
 
     bar.appendChild(likeBtn);
     bar.appendChild(commentBtn);
     bar.appendChild(shareBtn);
+    bar.appendChild(saveBtn);
+
+    if (displayLikes > 0) {
+      const summary = makeEl(doc, 'div', 'st-cp-fb-reaction-summary');
+      summary.setAttribute('aria-label', `${formatCount(displayLikes)} reactions`);
+      const stack = makeEl(doc, 'span', 'st-cp-fb-reaction-stack');
+
+      const miniLike = makeEl(doc, 'span', 'st-cp-fb-reaction-mini');
+      miniLike.appendChild(createSvgIcon(doc, 'thumbFilled', 10.5, 0));
+      stack.appendChild(miniLike);
+
+      if (displayLikes > 1 || post.reaction === 'love') {
+        const miniLove = makeEl(doc, 'span', 'st-cp-fb-reaction-mini st-cp-fb-love');
+        miniLove.appendChild(createSvgIcon(doc, 'heartFilled', 10.5, 0));
+        stack.appendChild(miniLove);
+      }
+
+      if (post.reaction && post.reaction !== 'like' && post.reaction !== 'love') {
+        stack.appendChild(
+          makeEl(
+            doc,
+            'span',
+            'st-cp-fb-reaction-mini st-cp-fb-custom-mini',
+            REACTION_EMOJI[post.reaction] || '👍'
+          )
+        );
+      }
+      summary.appendChild(stack);
+      bar.appendChild(summary);
+    }
+
     wrap.appendChild(bar);
     return wrap;
   }
@@ -1573,16 +1614,21 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       name: comment.authorName || '',
       avatar: comment.authorAvatar || '',
     });
-    const row = makeEl(doc, 'article', `st-cp-fb-comment${isReply ? ' st-cp-fb-reply' : ''}`);
+    const hasReplies = Array.isArray(comment.replies) && comment.replies.length > 0;
+    const row = makeEl(
+      doc,
+      'article',
+      `st-cp-fb-comment${isReply ? ' st-cp-fb-reply' : ''}${hasReplies ? ' has-replies' : ''}`
+    );
     row.dataset.commentId = comment.id;
 
     const avBtn = buildButton(
       doc,
-      'st-cp-fb-avatar-btn',
+      'st-cp-fb-avatar-btn st-cp-fb-comment-avatar',
       `${owner.name}'s profile`,
       () => openProfile(owner.id, { fetchRemote: false })
     );
-    avBtn.appendChild(buildAvatar(doc, owner, isReply ? 28 : 34));
+    avBtn.appendChild(buildAvatar(doc, owner, isReply ? 24 : 36));
     row.appendChild(avBtn);
 
     const main = makeEl(doc, 'div', 'st-cp-fb-comment-main');
@@ -1629,20 +1675,20 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     );
 
     if (isReply && parentAuthorName && parentAuthorName !== owner.name) {
-      const mentionOrig = makeEl(doc, 'span', 'st-cp-fb-mention', `@${parentAuthorName} `);
+      const mentionOrig = makeEl(doc, 'span', 'st-cp-fb-mention', `${parentAuthorName} `);
       const origSpan = bodyEl.children[0];
       if (origSpan && typeof origSpan.prepend === 'function') {
         origSpan.prepend(mentionOrig);
       } else if (origSpan) {
-        origSpan.textContent = `@${parentAuthorName} ${origSpan.textContent}`;
+        origSpan.textContent = `${parentAuthorName} ${origSpan.textContent}`;
       }
       const trSpan = bodyEl.children[1];
       if (trSpan && trSpan.classList && trSpan.classList.contains('st-cp-fb-text-translation')) {
-        const mentionTr = makeEl(doc, 'span', 'st-cp-fb-mention', `@${parentAuthorName} `);
+        const mentionTr = makeEl(doc, 'span', 'st-cp-fb-mention', `${parentAuthorName} `);
         if (typeof trSpan.prepend === 'function') {
           trSpan.prepend(mentionTr);
         } else {
-          trSpan.textContent = `@${parentAuthorName} ${trSpan.textContent}`;
+          trSpan.textContent = `${parentAuthorName} ${trSpan.textContent}`;
         }
       }
     }
@@ -1693,11 +1739,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     actions.appendChild(replyBtn);
 
     if (comment.likes > 0 || comment.reaction === 'like') {
+      const displayCommentLikes = Math.max(Number(comment.likes) || 0, comment.reaction === 'like' ? 1 : 0);
       const score = makeEl(doc, 'span', 'st-cp-fb-comment-score');
       const mini = makeEl(doc, 'span', 'st-cp-fb-reaction-mini');
-      mini.appendChild(createSvgIcon(doc, 'like', 10, 2.2));
+      mini.appendChild(createSvgIcon(doc, 'thumbFilled', 10, 0));
       score.appendChild(mini);
-      score.appendChild(makeEl(doc, 'span', '', formatCount(comment.likes)));
+      score.appendChild(makeEl(doc, 'span', '', formatCount(displayCommentLikes)));
       actions.appendChild(score);
     }
 
@@ -1739,28 +1786,29 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     actions.appendChild(votes);
     main.appendChild(actions);
 
-    if (Array.isArray(comment.replies) && comment.replies.length > 0) {
+    if (hasReplies) {
       const expanded = local.expandedReplies.has(comment.id);
       const count = comment.replies.length;
-      const toggle = buildButton(
-        doc,
-        'st-cp-fb-replies-toggle',
-        `${expanded ? 'Hide' : 'View'} ${count} ${count === 1 ? 'reply' : 'replies'}`,
-        () => {
-          if (expanded) local.expandedReplies.delete(comment.id);
-          else local.expandedReplies.add(comment.id);
-          rerenderSelf();
-        },
-        'chevron',
-        15
-      );
-      toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.appendChild(
-        makeEl(doc, 'span', '', `${expanded ? 'Hide' : 'View'} ${count} ${count === 1 ? 'reply' : 'replies'}`)
-      );
-      main.appendChild(toggle);
-
-      if (expanded) {
+      row.classList.toggle('is-replies-open', expanded);
+      if (!expanded) {
+        const toggle = buildButton(
+          doc,
+          'st-cp-fb-replies-toggle',
+          `View ${count} ${count === 1 ? 'reply' : 'replies'}`,
+          () => {
+            local.expandedReplies.add(comment.id);
+            rerenderSelf();
+          },
+          'chevron',
+          14,
+          1.9
+        );
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.appendChild(
+          makeEl(doc, 'span', '', `View ${count} ${count === 1 ? 'reply' : 'replies'}`)
+        );
+        main.appendChild(toggle);
+      } else {
         const repliesBox = makeEl(doc, 'div', 'st-cp-fb-replies');
         for (const replyComment of comment.replies) {
           repliesBox.appendChild(buildCommentNode(doc, state, post, replyComment, true, owner.name));
@@ -1791,7 +1839,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       });
     }
 
-    article.appendChild(buildPostHeader(doc, state, post));
+    if (!detail) {
+      article.appendChild(buildPostHeader(doc, state, post));
+    }
 
     if (post.text) {
       article.appendChild(buildPostText(doc, post));
@@ -1958,9 +2008,11 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     if (local.searchOpen) {
       const searchBar = makeEl(doc, 'div', 'st-cp-fb-searchbar');
+      const pill = makeEl(doc, 'div', 'st-cp-fb-search-pill');
+      pill.appendChild(createSvgIcon(doc, 'search', 15, 1.9));
       const input = makeEl(doc, 'input', 'st-cp-fb-search');
       input.type = 'search';
-      input.placeholder = 'Search posts and people';
+      input.placeholder = 'Search Facebook';
       input.setAttribute('aria-label', 'Search posts and people');
       input.setAttribute('data-fb-focus', 'search-input');
       input.value = local.searchQuery;
@@ -1973,7 +2025,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         local.searchQuery = input.value;
         rerenderSelf();
       });
-      searchBar.appendChild(input);
+      pill.appendChild(input);
+      searchBar.appendChild(pill);
       header.appendChild(searchBar);
     }
 
@@ -2112,9 +2165,14 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     );
     const createAv = makeEl(doc, 'span', 'st-cp-fb-story-create-avatar');
     createAv.appendChild(createPortraitSilhouetteSvg(doc));
-    if (state.viewer?.avatar) {
+    const viewerPortraitUrl = resolveCustomAvatarUrl(lastVm?.prefs, {
+      isSelf: true,
+      name: state.viewer?.name,
+      fallbackUrl: state.viewer?.avatar,
+    });
+    if (viewerPortraitUrl) {
       const portraitImg = doc.createElement('img');
-      portraitImg.src = state.viewer.avatar;
+      portraitImg.src = viewerPortraitUrl;
       portraitImg.alt = `${state.viewer.name}'s profile picture`;
       portraitImg.loading = 'lazy';
       portraitImg.referrerPolicy = 'no-referrer';
@@ -2535,7 +2593,18 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     const surface = makeEl(doc, 'div', 'st-cp-fb-profile-surface');
     const avatarRow = makeEl(doc, 'div', 'st-cp-fb-profile-avatar-row');
-    const avatarHolder = makeEl(doc, 'span', 'st-cp-fb-profile-avatar');
+    const avatarHolder = makeEl(doc, 'span', 'st-cp-fb-profile-avatar st-cp-avatar-uploadable');
+    avatarHolder.setAttribute('role', 'button');
+    avatarHolder.tabIndex = 0;
+    avatarHolder.title = `点击上传「${owner.name}」的头像`;
+    avatarHolder.setAttribute('aria-label', `上传 ${owner.name} 的头像`);
+    avatarHolder.addEventListener('click', (e) => {
+      e.stopPropagation();
+      emit('onRequestAvatarUpload', {
+        targetKey: own ? '__self__' : buildPersonAvatarKey(owner.name),
+        label: owner.name,
+      });
+    });
     avatarHolder.appendChild(buildAvatar(doc, owner, 96));
     avatarRow.appendChild(avatarHolder);
     surface.appendChild(avatarRow);
@@ -2741,12 +2810,21 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     scroll.appendChild(buildPostCard(doc, state, post, true));
     frag.appendChild(scroll);
 
-    // Slim quick emoji reaction strip
+    // Authentic 8-emoji quick reaction dock matching iOS Facebook (IMG_5460-5463)
+    const DOCK_EMOJI_SPECS = [
+      ['love', '❤️'],
+      ['care', '🙌'],
+      ['angry', '🔥'],
+      ['like', '👏'],
+      ['sad', '😢'],
+      ['love', '😍'],
+      ['wow', '😮'],
+      ['haha', '😂'],
+    ];
     const quickBar = makeEl(doc, 'div', 'st-cp-fb-quick-reactions');
     quickBar.setAttribute('aria-label', 'Quick reactions');
-    for (const reaction of QUICK_REACTIONS) {
-      const active = post.reaction === reaction;
-      const emoji = reaction === 'like' ? '👏' : REACTION_EMOJI[reaction];
+    for (const [reaction, emoji] of DOCK_EMOJI_SPECS) {
+      const active = post.reaction === reaction && !(emoji === '😍' && post.reaction === 'love');
       const btn = makeEl(
         doc,
         'button',
@@ -2760,7 +2838,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         emit('onReactFacebook', {
           postId: post.id,
           commentId: null,
-          reaction: active ? null : reaction,
+          reaction: post.reaction === reaction ? null : reaction,
         });
       });
       quickBar.appendChild(btn);
@@ -2820,22 +2898,26 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     textarea.setAttribute('data-fb-focus', 'comment-input');
     textarea.value = local.commentDrafts.get(post.id) || '';
 
+    const hasDraftNow = () =>
+      Boolean(textarea.value.trim() || (local.commentImageUrl.get(post.id) || '').trim());
     const sendBtn = buildButton(
       doc,
-      'st-cp-fb-comment-send',
+      `st-cp-fb-comment-send${hasDraftNow() ? ' has-draft' : ''}`,
       replyTarget ? 'Send reply' : 'Send comment',
       null,
-      'send',
-      16
+      hasDraftNow() ? 'send' : 'plusCircle',
+      hasDraftNow() ? 17 : 20,
+      1.75
     );
     sendBtn.type = 'submit';
-    sendBtn.disabled =
-      isGenerating || (!textarea.value.trim() && !(local.commentImageUrl.get(post.id) || '').trim());
+    sendBtn.disabled = isGenerating || !hasDraftNow();
 
     textarea.addEventListener('input', () => {
       local.commentDrafts.set(post.id, textarea.value);
-      sendBtn.disabled =
-        isGenerating || (!textarea.value.trim() && !(local.commentImageUrl.get(post.id) || '').trim());
+      const ready = hasDraftNow();
+      sendBtn.disabled = isGenerating || !ready;
+      sendBtn.classList.toggle('has-draft', ready);
+      sendBtn.replaceChildren(createSvgIcon(doc, ready ? 'send' : 'plusCircle', ready ? 17 : 20, 1.75));
     });
     textarea.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -2854,7 +2936,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         rerenderSelf();
       },
       'camera',
-      16
+      20,
+      1.7
     );
 
     inputWrap.appendChild(textarea);

@@ -4,6 +4,7 @@ import {
   createFreshContactsState,
   normalizeContactsState,
 } from '../core/contacts-protocol.js';
+import { buildPersonAvatarKey, resolveCustomAvatarUrl } from '../core/storage.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -108,15 +109,49 @@ function resolveToneName(tone) {
   return 'blue';
 }
 
-function buildAvatarBadge(doc, text, tone = 'green', size = 52) {
+function buildAvatarBadge(doc, text, tone = 'green', size = 52, opts = {}) {
   const toneKey = resolveToneName(tone);
   const label = [...(str(text, '#').trim() || '#')][0].toUpperCase();
-  const el = makeEl(doc, 'span', `st-cp-ct-avatar st-cp-ct-avatar--tone-${toneKey}`);
+  const clickable = typeof opts.onUpload === 'function';
+  const el = makeEl(
+    doc,
+    'span',
+    `st-cp-ct-avatar st-cp-ct-avatar--tone-${toneKey}${clickable ? ' st-cp-avatar-uploadable' : ''}`
+  );
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.fontSize = `${Math.max(12, Math.round(size * 0.42))}px`;
-  el.setAttribute('aria-hidden', 'true');
   el.appendChild(makeEl(doc, 'span', '', label));
+  if (opts.imageUrl) {
+    const img = makeEl(doc, 'img', 'st-cp-custom-avatar-img');
+    img.setAttribute('src', opts.imageUrl);
+    img.setAttribute('alt', '');
+    img.setAttribute('draggable', 'false');
+    img.addEventListener('error', () => {
+      if (typeof img.remove === 'function') img.remove();
+    });
+    el.appendChild(img);
+  }
+  if (clickable) {
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    const uLabel = str(opts.uploadLabel || text || '联系人').trim();
+    el.title = `点击上传「${uLabel}」的头像`;
+    el.setAttribute('aria-label', `上传 ${uLabel} 的头像`);
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      opts.onUpload();
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        opts.onUpload();
+      }
+    });
+  } else {
+    el.setAttribute('aria-hidden', 'true');
+  }
   return el;
 }
 
@@ -562,7 +597,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
       myCardBtn.type = 'button';
       myCardBtn.setAttribute('aria-label', `我的名片：${state.myCard.name}`);
       myCardBtn.appendChild(
-        buildAvatarBadge(doc, state.myCard.avatarText || state.myCard.name, state.myCard.avatarTone, 54)
+        buildAvatarBadge(doc, state.myCard.avatarText || state.myCard.name, state.myCard.avatarTone, 54, { imageUrl: resolveCustomAvatarUrl(lastVm?.prefs, { isSelf: true }), uploadLabel: state.myCard.name || '我', onUpload: () => emit('onRequestAvatarUpload', { targetKey: '__self__', label: state.myCard.name || '我' }) })
       );
       const mcMain = makeEl(doc, 'div', 'st-cp-ct-mycard-main');
       mcMain.appendChild(makeEl(doc, 'div', 'st-cp-ct-mycard-name', state.myCard.name));
@@ -773,7 +808,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     // Contact Poster Hero
     const poster = makeEl(doc, 'section', 'st-cp-ct-poster');
-    poster.appendChild(buildAvatarBadge(doc, item.avatarText || item.name, item.avatarTone, 82));
+    poster.appendChild(buildAvatarBadge(doc, item.avatarText || item.name, item.avatarTone, 82, { imageUrl: resolveCustomAvatarUrl(lastVm?.prefs, { name: item.name }), uploadLabel: item.name, onUpload: () => emit('onRequestAvatarUpload', { targetKey: buildPersonAvatarKey(item.name), label: item.name }) }));
     poster.appendChild(makeEl(doc, 'h1', 'st-cp-ct-poster-name', item.name));
     const subParts = [item.relation, item.company].filter(Boolean);
     poster.appendChild(
@@ -1004,7 +1039,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const scroll = makeEl(doc, 'div', 'st-cp-ct-scroll');
 
     const avatarBox = makeEl(doc, 'div', 'st-cp-ct-form-avatar-box');
-    let avatarPreview = buildAvatarBadge(doc, draft.name || '新', draft.avatarTone, 74);
+    let avatarPreview = buildAvatarBadge(doc, draft.name || '新', draft.avatarTone, 74, { imageUrl: draft.name ? resolveCustomAvatarUrl(lastVm?.prefs, { name: draft.name }) : '', uploadLabel: draft.name || '新联系人', onUpload: () => { if (str(draft.name).trim()) emit('onRequestAvatarUpload', { targetKey: buildPersonAvatarKey(draft.name), label: draft.name }); else toast('请先填写联系人姓名再上传头像', 'info'); } });
     avatarBox.appendChild(avatarPreview);
 
     const tonePicker = makeEl(doc, 'div', 'st-cp-ct-tone-picker');
@@ -1135,7 +1170,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const scroll = makeEl(doc, 'div', 'st-cp-ct-scroll');
 
     const avatarBox = makeEl(doc, 'div', 'st-cp-ct-form-avatar-box');
-    const avatarPreview = buildAvatarBadge(doc, draft.name || '我', draft.avatarTone, 74);
+    const avatarPreview = buildAvatarBadge(doc, draft.name || '我', draft.avatarTone, 74, { imageUrl: resolveCustomAvatarUrl(lastVm?.prefs, { isSelf: true }), uploadLabel: draft.name || '我', onUpload: () => emit('onRequestAvatarUpload', { targetKey: '__self__', label: draft.name || '我' }) });
     avatarBox.appendChild(avatarPreview);
 
     const tonePicker = makeEl(doc, 'div', 'st-cp-ct-tone-picker');

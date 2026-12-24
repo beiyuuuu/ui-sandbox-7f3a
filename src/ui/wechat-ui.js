@@ -1131,6 +1131,43 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
     body.appendChild(imgField);
 
+    const wxKnown = [];
+    const seenWx = new Set();
+    const pushWxPerson = (n) => {
+      const clean = str(n).trim();
+      if (!clean || clean.toLowerCase() === str(lastVm?.userName).trim().toLowerCase()) return;
+      const k = clean.toLowerCase();
+      if (seenWx.has(k)) return;
+      seenWx.add(k);
+      wxKnown.push(clean);
+    };
+    for (const n of (Array.isArray(lastVm?.knownContacts) ? lastVm.knownContacts : [])) pushWxPerson(n);
+    if (lastState?.moments) {
+      for (const m of lastState.moments) if (m && !m.isMine) pushWxPerson(m.authorName);
+    }
+    if (wxKnown.length > 0) {
+      const atField = makeEl(doc, 'div', 'st-cp-wx-field');
+      atField.appendChild(makeEl(doc, 'label', 'st-cp-wx-label', '提醒谁看 / @熟人（点击一键插入）'));
+      const chipWrap = makeEl(doc, 'div', 'st-cp-wx-mention-chips');
+      for (const name of wxKnown.slice(0, 7)) {
+        const token = `@${name}`;
+        const active = str(pub.text).includes(token);
+        const btn = makeEl(doc, 'button', `st-cp-wx-mention-chip${active ? ' is-active' : ''}`, token);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          const cur = str(pub.text);
+          if (!cur.includes(token)) {
+            const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+            pub.text = `${cur}${sep}${token} `;
+          }
+          rerenderSelf();
+        });
+        chipWrap.appendChild(btn);
+      }
+      atField.appendChild(chipWrap);
+      body.appendChild(atField);
+    }
+
     const locField = makeEl(doc, 'div', 'st-cp-wx-field');
     locField.appendChild(makeEl(doc, 'label', 'st-cp-wx-label', '所在位置（选填）'));
     const locInput = makeEl(doc, 'input', 'st-cp-wx-input');

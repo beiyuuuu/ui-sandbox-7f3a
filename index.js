@@ -97,6 +97,7 @@ import {
   buildContactsPoolSummary,
   buildAiPhoneSummary,
 } from './src/core/public-digest.js';
+import { buildCrossAppPhoneContext } from './src/core/cross-app-bridge.js';
 import {
   createDefaultAppWorldbooks,
   loadWorldbooks,
@@ -623,8 +624,12 @@ async function prepareAppPromptContext(
     enabledForContext = true,
     includeContactsByDefault = false,
     extraActionText = '',
+    activeAccountMode = 'main',
+    isInteractiveAction = false,
     incognitoNoPersona = false,
     imessageContext = null,
+    imessageContactRecord = null,
+    directoryContact = null,
     notesContext = null,
   } = {}
 ) {
@@ -660,6 +665,20 @@ async function prepareAppPromptContext(
   });
   let combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const contactsSummary = isAiUserScope ? '' : buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
+  const crossAppContextText = (!enabledForContext || isAiUserScope)
+    ? ''
+    : buildCrossAppPhoneContext({
+        appId,
+        chatState: runtimeState.chatState,
+        charName,
+        userName,
+        focusText: extraActionText,
+        activeAccountMode,
+        isInteractiveAction,
+        imessageContactName: imessageContext?.contactName || '',
+        imessageContactRecord,
+        directoryContact,
+      });
   const effectiveMemoryConfig = isAiUserScope
     ? {
         ...runtimeState.prefs.memoryConfig,
@@ -690,6 +709,7 @@ async function prepareAppPromptContext(
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
     contactsSummary: (wbAppId === 'imessage') ? '' : contactsSummary,
+    crossAppContextText,
     imessageContext,
     notesContext,
     maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
@@ -1018,7 +1038,11 @@ function processChatMessageAt(messageIndex) {
   }
 
   // 3. Parse <reddit_home> / <reddit_post> payload if present
-  const extractedReddit = extractRedditPayload(msg.mes);
+  const forumState = runtimeState.chatState.apps.forum;
+  const extractedReddit = extractRedditPayload(msg.mes, {
+    cachedPosts: forumState.posts,
+    targetPostId: forumState.activePostId,
+  });
   if (extractedReddit.found) {
     if (!extractedReddit.ok) {
       runtimeState.chatState.apps.forum.lastError = extractedReddit.error || 'Reddit 协议块格式异常';
@@ -1184,7 +1208,12 @@ function processChatMessageAt(messageIndex) {
   }
 }
 
-async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label = '正在刷热搜广场…' } = {}) {
+async function runSilentWeiboUpdate({
+  topicTag = '',
+  feedScope = 'square',
+  playerAction = null,
+  label = '正在刷热搜广场…',
+} = {}) {
   const context = getHostContext();
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
@@ -1197,7 +1226,24 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('weibo', context);
+    const wbStateNow = runtimeState.chatState.apps.weibo || {};
+    const wbTargetPost = playerAction?.postId
+      ? (wbStateNow.posts || []).find((p) => p && p.id === playerAction.postId) || null
+      : null;
+    const wbFocusText = [
+      topicTag,
+      playerAction?.content,
+      playerAction?.contactName,
+      wbTargetPost?.authorName,
+      wbTargetPost?.authorHandle,
+      wbTargetPost?.content,
+    ].filter(Boolean).join('\n');
+    const wbActiveMode = (playerAction?.accountMode || wbStateNow.activeAccount) === 'alt' ? 'alt' : 'main';
+    const ctxPack = await prepareAppPromptContext('weibo', context, {
+      extraActionText: wbFocusText,
+      activeAccountMode: wbActiveMode,
+      isInteractiveAction: Boolean(playerAction && (playerAction.type === 'post' || playerAction.type === 'comment')),
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneSquarePrompt({
@@ -1207,9 +1253,10 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
       recentMessages: [],
       weiboState: runtimeState.chatState.apps.weibo,
       topicTag,
+      feedScope,
       playerAction,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -1242,6 +1289,7 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
       isOpen: runtimeState.isOpen && runtimeState.activeScreen === 'weibo',
       fallbackToLatestPost: Boolean(playerAction?.type === 'comment'),
       defaultContactAccountMode: playerAction?.accountMode || runtimeState.chatState.apps.weibo.activeAccount,
+      autoFollowOnFollowingScope: feedScope === 'following',
     });
 
     runtimeState.chatState = merged.state;
@@ -1251,7 +1299,7 @@ async function runSilentWeiboUpdate({ topicTag = '', playerAction = null, label 
     const okMsg = playerAction?.type === 'sync_contacts' && merged.addedContacts > 0
       ? `已同步 ${merged.addedContacts} 位微博人脉`
       : merged.addedPosts > 0
-        ? `广场已刷新，新增 ${merged.addedPosts} 条动态`
+        ? `${feedScope === 'following' ? '关注流' : '广场'}已刷新，新增 ${merged.addedPosts} 条动态`
         : merged.addedComments > 0
           ? `已收到 ${merged.addedComments} 条网友评论`
           : merged.addedContacts > 0
@@ -1342,6 +1390,7 @@ function buildIsolatedIMessageSnapshotContext(
 
   return {
     targetContact,
+    matchedDir,
     resolvedName,
     directoryCardText,
     unsummarizedInfo,
@@ -1370,6 +1419,8 @@ async function generateIMessageContactProfileInternal({
     includeContactsByDefault: false,
     extraActionText: iso.resolvedName,
     imessageContext: iso.imessageContext,
+    imessageContactRecord: iso.targetContact,
+    directoryContact: iso.matchedDir,
   });
 
   const basePrompts = buildStandaloneIMessageProfilePrompt({
@@ -1554,8 +1605,10 @@ async function runSilentIMessageUpdate({
 
     const ctxPack = await prepareAppPromptContext('imessage', context, {
       includeContactsByDefault: false,
-      extraActionText: iso.resolvedName,
+      extraActionText: [iso.resolvedName, ...(Array.isArray(playerParts) ? playerParts.map((p) => (typeof p === 'string' ? p : p?.text || '')) : [])].filter(Boolean).join('\n'),
       imessageContext: iso.imessageContext,
+      imessageContactRecord: iso.targetContact,
+      directoryContact: iso.matchedDir,
     });
     const { charName, userName } = ctxPack;
 
@@ -1577,7 +1630,7 @@ async function runSilentIMessageUpdate({
       suppressRecentInBase: Boolean(ctxPack.slotInfo.usesImRecentMessagesSlot),
       suppressDirectoryInBase: Boolean(ctxPack.slotInfo.usesImDirectoryCardSlot),
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -1676,7 +1729,18 @@ async function runSilentRedditUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('forum', context);
+    const rdFocusText = [
+      action?.query,
+      action?.title,
+      action?.body,
+      action?.replyContent,
+      action?.targetAuthor,
+      action?.post?.title,
+      action?.post?.body,
+    ].filter(Boolean).join('\n');
+    const ctxPack = await prepareAppPromptContext('forum', context, {
+      extraActionText: rdFocusText,
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneRedditPrompt({
@@ -1687,7 +1751,7 @@ async function runSilentRedditUpdate({
       forumState: runtimeState.chatState.apps.forum,
       action,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -1705,7 +1769,16 @@ async function runSilentRedditUpdate({
       tavernHelper: globalThis.TavernHelper,
     });
 
-    const extracted = extractRedditPayload(rawText);
+    const targetPostId = String(action?.postId || action?.post?.id || '').trim();
+    const bindToTargetPost = Boolean(
+      targetPostId && (action?.type === 'reply' || action?.type === 'create_post' || action?.type === 'open_post')
+    );
+    const forumState = runtimeState.chatState.apps.forum;
+    const extracted = extractRedditPayload(rawText, {
+      cachedPosts: forumState.posts,
+      targetPostId: targetPostId || forumState.activePostId,
+      bindToTargetPost,
+    });
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <reddit_home> / <reddit_post> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.forum.lastError = errMsg;
@@ -1720,6 +1793,9 @@ async function runSilentRedditUpdate({
       isOpen: runtimeState.isOpen,
       activeScreen: runtimeState.activeScreen,
       selectDetailPost,
+      targetPostId,
+      bindToTargetPost,
+      ensureJoinedOnFollowing: action?.type === 'refresh_home' && action?.tab === 'following',
     });
 
     runtimeState.chatState = merged.state;
@@ -1762,7 +1838,23 @@ async function runSilentFacebookUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('facebook', context);
+    const fbNow = runtimeState.chatState.apps.facebook || {};
+    const fbTargetPost = request?.postId ? (fbNow.posts || []).find((p) => p && p.id === request.postId) || null : null;
+    const fbTargetOwner = fbTargetPost
+      ? (fbNow.people || []).find((o) => o && o.id === fbTargetPost.author) || null
+      : null;
+    const fbFocusText = [
+      request?.searchQuery,
+      request?.target,
+      request?.text,
+      request?.taggedPeople,
+      fbTargetOwner?.name,
+      fbTargetPost?.text,
+    ].filter(Boolean).join('\n');
+    const ctxPack = await prepareAppPromptContext('facebook', context, {
+      extraActionText: fbFocusText,
+      isInteractiveAction: Boolean(request && (request.kind === 'publish' || request.kind === 'comment')),
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneFacebookPrompt({
@@ -1863,7 +1955,19 @@ async function runSilentLiveUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('live', context);
+    const liveNow = runtimeState.chatState.apps.live || {};
+    const activeRoom = (liveNow.rooms || []).find((r) => r && r.id === liveNow.activeRoomId) || null;
+    const liveFocusText = [
+      liveNow.hostName,
+      activeRoom?.hostName,
+      activeRoom?.title,
+      playerInteraction?.text,
+      playerInteraction?.giftName,
+    ].filter(Boolean).join('\n');
+    const ctxPack = await prepareAppPromptContext('live', context, {
+      extraActionText: liveFocusText,
+      isInteractiveAction: Boolean(action === 'interact' && playerInteraction),
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLivePrompt({
@@ -1875,7 +1979,7 @@ async function runSilentLiveUpdate({
       action,
       playerInteraction,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -1963,7 +2067,24 @@ async function runSilentXUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('x', context);
+    const xNow = runtimeState.chatState.apps.x || {};
+    const xTargetPost = action?.postId ? (xNow.posts || []).find((p) => p && p.id === action.postId) || null : null;
+    const xFocusText = [
+      action?.query,
+      action?.topic,
+      action?.handle,
+      action?.text,
+      ...(Array.isArray(action?.texts) ? action.texts : []),
+      xTargetPost?.authorName,
+      xTargetPost?.authorHandle,
+      xTargetPost?.text,
+    ].filter(Boolean).join('\n');
+    const xActiveMode = (action?.accountMode || xNow.activeAccount) === 'priv' ? 'priv' : 'main';
+    const ctxPack = await prepareAppPromptContext('x', context, {
+      extraActionText: xFocusText,
+      activeAccountMode: xActiveMode,
+      isInteractiveAction: Boolean(action && (action.kind === 'publish' || action.kind === 'reply')),
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneXPrompt({
@@ -1974,7 +2095,7 @@ async function runSilentXUpdate({
       xState: runtimeState.chatState.apps.x,
       action,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -2003,7 +2124,12 @@ async function runSilentXUpdate({
     }
 
     const fingerprint = `bg_x:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
-    const merged = mergeXUpdate(runtimeState.chatState, extracted, fingerprint, { userName });
+    const feedSubtab = String(action?.feedSubtab || '').toLowerCase();
+    const merged = mergeXUpdate(runtimeState.chatState, extracted, fingerprint, {
+      userName,
+      autoFollowAuthors: action?.kind === 'timeline' && feedSubtab === 'following',
+      forceProtectedPosts: action?.kind === 'timeline' && feedSubtab === 'locked',
+    });
 
     runtimeState.chatState = merged.state;
     saveChatState(context, runtimeState.chatState);
@@ -2047,7 +2173,20 @@ async function runSilentWeChatUpdate({
   renderAll();
 
   try {
-    const ctxPack = await prepareAppPromptContext('wechat', context, { includeContactsByDefault: true });
+    const wxNow = runtimeState.chatState.apps.wechat || {};
+    const wxTargetMoment = action?.momentId ? (wxNow.moments || []).find((m) => m && m.id === action.momentId) || null : null;
+    const wxFocusText = [
+      action?.text,
+      action?.content,
+      action?.target,
+      wxTargetMoment?.authorName,
+      wxTargetMoment?.text,
+    ].filter(Boolean).join('\n');
+    const ctxPack = await prepareAppPromptContext('wechat', context, {
+      includeContactsByDefault: true,
+      extraActionText: wxFocusText,
+      isInteractiveAction: Boolean(action && (action.kind === 'publish' || action.kind === 'comment')),
+    });
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneWeChatPrompt({
@@ -2058,7 +2197,7 @@ async function runSilentWeChatUpdate({
       wechatState: runtimeState.chatState.apps.wechat,
       action,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -2147,7 +2286,7 @@ async function runSilentContactsSync({
       contactsState: runtimeState.chatState.apps.contacts,
       reason,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -2618,7 +2757,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
       liveState: runtimeState.chatState.apps.live,
       direction: cleanDirection,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -2941,7 +3080,7 @@ function createUICallbacks() {
         playerAction: {
           type: 'comment',
           postId: targetPost.id,
-          targetPostSnippet: `${targetPost.authorName}：${targetPost.content.slice(0, 100)}`,
+          targetPostSnippet: `${targetPost.authorName}：${targetPost.content.slice(0, 1600)}`,
           content: comment.content,
           accountMode: mode,
         },
@@ -2949,11 +3088,18 @@ function createUICallbacks() {
       });
     },
 
-    onRefreshSquare: async ({ topicTag = '' } = {}) => {
+    onRefreshSquare: async ({ topicTag = '', feedScope = 'square' } = {}) => {
       const cleanTopic = String(topicTag || '').trim();
+      const cleanScope = feedScope === 'following' ? 'following' : 'square';
+      const label = cleanTopic
+        ? `正在深挖 ${cleanTopic} …`
+        : cleanScope === 'following'
+          ? '正在刷新关注流微博…'
+          : '正在刷热搜广场…';
       await runSilentWeiboUpdate({
         topicTag: cleanTopic,
-        label: cleanTopic ? `正在深挖 ${cleanTopic} …` : '正在刷热搜广场…',
+        feedScope: cleanScope,
+        label,
       });
     },
 
@@ -3728,11 +3874,34 @@ function createUICallbacks() {
       }
     },
 
-    onRefreshForumHome: async ({ community = '' } = {}) => {
+    onRefreshForumHome: async ({
+      tab = 'for_you',
+      community = '',
+      query = '',
+      joinedCommunities = null,
+    } = {}) => {
       const cleanCommunity = String(community || '').trim();
+      const cleanQuery = String(query || '').trim();
+      const cleanTab = tab === 'following' ? 'following' : 'for_you';
+      const joined = Array.isArray(joinedCommunities)
+        ? joinedCommunities
+        : runtimeState.chatState.apps.forum.joinedCommunities;
+      const label = cleanCommunity
+        ? `正在刷新 ${cleanCommunity} …`
+        : cleanQuery
+          ? `正在按「${cleanQuery.slice(0, 14)}」刷帖…`
+          : cleanTab === 'following'
+            ? '正在刷新已关注频道…'
+            : '正在刷新 Reddit 首页…';
       await runSilentRedditUpdate({
-        action: { type: 'refresh_home', community: cleanCommunity },
-        label: cleanCommunity ? `正在刷新 ${cleanCommunity} …` : '正在刷新 Reddit 首页…',
+        action: {
+          type: 'refresh_home',
+          tab: cleanTab,
+          community: cleanCommunity,
+          query: cleanQuery,
+          joinedCommunities: joined,
+        },
+        label,
         selectDetailPost: false,
       });
     },
@@ -3779,6 +3948,8 @@ function createUICallbacks() {
       await runSilentRedditUpdate({
         action: {
           type: 'create_post',
+          postId: appended.post.id,
+          post: appended.post,
           community: appended.post.community,
           title: appended.post.title,
           body: appended.post.body,
@@ -3812,6 +3983,8 @@ function createUICallbacks() {
           postId: appended.targetPost.id,
           parentId: parentCommentId,
           targetAuthor: appended.targetAuthor,
+          targetCommentBody: appended.parentComment?.body || '',
+          replyCommentId: appended.comment.id,
           content: cleanContent,
         });
         const sent = dispatchStoryTurnAction(cmd);
@@ -3838,6 +4011,7 @@ function createUICallbacks() {
           postId: appended.targetPost.id,
           post: appended.targetPost,
           parentCommentId,
+          replyCommentId: appended.comment.id,
           content: cleanContent,
         },
         label: '正在等待楼中楼回复…',
@@ -3876,12 +4050,16 @@ function createUICallbacks() {
 
     onRefreshFacebook: async ({
       kind = 'refresh',
+      feedScope = 'all',
+      searchQuery = '',
       target = '',
       personId = '',
       postId = '',
       deliveryMode = 'silent_refresh',
     } = {}) => {
-      const request = { kind, target, personId, postId };
+      const cleanScope = feedScope === 'friends' ? 'friends' : 'all';
+      const cleanQuery = String(searchQuery || '').trim();
+      const request = { kind, feedScope: cleanScope, searchQuery: cleanQuery, target, personId, postId };
       if (deliveryMode === 'story_turn') {
         try {
           const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
@@ -3904,7 +4082,11 @@ function createUICallbacks() {
       }
 
       const labelMap = {
-        refresh: '正在刷新 Facebook…',
+        refresh: cleanQuery
+          ? `正在按「${cleanQuery.slice(0, 14)}」刷新 Facebook…`
+          : cleanScope === 'friends'
+            ? '正在刷新 Facebook 好友私密圈…'
+            : '正在刷新 Facebook…',
         feed: '正在加载 Facebook 首页…',
         profile: '正在加载 Facebook 主页…',
         post: '正在加载 Facebook 评论…',
@@ -4063,11 +4245,11 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onUpdateFacebookRelation: async ({ personId, action, deliveryMode = 'local' } = {}) => {
+    onUpdateFacebookRelation: async ({ personId = '', name = '', action, deliveryMode = 'local' } = {}) => {
       const context = getHostContext();
       let updated;
       try {
-        updated = updateFacebookRelationState(runtimeState.chatState, { personId, action });
+        updated = updateFacebookRelationState(runtimeState.chatState, { personId, name, action });
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : String(error);
         setStatusBanner(errMsg, 'error', 5000);
@@ -4329,6 +4511,7 @@ function createUICallbacks() {
 
     onRefreshX: async ({
       kind = 'timeline',
+      feedSubtab = 'for_you',
       topic = '',
       handle = '',
       postId = '',
@@ -4339,9 +4522,13 @@ function createUICallbacks() {
       const accountLabel = xState.activeAccount === 'priv'
         ? `🔒 锁推小号(${acct.handle})`
         : `公开大号(${acct.handle || getUserName(getHostContext())})`;
+      const cleanSubtab = String(feedSubtab || 'for_you').toLowerCase();
 
       if (deliveryMode === 'story_turn') {
-        const actionText = `${buildXStoryActionText({ accountLabel, action: kind })}${topic ? `（话题：${topic}）` : ''}\n请使用 <x-app> 输出最新 X 动态或世趋。`;
+        const subHint = kind === 'timeline'
+          ? (cleanSubtab === 'locked' ? '（专刷 🔒 锁推私密圈）' : cleanSubtab === 'following' ? '（专刷已关注动态）' : '')
+          : '';
+        const actionText = `${buildXStoryActionText({ accountLabel, action: kind })}${subHint}${topic ? `（话题：${topic}）` : ''}\n请使用 <x-app> 输出最新 X 动态或世趋。`;
         const sent = dispatchStoryTurnAction(actionText);
         if (sent.ok) {
           notifyIsland('已推送 X 刷新指令至主剧情回合', 'success');
@@ -4355,14 +4542,19 @@ function createUICallbacks() {
         return;
       }
 
+      const timelineLabel = cleanSubtab === 'locked'
+        ? '正在刷新 🔒 锁推私密圈…'
+        : cleanSubtab === 'following'
+          ? '正在刷新 X 关注动态…'
+          : '正在刷新 X 时间线…';
       const labelMap = {
-        timeline: '正在刷新 X 时间线…',
+        timeline: timelineLabel,
         trend: topic ? `正在深挖 ${topic} …` : '正在刷新 X 世趋榜…',
         profile: handle ? `正在加载 ${handle} 主页…` : '正在刷新 X 主页…',
         post: '正在加载 X 评论区…',
       };
       await runSilentXUpdate({
-        action: { kind, topic, handle, postId },
+        action: { kind, feedSubtab: cleanSubtab, topic, handle, postId },
         label: labelMap[kind] || '正在刷新 X…',
       });
     },
@@ -4464,11 +4656,16 @@ function createUICallbacks() {
         ? `🔒 锁推小号(${acct.handle})`
         : `公开大号(${acct.handle || userName})`;
 
+      const parentReplyObj = parentReplyId && Array.isArray(res.post.replies)
+        ? res.post.replies.find((r) => r && r.id === parentReplyId) || null
+        : null;
+
       if (deliveryMode === 'story_turn') {
         const actionText = `${buildXStoryActionText({
           accountLabel,
           texts: [text],
           replyTarget: res.post,
+          parentReply: parentReplyObj,
         })}\n请使用 <x-app> 输出推文后续回复。`;
         const sent = dispatchStoryTurnAction(actionText);
         if (sent.ok) {
@@ -4493,6 +4690,7 @@ function createUICallbacks() {
           kind: 'reply',
           postId: res.post.id,
           parentReplyId,
+          replyId: res.reply.id,
           accountMode,
           text,
         },
@@ -4506,9 +4704,9 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onUpdateXFollow: async ({ handle, action = 'follow', deliveryMode = 'local' } = {}) => {
+    onUpdateXFollow: async ({ handle = '', name = '', action = 'follow', deliveryMode = 'local' } = {}) => {
       const context = getHostContext();
-      const res = updatePlayerXFollow(runtimeState.chatState, { handle, action });
+      const res = updatePlayerXFollow(runtimeState.chatState, { handle, name, action });
       if (!res.profile) return;
 
       runtimeState.chatState = res.state;

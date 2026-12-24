@@ -1788,7 +1788,7 @@ export function buildStandaloneLivePrompt({
       `[直播间|主播=${host}|标题=${state.title}|状态=${state.status === 'ended' ? '已下播' : '直播中'}|在线=${state.onlineCount}]`,
       '[画面|1–2段细腻、有镜头感与声音质感的直播间实时画面描写，让主播对最新弹幕/礼物做出自然反应]',
       '[弹幕|观众昵称|16|紧扣上方刚发生的镜头细节与主播话语的实时弹幕]',
-      '[弹幕|观众昵称|21|第二条同期滚动的鲜活观众弹幕（每次务必同步输出 4–6 条！）]',
+      '[弹幕|观众昵称|21|第二条同期滚动的鲜活观众弹幕（每次务必同步输出 7–10 条！）]',
       '[系统|观众昵称 来了]',
       '[送礼|用户=观众昵称|等级=18|礼物=donut|数量=1|留言=可选附言]',
       '[榜单|用户=观众昵称|贡献=5200]',
@@ -1837,7 +1837,7 @@ export function buildStandaloneLivePrompt({
   } else {
     taskLines.push(
       `【本次触发：续写「${host}」的小剧场直播间画面（action=${cleanText(action, 32, 'continue')}）】`,
-      '请承接上一镜头推进 1–2 段富有现场感与呼吸感的 [画面|...] 描写，并【必须同步输出 4–6 条】紧扣本段新画面的观众 [弹幕|观众昵称|等级|弹幕内容]（弹幕与画面续写必须同频更新，不可只写画面不写弹幕！），可穿插 0–1 条 [系统|...] 或 [送礼|...]。'
+      '请承接上一镜头推进 1–2 段富有现场感与呼吸感的 [画面|...] 描写（严禁复读上一段已写过的相同动作与台词），并【必须同步输出 7–10 条】紧扣本段新画面的多等级观众 [弹幕|观众昵称|等级|弹幕内容]，可穿插 0–2 条 [系统|...] 或 [送礼|...]。'
     );
   }
 
@@ -1899,15 +1899,15 @@ export function buildStandaloneLiveLobbyPrompt({
   const existingRoomsSummary =
     state.rooms.length > 0
       ? state.rooms
-          .slice(0, 6)
-          .map((r) => `- [${r.id}] ${r.hostName}（${r.hostTag}）：「${r.title}」（在线 ${r.onlineCount}）`)
+          .slice(0, 8)
+          .map((r) => `- ${r.hostName}（${r.hostTag}）：《${r.title}》｜上轮画面：${cleanText(r.preview, 54, '')}`)
           .join('\n')
       : '';
 
   const systemLines = [
     '你是「赛博小手机 · TikTok LIVE 发现大厅」后台实时直播频道策划与生成引擎。',
     '只输出一个合法的 <live-lobby>...</live-lobby> 数据块，不要输出任何额外解释、开场白或 Markdown 代码块围栏。',
-    `请结合当前世界观与近期剧情上下文（核心角色：「${mainChar}」，玩家：「${player}」），生成 4–6 个风格鲜明、极具画面感与窥视欲的直播间卡片。`,
+    `请结合当前世界观与近期剧情上下文（核心角色：「${mainChar}」，玩家：「${player}」），生成 6–8 个风格鲜明、极具画面感与窥视欲的直播间卡片。`,
   ];
 
   if (includeBuiltinFormat) {
@@ -1931,17 +1931,19 @@ export function buildStandaloneLiveLobbyPrompt({
   const directionInstruction = cleanDir
     ? [
         `【玩家定向刷直播方向（最高优先级）：「${cleanDir}」】`,
-        `请严格围绕「${cleanDir}」这一主题/场景/人物偏好生成 4–6 个直播间！若方向提及「TA」或「${mainChar}」或与其身份契合，请将「${mainChar}」的直播间放在首位，并搭配同主题下不同切面的世界观内直播间。`,
+        `请严格围绕「${cleanDir}」这一主题/场景/人物偏好生成 6–8 个直播间（每个直播间附 3 条初始弹幕）！若方向提及「TA」或「${mainChar}」或与其身份契合，请将「${mainChar}」的直播间放在首位，并搭配同主题下不同切面的世界观内直播间。`,
       ].join('\n')
     : [
         '【本次触发：刷新发现页直播广场（未限定单一方向）】',
-        `请生成 4–6 个多元鲜活的实时直播间：若符合当前剧情时机，可包含「${mainChar}」或身边熟人的突击开播，同时搭配深夜电台、不插电音乐、工作间隙/日常突击、生活夜宵等极具真实感的直播频道。`,
+        `请生成 6–8 个多元鲜活的实时直播间（每个直播间附 3 条初始弹幕）：若符合当前剧情时机，可包含「${mainChar}」或身边熟人的突击开播/侧面入镜，同时搭配完全不同于上一批的新鲜野生直播频道。`,
       ].join('\n');
 
   const userContent = [
     `核心角色：${mainChar}；正在刷直播的玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
-    existingRoomsSummary ? `上一批大厅直播间（请刷新出有新鲜感的内容或推进动态）：\n${existingRoomsSummary}` : '',
+    existingRoomsSummary
+      ? `【上一轮刚刷出过的大厅直播间 · 防撞车黑名单（严禁原样复读相同标题、相同主播选题或雷同机位道具，本轮必须换全新频道选题或推进新场面！）】\n${existingRoomsSummary}`
+      : '',
     recentStory ? `近期剧情上下文：\n${recentStory}` : '',
     directionInstruction,
   ]

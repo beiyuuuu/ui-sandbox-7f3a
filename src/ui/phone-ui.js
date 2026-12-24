@@ -48,7 +48,7 @@ export function createCyberPhoneUI(callbacks) {
   const ORB_ID = 'st-cyber-phone-orb';
   const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'notes', 'wallet', 'appstore', 'contacts', 'settings'];
   const TOGGLEABLE_APPS = ['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai'];
-  const WEIBO_TABS = ['feed', 'hot', 'mutual', 'me'];
+  const WEIBO_TABS = ['feed', 'following', 'hot', 'mutual', 'me'];
   const RELATIONS = ['mutual', 'following', 'follower', 'none'];
   const MUTUAL_FILTERS = ['mutual', 'following', 'follower'];
   const RELATION_DELIVERY = ['local', 'silent_refresh'];
@@ -1804,6 +1804,71 @@ export function createCyberPhoneUI(callbacks) {
     if (vm.activeScreen !== 'weibo') switchScreen('weibo');
     else paint(true);
   }
+  function encodeWeiboProfileAnchor(rawName) {
+    const base = str(rawName)
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[|｜\[\]]/g, '')
+      .slice(0, 42);
+    if (!base) return '';
+    return `profile:${base.replace(/%/g, '%25').replace(/\s+/g, '%20')}`;
+  }
+  function decodeWeiboProfileAnchor(rawVal) {
+    const body = str(rawVal).trim().replace(/^profile:/i, '');
+    if (!body) return '';
+    try {
+      return decodeURIComponent(body).trim();
+    } catch (_) {
+      return body.replace(/%20/g, ' ').trim();
+    }
+  }
+  function shareWeiboProfileToIMessage(target) {
+    const info = resolveWeiboVisitorInfo(target);
+    const authorLabel = info.handle ? `${info.name} (${info.handle})` : info.name;
+    const verifyPart = info.verifyLabel
+      ? `认证：${info.verifyLabel}`
+      : (info.badgeText ? `标签：${info.badgeText}` : '');
+    const statsPart = `粉丝 ${fmtCount(info.followers, '0')} · 微博 ${info.authoredPosts.length}`;
+    const cleanBio = str(info.bio).replace(/\s+/g, ' ').trim().slice(0, 36);
+    const bioPart = cleanBio ? `简介：${cleanBio}` : '';
+    const latestText = info.authoredPosts[0] && info.authoredPosts[0].content
+      ? str(info.authoredPosts[0].content).replace(/\s+/g, ' ').trim().slice(0, 34)
+      : '';
+    const latestPart = latestText ? `近况：「${latestText}」` : '';
+    const snippet = [verifyPart, statsPart, bioPart, latestPart].filter(Boolean).join(' · ') || `${info.name} 的微博个人主页`;
+    openShareToIMessage({
+      appId: 'weibo',
+      appLabel: '微博主页',
+      itemId: encodeWeiboProfileAnchor(info.name),
+      author: authorLabel,
+      snippet,
+    });
+  }
+  function shareOwnWeiboProfileToIMessage() {
+    const wb = vm.weibo;
+    const mode = wb.activeAccount === 'alt' ? 'alt' : 'main';
+    const acc = activeAccount();
+    const name = accountName(acc);
+    const mine = wb.posts.filter((p) => p.isPlayerPost && p.accountMode === mode);
+    const verifyPart = acc.verifyLabel
+      ? (acc.verifyType !== 'none' ? `认证：${acc.verifyLabel}` : `头衔：${acc.verifyLabel}`)
+      : '';
+    const statsPart = `粉丝 ${fmtCount(acc.followers, '0')} · 微博 ${mine.length}`;
+    const cleanBio = str(acc.bio).replace(/\s+/g, ' ').trim().slice(0, 36);
+    const bioPart = cleanBio ? `简介：${cleanBio}` : '';
+    const latestText = mine[0] && mine[0].content
+      ? str(mine[0].content).replace(/\s+/g, ' ').trim().slice(0, 34)
+      : '';
+    const latestPart = latestText ? `近况：「${latestText}」` : '';
+    const snippet = [verifyPart, statsPart, bioPart, latestPart].filter(Boolean).join(' · ') || `${name} 的微博个人主页`;
+    openShareToIMessage({
+      appId: 'weibo',
+      appLabel: '微博主页',
+      itemId: `self:${mode}`,
+      author: name,
+      snippet,
+    });
+  }
   function composeAt(contact) {
     const tag = `@${contact.name} `;
     const cur = ui.drafts.post;
@@ -1971,10 +2036,20 @@ export function createCyberPhoneUI(callbacks) {
     const overrideStr = typeof topicOverride === 'string' ? topicOverride.trim() : '';
     const rawTopic = overrideStr || (ui.weiboVisitor ? ui.weiboVisitor.name : ui.topicFilter);
     const topicTag = rawTopic ? normalizeTag(rawTopic) : '';
+    const isFollowingFeed = !ui.weiboVisitor && !topicTag && ui.weiboTab === 'following';
+    const feedScope = isFollowingFeed ? 'following' : 'square';
     paint(true);
     try {
-      await callAsync('onRefreshSquare', topicTag ? { topicTag } : {});
-      if (ui.islandSeq === seq) notifyIsland(topicTag ? `${topicTag} 刷新好了` : '广场刷新好了', 'success');
+      const payload = {};
+      if (topicTag) payload.topicTag = topicTag;
+      if (isFollowingFeed) payload.feedScope = 'following';
+      await callAsync('onRefreshSquare', payload);
+      if (ui.islandSeq === seq) {
+        notifyIsland(
+          topicTag ? `${topicTag} 刷新好了` : (feedScope === 'following' ? '关注流刷新好了' : '广场刷新好了'),
+          'success'
+        );
+      }
     } catch (err) {
       notifyIsland(errText(err, '刷新失败了，稍后再试试'), 'error');
     } finally {
@@ -3156,6 +3231,7 @@ export function createCyberPhoneUI(callbacks) {
       generatingLabel: vm.generatingLabel,
       prefs: vm.prefs,
       wechat: vm.wechat,
+      knownContacts: collectShareRecipients().slice(0, 8),
       chatState: { apps: { wechat: vm.wechat } },
     };
     const safeWeChatCall = (name, payload) => {
@@ -3243,6 +3319,7 @@ export function createCyberPhoneUI(callbacks) {
       generatingLabel: vm.generatingLabel,
       prefs: vm.prefs,
       x: vm.x,
+      knownContacts: collectShareRecipients().slice(0, 8),
       chatState: { apps: { x: vm.x } },
     };
     const safeXCall = (name, payload) => {
@@ -3322,6 +3399,7 @@ export function createCyberPhoneUI(callbacks) {
       generatingLabel: vm.generatingLabel,
       prefs: vm.prefs,
       facebook: vm.facebook,
+      knownContacts: collectShareRecipients().slice(0, 8),
       chatState: { apps: { facebook: vm.facebook } },
     };
     const safeFbCall = (name, payload) => {
@@ -4036,9 +4114,9 @@ export function createCyberPhoneUI(callbacks) {
     const centerNav = visitor
       ? h('div', { class: 'st-cp-wb-header__center' },
         h('span', { class: 'st-cp-wb-header__pagetitle', text: `${visitor.name} 的主页` }))
-      : (tab === 'feed' || tab === 'hot')
-        ? h('div', { class: 'st-cp-wb-header__center', role: 'tablist', 'aria-label': '广场与热搜切换' },
-          [['feed', '广场'], ['hot', '热搜']].map(([k, label]) => h('button', {
+      : (tab === 'feed' || tab === 'following' || tab === 'hot')
+        ? h('div', { class: 'st-cp-wb-header__center', role: 'tablist', 'aria-label': '广场、关注与热搜切换' },
+          [['feed', '广场'], ['following', '关注'], ['hot', '热搜']].map(([k, label]) => h('button', {
             type: 'button',
             role: 'tab',
             class: `st-cp-wb-toptab${tab === k ? ' is-active' : ''}`,
@@ -4159,12 +4237,35 @@ export function createCyberPhoneUI(callbacks) {
       actionLabel ? h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', disabled: disabled ? true : null, onclick: action }, actionLabel) : null);
   }
 
+  function isPostInWeiboFollowing(p) {
+    const wb = vm.weibo;
+    const mode = wb.activeAccount === 'alt' ? 'alt' : 'main';
+    if (p.isPlayerPost && (p.accountMode || 'main') === mode) return true;
+    const contacts = contactsOf(mode).filter((c) => c.relation === 'mutual' || c.relation === 'following');
+    const authorNameLower = str(p.authorName).trim().toLowerCase();
+    const authorHandleLower = str(p.authorHandle).trim().replace(/^@+/, '').toLowerCase();
+    for (const c of contacts) {
+      const cName = str(c.name).trim().toLowerCase();
+      const cHandle = str(c.handle).trim().replace(/^@+/, '').toLowerCase();
+      if ((cName && cName === authorNameLower) || (cHandle && (cHandle === authorHandleLower || cHandle === authorNameLower))) {
+        return true;
+      }
+    }
+    if (mode === 'main' && vm.charName && authorNameLower === str(vm.charName).trim().toLowerCase()) {
+      return true;
+    }
+    return false;
+  }
+
   function buildFeedTab() {
     const wb = vm.weibo;
+    const onlyFollowing = ui.weiboTab === 'following';
     const busy = vm.isGenerating || ui.pending.refresh;
     const filter = ui.topicFilter;
     const person = ui.personFilter;
-    const list = wb.posts.filter((p) => postMatchesFilter(p, filter) && postMatchesPerson(p, person));
+    const list = wb.posts.filter(
+      (p) => (!onlyFollowing || isPostInWeiboFollowing(p)) && postMatchesFilter(p, filter) && postMatchesPerson(p, person)
+    );
     const out = [];
 
     if (ui.tickerIndex >= wb.hotSearches.length) ui.tickerIndex = 0;
@@ -4208,6 +4309,10 @@ export function createCyberPhoneUI(callbacks) {
       if (busy) out.push(...skeletonCards(3));
       else if (person) out.push(emptyState(`还没刷到 ${person.name} 相关的微博`, '可以先 @TA 发一条，或者刷新广场看看', '@TA发博', () => composeAt(person), false));
       else if (filter) out.push(emptyState('这个话题下还很安静', '让网友们围绕这个话题刷一波吧', '按这个话题刷一波', refreshSquare, busy));
+      else if (onlyFollowing) {
+        const modeLabel = wb.activeAccount === 'alt' ? '小号悄悄关注的人' : '关注与互关好友';
+        out.push(emptyState('关注流还没有新动态', `点下方按钮专门刷一波你${modeLabel}的最新微博`, '刷关注动态', refreshSquare, busy));
+      }
       else out.push(emptyState('广场还很安静', vm.charName ? `刷新一下，看看大家都在聊 ${vm.charName} 什么` : '刷新一下，看看大家都在聊什么', '刷新广场', refreshSquare, busy));
       return out;
     }
@@ -4417,7 +4522,16 @@ export function createCyberPhoneUI(callbacks) {
         h('div', { class: 'st-cp-profile__cover', 'aria-hidden': 'true' }),
         h('div', { class: 'st-cp-profile__head' },
           wbAvatar(accountName(acc), firstChar(accountName(acc), '我'), acc.verifyType, 'lg', { isSelf: true, altScope: mode === 'alt' ? '__weibo_alt__' : '', showCamBadge: true }),
-          h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': 'pf-edit', onclick: startEditProfile }, icon('edit'), '编辑资料')),
+          h('div', { class: 'st-cp-wb-visitor__head-actions' },
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip',
+              'data-cp-focus': 'pf-share',
+              'aria-label': '转发当前微博主页到信息或 AI 助手',
+              title: '转发主页到信息 / AI 助手',
+              onclick: shareOwnWeiboProfileToIMessage,
+            }, icon('repost'), '转发主页'),
+            h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': 'pf-edit', onclick: startEditProfile }, icon('edit'), '编辑资料'))),
         h('div', { class: 'st-cp-profile__nameline' },
           h('span', { class: 'st-cp-profile__name', text: accountName(acc) }),
           h('span', { class: `st-cp-tag st-cp-tag--${mode === 'alt' ? 'passerby' : 'me'}`, text: modeLabel(mode) })),
@@ -4613,6 +4727,14 @@ export function createCyberPhoneUI(callbacks) {
       h('div', { class: 'st-cp-profile__head' },
         wbAvatar(info.name, info.avatarText, ['gold_v', 'red_v', 'blue_v'].includes(info.verifyType) ? info.verifyType : 'none', 'lg', { showCamBadge: true }),
         h('div', { class: 'st-cp-wb-visitor__head-actions' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-chip',
+            'data-cp-focus': 'vis-share',
+            'aria-label': `转发 ${info.name} 的微博主页到信息或 AI 助手`,
+            title: '转发主页到信息 / AI 助手',
+            onclick: () => shareWeiboProfileToIMessage(info),
+          }, icon('repost'), '转发'),
           h('button', {
             type: 'button',
             class: 'st-cp-chip',
@@ -4815,7 +4937,15 @@ export function createCyberPhoneUI(callbacks) {
         }, pending ? '处理中…' : pill.text)),
       h('div', { class: 'st-cp-contact__actions' },
         h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': `look:${c.id}`, onclick: () => openWeiboPersonProfile(c) }, icon('eye'), '看TA主页'),
-        h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': `at:${c.id}`, onclick: () => composeAt(c) }, icon('edit'), '@TA发博')),
+        h('button', { type: 'button', class: 'st-cp-chip', 'data-cp-focus': `at:${c.id}`, onclick: () => composeAt(c) }, icon('edit'), '@TA发博'),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-chip',
+          'data-cp-focus': `share-pf:${c.id}`,
+          'aria-label': `转发 ${c.name} 的微博主页到信息或 AI 助手`,
+          title: '转发主页到信息 / AI 助手',
+          onclick: () => shareWeiboProfileToIMessage(c),
+        }, icon('repost'), '转发主页')),
       editing ? buildRelationBar(c, pending) : null);
     return card;
   }
@@ -4978,6 +5108,29 @@ export function createCyberPhoneUI(callbacks) {
     });
     customInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); paint(true); } });
 
+    const mentionCandidates = collectShareRecipients().slice(0, 7);
+    const mentionsBar = mentionCandidates.length
+      ? h('div', { class: 'st-cp-topicpicker', role: 'group', 'aria-label': '@提及熟人' },
+          h('span', { class: 'st-cp-topicpicker__label', text: '@提及' }),
+          mentionCandidates.map((mName) => {
+            const atTag = `@${mName}`;
+            const hasAt = ui.drafts.post.includes(atTag);
+            return h('button', {
+              type: 'button',
+              class: `st-cp-chip${hasAt ? ' is-active' : ''}`,
+              'data-cp-focus': `composer-at:${mName}`,
+              onclick: () => {
+                if (!ui.drafts.post.includes(atTag)) {
+                  const prefix = ui.drafts.post && !/\s$/.test(ui.drafts.post) ? ' ' : '';
+                  ui.drafts.post = `${ui.drafts.post}${prefix}${atTag} `.slice(0, POST_MAX);
+                }
+                ui.focusRequest = 'composer';
+                paint(true);
+              },
+            }, atTag);
+          }))
+      : null;
+
     const topics = h('div', { class: 'st-cp-topicpicker', role: 'radiogroup', 'aria-label': '#带话题#' },
       h('span', { class: 'st-cp-topicpicker__label', text: '#话题#' }),
       h('button', {
@@ -5014,6 +5167,7 @@ export function createCyberPhoneUI(callbacks) {
       h('span', { class: 'st-cp-composer__title' }, '发微博', h('span', { class: 'st-cp-composer__as', text: ` · ${modeLabel(mode)}「${accountName(acc)}」` })),
       sendBtn),
     textarea,
+    mentionsBar,
     topics,
     h('div', { class: 'st-cp-composer__foot' }, topicLabel, counter));
 
@@ -5342,6 +5496,30 @@ export function createCyberPhoneUI(callbacks) {
       return;
     }
     if (appId === 'weibo') {
+      if (/^self:(?:main|alt)$/i.test(targetId)) {
+        const targetMode = targetId.toLowerCase().endsWith(':alt') ? 'alt' : 'main';
+        ui.weiboVisitor = null;
+        ui.weiboNavStack = [];
+        ui.relationEditing = '';
+        ui.weiboTab = 'me';
+        if (vm.weibo.activeAccount !== targetMode) switchAccount(targetMode);
+        switchScreen('weibo');
+        return;
+      }
+      if (/^profile:/i.test(targetId)) {
+        const targetName = decodeWeiboProfileAnchor(targetId);
+        if (targetName) {
+          openWeiboPersonProfile({ name: targetName });
+          return;
+        }
+      }
+      if (/主页/.test(str(parsed.appLabel)) && str(parsed.author).trim()) {
+        const rawAuthor = str(parsed.author).replace(/\s*[（(]@[^)）]+[)）]\s*$/, '').trim();
+        if (rawAuthor) {
+          openWeiboPersonProfile({ name: rawAuthor });
+          return;
+        }
+      }
       ui.weiboVisitor = null;
       ui.weiboNavStack = [];
       ui.topicFilter = '';
@@ -6555,7 +6733,8 @@ export function createCyberPhoneUI(callbacks) {
       const isLive = appId === 'live' || /live|直播/i.test(appLabel);
       const isAi = appId === 'ai';
       const stateCls = `${isAi ? ' st-cp-imapp-share-card--ai' : ''}${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
-      const ctaText = isLive ? '进入直播间' : (isAi ? '查看 AI 对话' : '查看原帖');
+      const isProfileShare = /^(?:profile|self):/i.test(str(parsed.targetId).trim()) || /主页/.test(appLabel);
+      const ctaText = isLive ? '进入直播间' : (isAi ? '查看 AI 对话' : (isProfileShare ? '进入主页' : '查看原帖'));
       return h('button', {
         type: 'button',
         class: `st-cp-imapp-share-card${stateCls}`,

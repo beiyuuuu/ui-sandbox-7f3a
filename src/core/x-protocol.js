@@ -1375,7 +1375,11 @@ function orderBatchPostsPreservingThreads(batchPosts) {
 /**
  * Pure cloned reducer applying an extracted `<x-app>` payload onto `xState`.
  */
-export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
+export function applyXPayload(
+  xState,
+  extracted,
+  { userName = '玩家', autoFollowAuthors = false, forceProtectedPosts = false } = {}
+) {
   const next = normalizeXState(xState, userName);
   if (
     !extracted ||
@@ -1522,6 +1526,7 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
 
       let existing = findProfileByHandleOrName(next.profiles, handle, name);
       const wasPending = existing ? existing.pendingFollowRequest : false;
+      const prevHandle = existing ? existing.handle : '';
       if (!existing) {
         existing = {
           id: cleanText(fields.id, 80, '') || makeRuntimeId('xp', handle || name),
@@ -1538,16 +1543,30 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
         next.profiles.push(existing);
       } else {
         if (name) existing.name = name;
-        if (handle) existing.handle = handle;
+        if (handle && !/^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(handle)) {
+          existing.handle = handle;
+        }
+        if (prevHandle && existing.handle && handleKey(prevHandle) !== handleKey(existing.handle)) {
+          for (const pst of next.posts) {
+            if (!pst.isPlayerPost && handleKey(pst.authorHandle) === handleKey(prevHandle)) {
+              pst.authorHandle = existing.handle;
+            }
+          }
+          for (const ntf of next.notifications) {
+            if (handleKey(ntf.actorHandle) === handleKey(prevHandle)) {
+              ntf.actorHandle = existing.handle;
+            }
+          }
+        }
       }
 
-      if (Object.hasOwn(fields, 'bio')) existing.bio = cleanMultiline(fields.bio, 400, '');
-      if (Object.hasOwn(fields, 'location')) existing.location = cleanText(fields.location, 80, '');
+      if (Object.hasOwn(fields, 'bio') && fields.bio) existing.bio = cleanMultiline(fields.bio, 400, '');
+      if (Object.hasOwn(fields, 'location') && fields.location) existing.location = cleanText(fields.location, 80, '');
       if (fields.verified) existing.verified = normalizeVerified(fields.verified, existing.verified);
       const prot = parseOptionalBoolean(fields.protected);
       if (prot !== undefined) existing.protected = prot;
       const fol = parseOptionalBoolean(fields.following);
-      if (fol !== undefined) existing.following = fol;
+      if (fol !== undefined && (fol === true || !existing.following)) existing.following = fol;
       const folViewer = parseOptionalBoolean(fields.follows_viewer);
       if (folViewer !== undefined) existing.followsViewer = folViewer;
       const req = parseOptionalBoolean(fields.request);
@@ -1599,7 +1618,11 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
           : linkedProfile?.verified || 'none';
       const isProtected =
         parseOptionalBoolean(fields.protected) ??
-        (viewerMode ? next.accounts[viewerMode].protected : linkedProfile?.protected || false);
+        (forceProtectedPosts
+          ? true
+          : viewerMode
+            ? next.accounts[viewerMode].protected
+            : linkedProfile?.protected || false);
 
       const media = buildPostMediaFromFields(fields);
       const cleanQuoteId = cleanText(stripOptionalPlaceholder(fields.quote_id), 80, '');
@@ -1680,10 +1703,12 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
           location: '',
           verified,
           protected: isProtected,
-          following: isProtected,
+          following: Boolean(isProtected || autoFollowAuthors),
           followsViewer: false,
           pendingFollowRequest: false,
         });
+      } else if (!viewerMode && linkedProfile && autoFollowAuthors) {
+        linkedProfile.following = true;
       }
 
       batchById.set(postId, postObj);
@@ -1820,8 +1845,9 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
     }
   }
 
-  // Apply replies against merged `next.posts`
+  // Apply replies against merged `next.posts` with cross-turn generic-ID collision protection & batch parent alias remapping
   const mergedPostMap = new Map(next.posts.map((p) => [p.id, p]));
+  const batchReplyAliases = new Map();
   for (const { fields, fallbackPostId } of pendingReplies) {
     const text = cleanMultiline(fields.text, 2000, '');
     if (!text) continue;
@@ -1855,11 +1881,33 @@ export function applyXPayload(xState, extracted, { userName = '玩家' } = {}) {
       parseOptionalBoolean(fields.protected) ??
       (viewerMode ? next.accounts[viewerMode].protected : linked?.protected || false);
     const parentRaw = cleanText(fields.parent, 80, '');
-    const parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
-    const replyId =
-      cleanText(fields.id, 80, '') || makeRuntimeId('xr', `${targetPost.id}|${authorHandle}|${text}`);
+    let parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
+    if (parent && batchReplyAliases.has(`${targetPost.id}::${parent}`)) {
+      parent = batchReplyAliases.get(`${targetPost.id}::${parent}`);
+    }
 
-    if (targetPost.replies.some((r) => r.id === replyId)) continue;
+    const rawExplicitId = cleanText(fields.id, 80, '');
+    const exactDup = targetPost.replies.find(
+      (r) => handleKey(r.authorHandle) === handleKey(authorHandle) && r.text.trim() === text.trim()
+    );
+    if (exactDup) {
+      if (rawExplicitId) batchReplyAliases.set(`${targetPost.id}::${rawExplicitId}`, exactDup.id);
+      continue;
+    }
+
+    let replyId = rawExplicitId || makeRuntimeId('xr', `${targetPost.id}|${authorHandle}|${text}`);
+    if (targetPost.replies.some((r) => r.id === replyId)) {
+      let suffix = 2;
+      let candidate = `${replyId}_${suffix}`;
+      while (targetPost.replies.some((r) => r.id === candidate)) {
+        suffix += 1;
+        candidate = `${replyId}_${suffix}`;
+      }
+      if (rawExplicitId) batchReplyAliases.set(`${targetPost.id}::${rawExplicitId}`, candidate);
+      replyId = candidate;
+    } else if (rawExplicitId) {
+      batchReplyAliases.set(`${targetPost.id}::${rawExplicitId}`, replyId);
+    }
 
     targetPost.replies.push({
       id: replyId,
@@ -2192,24 +2240,39 @@ export function interactXPostState(
  */
 export function updateXFollowState(
   xState,
-  { handle = '', action = 'follow' } = {}
+  { handle = '', name = '', action = 'follow' } = {}
 ) {
   const next = normalizeXState(xState);
-  const normalizedHandle = normalizeXHandle(handle);
+  const rawInput = cleanText(handle || name, 60, '');
+  if (!rawInput) {
+    return { state: next, profile: null };
+  }
+  const looksLikeExplicitHandle = rawInput.startsWith('@') || /^[a-z0-9_.-]{2,32}$/i.test(rawInput);
+  const cleanDisplayName = cleanText(name, 60, '') || (looksLikeExplicitHandle ? '' : rawInput.replace(/^@+/, ''));
+  const normalizedHandle = looksLikeExplicitHandle
+    ? normalizeXHandle(rawInput, cleanDisplayName)
+    : normalizeXHandle('', cleanDisplayName || rawInput);
   if (!normalizedHandle) {
     return { state: next, profile: null };
   }
 
-  let profile = findProfileByHandleOrName(next.profiles, normalizedHandle, handle);
+  let profile = findProfileByHandleOrName(next.profiles, looksLikeExplicitHandle ? normalizedHandle : '', cleanDisplayName || rawInput)
+    || findProfileByHandleOrName(next.profiles, normalizedHandle, cleanDisplayName);
   if (!profile) {
-    const fromPost = next.posts.find((p) => handleKey(p.authorHandle) === handleKey(normalizedHandle));
+    const fromPost = next.posts.find(
+      (p) =>
+        handleKey(p.authorHandle) === handleKey(normalizedHandle)
+        || (cleanDisplayName && p.authorName.toLowerCase() === cleanDisplayName.toLowerCase())
+    );
     const fromNotif = next.notifications.find(
-      (n) => handleKey(n.actorHandle) === handleKey(normalizedHandle)
+      (n) =>
+        handleKey(n.actorHandle) === handleKey(normalizedHandle)
+        || (cleanDisplayName && n.actorName.toLowerCase() === cleanDisplayName.toLowerCase())
     );
     profile = {
-      id: makeRuntimeId('xp', normalizedHandle),
-      handle: normalizedHandle,
-      name: fromPost?.authorName || fromNotif?.actorName || normalizedHandle.replace(/^@/, ''),
+      id: makeRuntimeId('xp', fromPost?.authorHandle || normalizedHandle),
+      handle: fromPost?.authorHandle || fromNotif?.actorHandle || normalizedHandle,
+      name: cleanDisplayName || fromPost?.authorName || fromNotif?.actorName || normalizedHandle.replace(/^@/, ''),
       bio: '',
       location: '',
       verified: fromPost?.verified || fromNotif?.verified || 'none',
@@ -2486,52 +2549,144 @@ export function buildStandaloneXPrompt({
     systemLines.push('\n【挂载的 X (Twitter) 世界书规则】\n' + String(worldbookText).trim());
   }
 
+  const lastBatchXBlacklist =
+    (kind === 'timeline' || kind === 'trend') && state.posts.length > 0
+      ? [
+          '【上一轮刚刷出过的内容 · 防撞车黑名单（严禁重复相同事件切入点、相同世趋词或换皮复读，本轮必须推进新时间切片或换新角度！）】',
+          ...state.posts.slice(0, 7).map((p) => {
+            const orig = cleanText(splitXTranslation(p.text).original, 80, '');
+            const altHint = p.media?.[0]?.alt ? ` [图:${cleanText(p.media[0].alt, 32, '')}]` : '';
+            return `- ${p.authorHandle}${p.protected ? '🔒' : ''}：「${orig}」${altHint}`;
+          }),
+          state.trends.length > 0
+            ? `- 上轮世趋词（请换新或推进演化，勿原样照抄）：${state.trends.slice(0, 6).map((t) => t.topic).join('、')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
   const taskLines = [];
   if (kind === 'trend') {
     const topic = cleanText(act.topic, 120, '');
     taskLines.push(
       topic
-        ? `【本次触发：玩家点开并刷新了 X 世趋话题「${topic}」】`
-        : '【本次触发：玩家刷新了 X Explore 全球与娱乐趋势榜】',
+        ? `【本次触发：玩家定向刷新/搜索了 X 话题「${topic}」】`
+        : '【本次触发：玩家刷新了 X Explore 全球趋势榜】',
       topic
-        ? `请围绕话题「${topic}」与角色「${host}」输出 3–5 条讨论度极高的 [post|...]（含海外路人、站姐生图、营销号搬运或 Community Notes 辟谣/打脸），并附带几条高赞 [reply|...] 与更新后的 [trend|...]。`
-        : '请结合最新剧情输出 5–8 条鲜活的 [trend|...] 世趋词条，以及 2–3 条领跑话题的焦点的 [post|...]。'
+        ? `请围绕话题/关键词「${topic}」与角色「${host}」输出 5–7 条讨论度极高的 [post|...]（推文正文或话题须自然包含「${topic}」，混排海外圈层热议、现场生图、引用锐评或 Community Notes 辟谣打脸），为热门推文附上 2–4 条高赞 [reply|...]，并更新 [trend|...]。`
+        : '请结合最新剧情输出 6–8 条鲜活的 [trend|...] 世趋词条，以及 4–6 条领跑焦点话题的 [post|...]（附热门 [reply|...]）。'
     );
   } else if (kind === 'profile') {
     const targetHandle = cleanText(act.handle, 64, '') || host;
     taskLines.push(
       `【本次触发：玩家正在查看账号「${targetHandle}」的 X 主页并下拉刷新】`,
-      `请补全该账号的 [profile|...] 档案信息，并生成该账号最新发布的 2–4 条 [post|...]（若为 🔒 锁推小号可写深夜碎碎念、串推或秒删截屏）。`
+      `请补全该账号的 [profile|...] 档案信息，并生成该账号最新发布的 3–5 条 [post|...]（若为 🔒 锁推小号可写深夜碎碎念、串推或秒删截屏，并附 2–3 条熟人互动 [reply|...]）。`
     );
   } else if (kind === 'post') {
     const targetPost = state.posts.find((p) => p.id === act.postId) || null;
+    const mediaDesc = Array.isArray(targetPost?.media) && targetPost.media.length > 0
+      ? targetPost.media.map((m) => m.alt || m.kind || '配图').join('；')
+      : '';
+    const existingReplies = Array.isArray(targetPost?.replies) && targetPost.replies.length > 0
+      ? targetPost.replies
+          .slice(-12)
+          .map((r) => `- [${r.id}]${r.parent ? ` (回复 ${r.parent})` : ''} ${r.authorName} (${r.authorHandle})：「${cleanText(r.text, 180, '')}」`)
+          .join('\n')
+      : '';
     taskLines.push(
-      `【本次触发：玩家点开了推文 ${targetPost ? `[${targetPost.id}] (${targetPost.authorHandle})` : cleanText(act.postId, 60, '')} 查看评论区】`,
-      targetPost ? `原推内容：${targetPost.text}` : '',
-      '请为该推文生成 5–8 条立场各异、有真实 X 评论区活人感的 [reply|...]（可含热评玩梗、粉丝控评、路人吃瓜及正主/小号亲自下场回复，楼中楼用 parent=上级回复id）。'
+      `【本次触发：玩家点开了推文 ${targetPost ? `[${targetPost.id}] (${targetPost.authorName} ${targetPost.authorHandle})` : cleanText(act.postId, 60, '')} 查看/刷新评论区】`,
+      targetPost ? `原推完整内容：${cleanText(targetPost.text, 1800, '')}` : '',
+      mediaDesc ? `原推媒体画面：${mediaDesc}` : '',
+      targetPost?.quoteOf ? `原推引用的推文（${targetPost.quoteOf.authorHandle}）：${cleanText(targetPost.quoteOf.text, 300, '')}` : '',
+      existingReplies ? `已有评论楼层（增量追加，切勿重复抄写）：\n${existingReplies}` : '',
+      '请以增量方式为该推文新增 4–7 条立场各异、有真实 X 评论区活人感的 [reply|...]（可含热评玩梗、粉丝控评、路人吃瓜及正主/小号亲自下场回复，楼中楼用 parent=上级回复id）。'
     );
   } else if (kind === 'publish') {
     const modeLabel = act.accountMode === 'priv' ? `🔒 锁推小号 (${state.accounts.priv.handle})` : `公开大号 (${state.accounts.main.handle})`;
     const joinedTexts = (Array.isArray(act.texts) ? act.texts : [act.text]).filter(Boolean).join('\n---\n');
+    const quoteTarget = act.quotePostId ? state.posts.find((p) => p.id === act.quotePostId) : null;
     taskLines.push(
       `【本次触发：玩家使用 ${modeLabel} 发布了新${Array.isArray(act.texts) && act.texts.length > 1 ? '串推 (Thread)' : '推文'}】`,
       joinedTexts ? `玩家推文内容：\n${joinedTexts}` : '',
-      act.quotePostId ? `玩家引用了推文 ID：${act.quotePostId}` : '',
+      quoteTarget
+        ? `玩家引用了推文 [${quoteTarget.id}]（${quoteTarget.authorName} ${quoteTarget.authorHandle}）：「${cleanText(quoteTarget.text, 400, '')}」`
+        : (act.quotePostId ? `玩家引用了推文 ID：${act.quotePostId}` : ''),
       `请针对玩家刚刚发布的推文（最新 post id: ${state.posts[0]?.id || 'latest'}），生成 4–6 条第一时间涌入的 [reply|...]（含「${host}」大号或锁推小号的敏锐反应）、1–2 条相关跟进 [post|...]（如引用转发或暗戳戳隔空回应）以及对应的 [notif|...] 通知！`
     );
   } else if (kind === 'reply') {
     const targetPost = state.posts.find((p) => p.id === act.postId) || null;
+    const resolvedPostId = targetPost?.id || act.postId || 'latest';
+    const replyMode = act.accountMode === 'priv'
+      ? `🔒 锁推小号（${state.accounts.priv.name} ${state.accounts.priv.handle}）`
+      : `公开大号（${state.accounts.main.name} ${state.accounts.main.handle}）`;
+    const allReplies = Array.isArray(targetPost?.replies) ? targetPost.replies : [];
+    const parentReplyId = act.parentReplyId && String(act.parentReplyId).trim() !== '-'
+      ? String(act.parentReplyId).trim()
+      : '';
+    const parentReply = parentReplyId ? allReplies.find((r) => r && r.id === parentReplyId) || null : null;
+    const playerReplyObj = act.replyId
+      ? allReplies.find((r) => r && r.id === act.replyId)
+      : (allReplies.length > 0 ? allReplies[allReplies.length - 1] : null);
+    const resolvedPlayerReplyId = act.replyId || playerReplyObj?.id || '';
+    const mediaDesc = Array.isArray(targetPost?.media) && targetPost.media.length > 0
+      ? targetPost.media.map((m) => m.alt || m.kind || '配图').join('；')
+      : '';
+    const existingThread = allReplies
+      .slice(-12)
+      .map((r) => `- [${r.id}]${r.parent ? ` (parent=${r.parent})` : ''} ${r.authorName} (${r.authorHandle})：「${cleanText(r.text, 200, '')}」`)
+      .join('\n');
+
     taskLines.push(
-      `【本次触发：玩家在推文 ${act.postId || 'latest'} 下发表了回复】`,
-      targetPost ? `原推（${targetPost.authorHandle}）：${cleanText(targetPost.text, 240, '')}` : '',
-      `玩家回复内容：${cleanText(act.text, 400, '')}`,
-      `请围绕玩家的这条回复，在 post=${act.postId || 'latest'} 下生成 3–5 条后续互动 [reply|...]（让原推作者或「${host}」作出贴合人设的回复）以及 1 条 [notif|...] 通知。`
+      `【本次触发：玩家使用 ${replyMode} 在推文 [${resolvedPostId}] 下发表了回复】`,
+      targetPost
+        ? `原推完整内容（作者：${targetPost.authorName} ${targetPost.authorHandle}${targetPost.protected ? ' 🔒' : ''}）：\n${cleanText(targetPost.text, 1800, '')}`
+        : '',
+      mediaDesc ? `原推媒体画面：${mediaDesc}` : '',
+      targetPost?.quoteOf
+        ? `原推引用内容（${targetPost.quoteOf.authorHandle}）：${cleanText(targetPost.quoteOf.text, 320, '')}`
+        : '',
+      parentReply
+        ? `【被玩家直接回复的目标评论】ID=${parentReply.id}｜作者=${parentReply.authorName} (${parentReply.authorHandle})：\n「${cleanText(parentReply.text, 600, '')}」`
+        : '【玩家回复目标】：直接回复原推作者',
+      resolvedPlayerReplyId
+        ? `【玩家刚发出的回复（已入库，ID=${resolvedPlayerReplyId}）】parent=${parentReplyId || '-'}：\n「${cleanText(act.text || playerReplyObj?.text || '', 800, '')}」`
+        : `【玩家刚发出的回复】：「${cleanText(act.text, 800, '')}」`,
+      existingThread ? `【该推文当前评论区上下文（已入库，请勿重复抄写）】\n${existingThread}` : '',
+      `请围绕玩家的这条回复与被回复原话，在 post=${resolvedPostId} 下增量生成 3–5 条后续互动 [reply|...]（将直接回复玩家的评论设置 parent=${resolvedPlayerReplyId || '-'}，让${parentReply ? `被回复者 ${parentReply.authorHandle}、` : ''}原推作者或「${host}」作出贴合人设的楼中楼回应）以及 1 条 [notif|...] 通知。`
     );
   } else {
-    taskLines.push(
-      '【本次触发：玩家下拉刷新了 X 首页时间线（For you / 🔒 锁推圈）】',
-      `请结合近期剧情与人物关系，生成 3–5 条新推文 [post|...]（至少包含：「${host}」的公开动态或 🔒 锁推小号 2 条连发串推/秒删截屏、1 条带 quote_id 引用或幽默 Community Notes 背景信息的吃瓜/公关推文）、3–5 条更新的 [trend|...] 世趋，以及 1–2 条 [notif|...]（可含锁推小号关注请求或提及）。`
-    );
+    const feedSubtab = cleanText(act.feedSubtab, 24, 'for_you').toLowerCase();
+    const followedProfiles = state.profiles.filter((p) => p.following);
+    if (feedSubtab === 'locked') {
+      const lockPeers = state.profiles
+        .filter((p) => p.protected || p.following)
+        .slice(0, 8)
+        .map((p) => `${p.name}(${p.handle}${p.protected ? '🔒' : ''})`)
+        .join('、');
+      taskLines.push(
+        '【本次触发：玩家专门切到「🔒 锁推圈」定向刷新私密锁推流（100% 私密锁推专场！）】',
+        lockPeers ? `当前锁推圈互关/熟人池：${lockPeers}` : `核心角色：「${host}」及亲近熟人圈`,
+        `请专门生成 5–6 条高浓度的私密锁推 [post | ... | protected=true | ...]（所有推文必须带 protected=true！严禁刷公域陌生营销号！重点围绕「${host}」的锁推小号深夜真心话、2–3 条连发串推 Thread、互关死党私下吐槽，以及 0–1 条 deleted=true 的 ⚡ 秒删截屏抓包），并为这些锁推搭配 4–6 条互关熟人之间的私密 [reply|...] 与 1–2 条 [notif|...]（如 deleted_catch 或锁推提及）。`
+      );
+    } else if (feedSubtab === 'following') {
+      const followedList = followedProfiles
+        .slice(0, 10)
+        .map((p) => `${p.name}(${p.handle}${p.protected ? '🔒' : ''})`)
+        .join('、');
+      taskLines.push(
+        '【本次触发：玩家专门切到「Following（正在关注）」定向刷新关注流】',
+        followedList
+          ? `玩家当前已关注账号：${followedList}`
+          : `玩家关注的核心圈层：「${host}」及身边熟人/常看同行（请一并输出 [profile | ... | following=true] 建立关注状态）`,
+        `请专门生成 5–7 条全部来自玩家已关注账号（包含「${host}」大小号及已关注熟人/同行，新登场关注对象请先输出一行带 following=true 的 [profile|...]）的新推文 [post|...]，严禁混入未关注的无关路人废帖，并为热门推文附上 3–5 条熟人/粉丝 [reply|...] 与 1–2 条 [notif|...]。`
+      );
+    } else {
+      taskLines.push(
+        '【本次触发：玩家下拉刷新了 X 首页时间线（For you）】',
+        `请结合近期剧情与人物关系，生成 6–8 条新推文 [post|...]（混排「${host}」的公开动态、🔒 锁推小号 2 条连发串推或 ⚡ 秒删截屏、带 quote_id 引用锐评或幽默 Community Notes 拆穿通稿的热议推文、以及契合圈层的行业/同城动态），为其中重点推文直接附上 4–6 条鲜活初始热评 [reply|...]，并同步输出 6–8 条更新的 [trend|...] 世趋与 1–2 条 [notif|...]。`
+      );
+    }
   }
 
   if (pendingItems.length > 0) {
@@ -2550,10 +2705,23 @@ export function buildStandaloneXPrompt({
     );
   }
 
+  const incompleteXProfiles = state.profiles.filter((p) => {
+    if (!p || p.viewerMain || p.viewerPriv || !p.name) return false;
+    const isPlaceholderH = /^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(p.handle) || /[\u4e00-\u9fff]/.test(p.handle);
+    return (p.following && !p.bio) || isPlaceholderH;
+  });
+  if (incompleteXProfiles.length > 0) {
+    taskLines.push(
+      '【待自动补全的手动关注账号（玩家仅输入了名字手动关注以下人物，缺少真实英文/拼音 @handle、认证、简介与所在地，本轮必须在 <x-app> 中顺带输出对应的 [profile | name=原名 | handle=@贴合人设的英文或拼音ID | verified=blue/gold/none | bio=鲜活简介 | location=常驻地 | following=true] 将空白档案一次补齐！）】：',
+      ...incompleteXProfiles.slice(0, 8).map((p) => `- ${p.name}（当前占位 ID：${p.handle}，following=${Boolean(p.following)}）`)
+    );
+  }
+
   const userContent = [
     `核心角色：${host}；玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前 X (Twitter) 状态摘要：\n${summaryLines}`,
+    lastBatchXBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),
   ]
@@ -2574,6 +2742,7 @@ export function buildXStoryActionText({
   texts = [],
   quotePost = null,
   replyTarget = null,
+  parentReply = null,
   action = 'timeline',
 } = {}) {
   const cleanLabel = cleanText(accountLabel, 80, 'X 账号') || 'X 账号';
@@ -2582,12 +2751,21 @@ export function buildXStoryActionText({
     .filter(Boolean);
 
   if (isPlainObject(replyTarget) && list.length > 0) {
-    const targetAuthor = cleanText(
+    const postAuthor = cleanText(
       replyTarget.authorHandle || replyTarget.authorName,
       48,
       '对方'
     );
-    return `我切到${cleanLabel}，在 X 上回复了 ${targetAuthor} 的推文：「${list[0]}」`;
+    if (isPlainObject(parentReply)) {
+      const commentAuthor = cleanText(
+        parentReply.authorHandle || parentReply.authorName,
+        48,
+        '网友'
+      );
+      const commentSnippet = cleanText(parentReply.text, 100, '');
+      return `我切到${cleanLabel}，在 X 上 ${postAuthor} 的推文评论区回复了 ${commentAuthor}${commentSnippet ? `（「${commentSnippet}」）` : ''}：「${list[0]}」`;
+    }
+    return `我切到${cleanLabel}，在 X 上回复了 ${postAuthor} 的推文：「${list[0]}」`;
   }
 
   if (list.length > 1) {

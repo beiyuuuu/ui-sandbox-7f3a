@@ -1160,3 +1160,26 @@
 #st-cyber-phone-root .st-cp-wx-empty-cta {
   margin-top: 14px;
 }
+
+#st-cyber-phone-root .st-cp-wx-mention-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-wx-mention-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--wx-border);
+  background: var(--wx-surface);
+  color: var(--wx-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-wx-mention-chip.is-active {
+  border-color: var(--wx-accent, #07c160);
+  color: var(--wx-accent, #07c160);
+  font-weight: 600;
+}

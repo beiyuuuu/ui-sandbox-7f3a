@@ -2148,8 +2148,19 @@ export function toggleFacebookReaction(fbState, { postId = '', commentId = null,
   return { state };
 }
 
-export function applyFacebookRelationAction(fbState, { personId = '', action = '' } = {}) {
+export function applyFacebookRelationAction(fbState, { personId = '', name = '', action = '' } = {}) {
   const state = normalizeFacebookState(fbState);
+  if (action === 'add_manual_friend') {
+    const cleanName = clean(name || personId, 80);
+    if (!cleanName) fail('请输入要添加的好友姓名。');
+    const person = resolvePerson(state, cleanName, true);
+    if (!person || person.id === state.viewer.id) fail('不能将自己添加为好友。');
+    const previousRelation = { friend: person.friend, following: person.following };
+    setFriend(person, 'friends');
+    person.following = true;
+    refreshFeed(state);
+    return { state, person, previousRelation };
+  }
   const person = findFacebookPerson(state, personId);
   if (!person || person.id === state.viewer.id) {
     fail('Unknown Facebook person.');
@@ -2772,10 +2783,27 @@ export function buildStandaloneFacebookPrompt({
 
   let targetLabel = req.target || '';
   const focusLines = [];
+  const lastBatchFbBlacklist =
+    (kind === 'refresh' || kind === 'feed') && state.feedIds.length > 0
+      ? [
+          '【上一轮刚刷出过的动态 · 防撞车黑名单（严禁重复相同生活事件、雷同打卡/歌单或换皮复读，本轮必须推进新时间切片或换新熟人视角！）】',
+          ...state.feedIds
+            .slice(0, 6)
+            .map((id) => findFacebookPost(state, id))
+            .filter(Boolean)
+            .map((p) => {
+              const pAuth = findFacebookPerson(state, p.author)?.name || p.author;
+              const orig = clean(splitFacebookTranslation(p.text).original, 76);
+              const mediaHint = summarizeFacebookPostMediaForPrompt(p);
+              return `- ${pAuth}（${p.audience}）：「${[orig, mediaHint].filter(Boolean).join(' ')}」`;
+            }),
+        ].join('\n')
+      : '';
+
   if (kind === 'profile' && (req.personId || req.target)) {
     const p = findFacebookPerson(state, req.personId || req.target);
     targetLabel = p?.name || req.target || req.personId || '';
-    focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的个人主页档案与 1–3 条近期动态（可附熟人评论与楼中楼互动）。`);
+    focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的个人主页档案与 3–4 条近期生活动态（附熟人评论与楼中楼互动）。`);
   } else if (kind === 'publish' && req.storyId) {
     const story = state.stories.find((item) => item.id === req.storyId);
     if (story) {
@@ -2789,19 +2817,28 @@ export function buildStandaloneFacebookPrompt({
     targetLabel = p?.id || req.postId;
     if (p) {
       const pAuthor = findFacebookPerson(state, p.author)?.name || p.author;
-      const pText = clean(splitFacebookTranslation(p.text).original, 140);
+      const pText = clean(p.text, 1600);
       const pMedia = summarizeFacebookPostMediaForPrompt(p);
       const pSnippet = [pText, pMedia].filter(Boolean).join(' ') || '[图片动态]';
-      focusLines.push(`【目标动态 ID：${p.id}】作者：${pAuthor}｜内容：「${pSnippet}」`);
+      focusLines.push(`【目标动态 ID：${p.id}】作者：${pAuthor}｜完整内容：「${pSnippet}」`);
       const existingTree = describePostCommentsForPrompt(p);
       if (existingTree) focusLines.push(existingTree);
       if (req.commentId) {
         const foundC = findFacebookComment(p, req.commentId);
         if (foundC?.row) {
+          const parentRow = Array.isArray(foundC.chain) && foundC.chain.length >= 2
+            ? foundC.chain[foundC.chain.length - 2]
+            : null;
+          if (parentRow) {
+            const parentAuthor = findFacebookPerson(state, parentRow.author)?.name || parentRow.author;
+            focusLines.push(
+              `【被玩家直接回复的上级评论 ID：${parentRow.id}】作者：${parentAuthor}｜原话：「${clean(parentRow.text, 500)}」`
+            );
+          }
           const replyHint = includeBuiltinFormat
             ? `comment|c1|${p.id}|角色姓名|1m|回复内容|${foundC.row.id}`
             : `comment | id=c1 | post=${p.id} | parent=${foundC.row.id} | author=角色姓名 | time=1m | text=回复内容`;
-          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(splitFacebookTranslation(foundC.row.text).original, 120)}」——请务必用 ${replyHint} 直接挂载到该评论下形成楼中楼回复，并可补充同帖其他熟人接话与点赞互动！`);
+          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(foundC.row.text, 500)}」——请务必用 ${replyHint} 直接挂载到该评论下形成楼中楼回复（优先让${parentRow ? `被回复者或` : ''}动态作者及熟人紧扣上文回应），并可补充同帖其他熟人接话与点赞互动！`);
         }
       } else {
         focusLines.push(`请围绕动态 ${p.id} 生成 2–5 条自然的角色/好友评论与楼中楼互动（先给顶级评论标 id=c1、c2，再安排 1–2 条指定 parent=c1 或上方已有评论 ID 的楼中楼接话/拆台回复）及点赞互动。`);
@@ -2812,7 +2849,32 @@ export function buildStandaloneFacebookPrompt({
     targetLabel = p?.name || req.target || req.personId || '';
     focusLines.push(`【当前动作：与「${targetLabel}」的好友关系互动】如对方愿意通过申请，可输出 friend_accept|${targetLabel}。`);
   } else {
-    focusLines.push('【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 2–4 条鲜活的新动态（p1、p2…），为每条新动态搭配 2–4 条熟人/亲友评论（给一楼评论标 c1、c2…，并至少安排 1–2 组指定 parent=c1 的楼中楼接话或熟人拆台回复），可穿插 0–2 条快拍或好友申请。');
+    const reqScope = String(req.feedScope || 'all').toLowerCase();
+    const reqQuery = clean(req.searchQuery, 96);
+    const friendNames = state.people.filter((p) => p.friend === 'friends').map((p) => p.name);
+    if (reqQuery) {
+      focusLines.push(
+        `【当前动作：玩家按关键词「${reqQuery}」定向刷新 Facebook】请围绕「${reqQuery}」（动态正文、作者、打卡地或状态须自然包含「${reqQuery}」）刷出 4–6 条鲜活新动态，每条搭配 3–5 条含楼中楼（parent=c1）的跨圈层熟人评论，并穿插 1–2 条快拍。`
+      );
+    } else if (reqScope === 'friends') {
+      focusLines.push(
+        `【当前动作：玩家切到「Friends only（仅看好友）」定向刷新 Facebook 私密好友圈！】${friendNames.length ? `当前已加好友：${friendNames.slice(0, 10).join('、')}。` : ''}请专门生成 4–6 条 100% 来自已加好友（新登场密友请先输出带 friends=true 的 profile 行，动态设 audience=friends）的松弛私房话与近况动态（严禁混入陌生公共页！），每条搭配 3–5 条熟人亲友评论（含 1–2 组指定 parent=c1 的楼中楼互怼），并穿插 1–3 条好友快拍。`
+      );
+    } else {
+      focusLines.push(
+        '【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 4–6 条鲜活的新动态（p1、p2…，混排 friends 私密好友近况与 public 行业/校友体面动态），为每条新动态搭配 3–5 条跨圈层熟人/亲友评论（给一楼评论标 c1、c2…，每帖安排 1–2 组指定 parent=c1 的楼中楼接话或拆台回复），并搭配 1–3 条 24h 快拍或好友申请。'
+      );
+    }
+  }
+
+  const incompleteFbPeople = state.people.filter(
+    (p) => p && p.id !== state.viewer.id && p.name && !p.bio && !p.work
+  );
+  if (incompleteFbPeople.length > 0) {
+    focusLines.push(
+      '【待自动补全的手动添加好友档案（以下人物仅输入了姓名，缺少职业/所在地/院校/简介，本轮必须在 <facebook> 中顺带输出对应的 profile | name=原名 | work=职业与所属机构 | location=常驻城市 | education=院校与专业 | bio=贴合人设的主页签名 | friends=true 将其空白主页一次补齐！）】：',
+      ...incompleteFbPeople.slice(0, 8).map((p) => `- ${p.name}（当前关系：${p.friend}）`)
+    );
   }
 
   if (!state.viewer.initialized) {
@@ -2840,6 +2902,7 @@ export function buildStandaloneFacebookPrompt({
     `核心角色：${charName}；玩家（viewer）：${userName}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前 Facebook 状态摘要：\n${summaryLines}`,
+    lastBatchFbBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     pendingBlock,
     focusLines.join('\n'),

@@ -144,6 +144,7 @@ const VALID_PRESET_OVERRIDE_SCOPES = new Set([
 ]);
 const MAX_FORUM_POSTS = 60;
 const MAX_FORUM_COMMENTS_PER_POST = 120;
+const MAX_FORUM_COMMENT_ID_LENGTH = 64;
 
 let metadataSaveTimer = null;
 
@@ -407,9 +408,11 @@ function normalizeContactRecord(raw, fallbackIndex = 0) {
   const name = clampString(raw.name ?? raw.authorName ?? raw.handle, 48, '');
   if (!name) return null;
   const rawHandle = clampString(raw.handle ?? raw.authorHandle, 48, '');
+  const defaultNameHandle = `@${name.replace(/\s+/g, '')}`;
   const handle = rawHandle
     ? (rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`)
-    : `@${name.replace(/\s+/g, '')}`;
+    : defaultNameHandle;
+  const handleAuto = raw.handleAuto === true || !rawHandle || normalizeHandleKey(handle) === normalizeHandleKey(defaultNameHandle);
   const avatarText = clampString(raw.avatarText, 2, '') || name.slice(0, 1) || '友';
   const verifyType = VALID_VERIFY_TYPES.has(raw.verifyType) ? raw.verifyType : 'none';
   const badgeText = clampString(raw.badgeText, 24, '');
@@ -429,6 +432,7 @@ function normalizeContactRecord(raw, fallbackIndex = 0) {
     relationNote,
     followers,
     relation,
+    handleAuto,
   };
 }
 
@@ -715,8 +719,10 @@ function normalizeForumComment(raw, fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
   const body = clampString(raw.body, 2000, '');
   if (!body) return null;
-  const id = clampString(raw.id, 64, '') || `fc_${fallbackIdx}`;
-  const parentRaw = raw.parent === null || raw.parent === undefined ? null : clampString(String(raw.parent), 64, '');
+  const id = clampString(raw.id, MAX_FORUM_COMMENT_ID_LENGTH, '') || `fc_${fallbackIdx}`;
+  const parentRaw = raw.parent === null || raw.parent === undefined
+    ? null
+    : clampString(String(raw.parent), MAX_FORUM_COMMENT_ID_LENGTH, '');
   const parent = !parentRaw || parentRaw === '-' ? null : parentRaw;
   const voteDir = raw.voteDir === 1 ? 1 : (raw.voteDir === -1 ? -1 : 0);
   return {
@@ -1289,6 +1295,36 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
 
     if (freshPosts.length > 0) {
       weibo.posts = [...freshPosts, ...weibo.posts].slice(0, MAX_POSTS);
+      if (options.autoFollowOnFollowingScope) {
+        const targetMode = VALID_ACCOUNT_MODES.has(options.defaultContactAccountMode)
+          ? options.defaultContactAccountMode
+          : (weibo.activeAccount === 'alt' ? 'alt' : 'main');
+        const cList = weibo.contacts[targetMode];
+        for (const fp of freshPosts) {
+          if (!fp || fp.isPlayerPost || !fp.authorName) continue;
+          const already = cList.find(
+            (c) =>
+              c.name === fp.authorName ||
+              (fp.authorHandle && normalizeHandleKey(c.handle) === normalizeHandleKey(fp.authorHandle))
+          );
+          if (!already) {
+            const autoContact = normalizeContactRecord(
+              {
+                name: fp.authorName,
+                handle: fp.authorHandle || `@${fp.authorName}`,
+                verifyType: fp.verifyType === 'passerby' ? 'none' : fp.verifyType,
+                badgeText: fp.badgeText || '',
+                relation: 'following',
+                accountMode: targetMode,
+              },
+              cList.length
+            );
+            if (autoContact) cList.push(autoContact);
+          } else if (already.relation === 'none' || already.relation === 'follower') {
+            already.relation = already.relation === 'follower' ? 'mutual' : 'following';
+          }
+        }
+      }
     }
   }
 
@@ -1322,16 +1358,36 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
       );
 
       if (existing) {
-        // Preserve manual edits if already present; always honor explicit relation update
-        if (!existing.handle && normalized.handle) existing.handle = normalized.handle;
+        // Auto-complete blank fields and upgrade placeholder `@中文名` handles without clobbering custom edits or manual follows
+        const defaultExistingHandle = `@${existing.name.replace(/\s+/g, '')}`;
+        const existingIsPlaceholder =
+          !existing.handle
+          || existing.handleAuto === true
+          || normalizeHandleKey(existing.handle) === normalizeHandleKey(defaultExistingHandle);
+        const incomingIsRealHandle =
+          Boolean(normalized.handle)
+          && normalizeHandleKey(normalized.handle) !== normalizeHandleKey(defaultExistingHandle);
+        if (existingIsPlaceholder && incomingIsRealHandle) {
+          existing.handle = normalized.handle;
+          existing.handleAuto = false;
+        } else if (!existing.handle && normalized.handle) {
+          existing.handle = normalized.handle;
+        }
         if (!existing.avatarText && normalized.avatarText) existing.avatarText = normalized.avatarText;
         if (existing.verifyType === 'none' && normalized.verifyType !== 'none') existing.verifyType = normalized.verifyType;
         if (!existing.badgeText && normalized.badgeText) existing.badgeText = normalized.badgeText;
         if (!existing.bio && normalized.bio) existing.bio = normalized.bio;
         if (!existing.relationNote && normalized.relationNote) existing.relationNote = normalized.relationNote;
-        if (normalized.followers > 0 && existing.followers === 0) existing.followers = normalized.followers;
+        if (normalized.followers > 0 && (!existing.followers || existing.followers === 0)) {
+          existing.followers = normalized.followers;
+        }
         if (VALID_RELATIONS.has(rawContact.relation)) {
-          existing.relation = normalized.relation;
+          const wouldDropFollow =
+            normalized.relation === 'none'
+            && (existing.relation === 'following' || existing.relation === 'mutual');
+          if (!wouldDropFollow) {
+            existing.relation = normalized.relation;
+          }
         }
       } else {
         list.push(normalized);
@@ -1342,6 +1398,34 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
       }
     }
   }
+
+  // 5c. Opportunistically backfill blank fields on existing Weibo contacts from newly authored posts, and sync cross-app blank contact fields
+  for (const modeKey of ['main', 'alt']) {
+    const cList = weibo.contacts[modeKey] || [];
+    for (const c of cList) {
+      if (!c || !c.name) continue;
+      const matchingPost = weibo.posts.find(
+        (p) => p && !p.isPlayerPost && p.authorName.toLowerCase() === c.name.toLowerCase()
+      );
+      if (!matchingPost) continue;
+      const defH = `@${c.name.replace(/\s+/g, '')}`;
+      if (
+        (!c.handle || c.handleAuto || normalizeHandleKey(c.handle) === normalizeHandleKey(defH))
+        && matchingPost.authorHandle
+        && normalizeHandleKey(matchingPost.authorHandle) !== normalizeHandleKey(defH)
+      ) {
+        c.handle = matchingPost.authorHandle;
+        c.handleAuto = false;
+      }
+      if (c.verifyType === 'none' && ['gold_v', 'blue_v', 'red_v', 'marketing'].includes(matchingPost.verifyType)) {
+        c.verifyType = matchingPost.verifyType;
+      }
+      if (!c.badgeText && matchingPost.badgeText) {
+        c.badgeText = matchingPost.badgeText;
+      }
+    }
+  }
+  backfillIncompleteProfilesCrossApp(next);
 
   // 6. Summary, unread badge, error reset, fingerprint tracking
   if (typeof parsedData.summary === 'string' && parsedData.summary.trim()) {
@@ -1638,6 +1722,7 @@ export function addManualContact(
     id: `contact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
     handle: normalizedHandle,
+    handleAuto: !cleanHandle,
     avatarText: cleanName.slice(0, 1) || '友',
     verifyType: safeVerify,
     badgeText: clampString(badgeText, 24, ''),
@@ -1656,7 +1741,70 @@ export function addManualContact(
       1
     );
   }
-  return { state: next, contact: deepClone(contact), duplicated: false };
+  backfillIncompleteProfilesCrossApp(next);
+  const enriched = next.apps.weibo.contacts[mode].find((c) => c.id === contact.id) || contact;
+  return { state: next, contact: deepClone(enriched), duplicated: false };
+}
+
+/**
+ * Cross-fills blank fields on name-only manual entries across Contacts, Weibo, X, and Facebook
+ * whenever another app in the phone already holds verified profile details for that exact person.
+ */
+function backfillIncompleteProfilesCrossApp(chatState) {
+  const apps = chatState?.apps;
+  if (!isPlainObject(apps)) return;
+
+  const dirList = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
+  const wbMain = Array.isArray(apps.weibo?.contacts?.main) ? apps.weibo.contacts.main : [];
+  const xProfs = Array.isArray(apps.x?.profiles) ? apps.x.profiles : [];
+  const fbPeople = Array.isArray(apps.facebook?.people) ? apps.facebook.people : [];
+  const fbViewerId = apps.facebook?.viewer?.id || 'me';
+
+  const isRealAsciiHandle = (h, name) => {
+    const cleanH = String(h || '').trim();
+    if (!cleanH.startsWith('@') || cleanH.length < 3) return false;
+    if (/^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(cleanH)) return false;
+    const defH = `@${String(name || '').replace(/\s+/g, '')}`.toLowerCase();
+    return cleanH.toLowerCase() !== defH && !/[\u4e00-\u9fff]/.test(cleanH);
+  };
+
+  for (const d of dirList) {
+    if (!d || !d.name) continue;
+    const key = d.name.trim().toLowerCase();
+    const wbHit = wbMain.find((w) => w && w.name.trim().toLowerCase() === key);
+    const xHit = xProfs.find((x) => x && x.name.trim().toLowerCase() === key);
+    const fbHit = fbPeople.find((f) => f && f.id !== fbViewerId && f.name.trim().toLowerCase() === key);
+
+    if (!d.handle) {
+      if (xHit && isRealAsciiHandle(xHit.handle, xHit.name)) d.handle = xHit.handle;
+      else if (wbHit && isRealAsciiHandle(wbHit.handle, wbHit.name)) d.handle = wbHit.handle;
+    }
+    if (!d.relation && wbHit?.relationNote) d.relation = wbHit.relationNote.slice(0, 80);
+    if (!d.company && fbHit?.work) d.company = fbHit.work.slice(0, 80);
+    else if (!d.company && wbHit?.badgeText && !d.relation) d.relation = wbHit.badgeText.slice(0, 80);
+    if (!d.note) {
+      const bioSrc = wbHit?.bio || fbHit?.bio || xHit?.bio || '';
+      if (bioSrc) d.note = String(bioSrc).replace(/⟡[\s\S]*?⟡/g, '').trim().slice(0, 240);
+    }
+
+    // Reverse pre-fill: if Contacts already has details and Weibo/X/FB has a name-only stub
+    if (wbHit) {
+      if ((wbHit.handleAuto || !isRealAsciiHandle(wbHit.handle, wbHit.name)) && isRealAsciiHandle(d.handle, d.name)) {
+        wbHit.handle = d.handle;
+        wbHit.handleAuto = false;
+      }
+      if (!wbHit.relationNote && d.relation) wbHit.relationNote = d.relation.slice(0, 80);
+      if (!wbHit.badgeText && d.company) wbHit.badgeText = d.company.slice(0, 24);
+    }
+    if (xHit) {
+      if (!isRealAsciiHandle(xHit.handle, xHit.name) && isRealAsciiHandle(d.handle, d.name)) {
+        xHit.handle = d.handle;
+      }
+    }
+    if (fbHit) {
+      if (!fbHit.work && d.company) fbHit.work = d.company.slice(0, 120);
+    }
+  }
 }
 
 function ensureIMessageContactRecord(imState, name, { contactId = '', directoryContacts = [] } = {}) {
@@ -2631,6 +2779,16 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
         existing.title = normalized.title || existing.title;
         if (normalized.body) existing.body = normalized.body;
       } else {
+        if (options.ensureJoinedOnFollowing && forum.joinedCommunities.length > 0) {
+          const matchedJoined = forum.joinedCommunities.find(
+            (jc) => jc.toLowerCase() === normalized.community.toLowerCase()
+          );
+          if (matchedJoined) {
+            normalized.community = matchedJoined;
+          } else {
+            forum.joinedCommunities.push(normalized.community);
+          }
+        }
         freshOnes.push(normalized);
         addedPosts += 1;
       }
@@ -2640,27 +2798,238 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
     }
   }
 
-  // 2. Merge <reddit_post> detail posts with full comment trees
+  const normForumAuthorKey = (a) => String(a || '').trim().replace(/^u\//i, '').toLowerCase();
+  const normForumBodyKey = (b) => {
+    const s = String(b || '').trim();
+    const idx = s.indexOf('⟡');
+    return (idx >= 0 ? s.slice(0, idx) : s).replace(/\s+/g, ' ').trim().toLowerCase();
+  };
+
+  // 2. Incrementally merge <reddit_post> detail posts & comment trees (never wipe existing comments or truncate body!)
   for (let i = 0; i < detailPosts.length; i += 1) {
-    const normalized = normalizeForumPost({ ...detailPosts[i], commentsLoaded: true }, i);
-    if (!normalized) continue;
-    const existingIdx = forum.posts.findIndex((p) => p.id === normalized.id);
+    const rawDetail = isPlainObject(detailPosts[i]) ? detailPosts[i] : null;
+    if (!rawDetail) continue;
+
+    const rawId = clampString(rawDetail.id, 64, '');
+    const fallbackTargetId = clampString(options.targetPostId || forum.activePostId || '', 64, '');
+
+    let existingIdx = rawId ? forum.posts.findIndex((p) => p.id === rawId) : -1;
+    if (
+      existingIdx < 0 &&
+      fallbackTargetId &&
+      detailPosts.length === 1 &&
+      (!rawId || rawDetail.isIncrementalPatch || options.bindToTargetPost)
+    ) {
+      existingIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
+    }
+
     if (existingIdx >= 0) {
       const existing = forum.posts[existingIdx];
-      const prevVoteByCommentId = new Map(existing.comments.map((c) => [c.id, c.voteDir]));
-      normalized.voteDir = existing.voteDir;
-      normalized.comments = normalized.comments.map((c) => ({
-        ...c,
-        voteDir: prevVoteByCommentId.get(c.id) ?? c.voteDir,
-      }));
-      forum.posts[existingIdx] = normalized;
+      const isPlayerOwnedPost = String(existing.id || '').startsWith('fp_');
+
+      if (!rawDetail.isIncrementalPatch && !isPlayerOwnedPost) {
+        if (rawDetail.community) {
+          const rc = clampString(rawDetail.community, 64, '');
+          if (rc) existing.community = /^r\//i.test(rc) ? rc : `r/${rc.replace(/^\/+/, '')}`;
+        }
+        if (rawDetail.author) existing.author = clampString(rawDetail.author, 48, existing.author);
+        if (rawDetail.time) existing.time = clampString(rawDetail.time, 32, existing.time);
+        if (rawDetail.votes && String(rawDetail.votes) !== '0') {
+          existing.votes = clampString(String(rawDetail.votes), 24, existing.votes);
+        }
+        if (rawDetail.title && rawDetail.title.length >= existing.title.length) {
+          existing.title = clampString(rawDetail.title, 400, existing.title);
+        }
+      } else if (isPlayerOwnedPost && rawDetail.votes && String(rawDetail.votes) !== '0' && String(rawDetail.votes) !== '1') {
+        existing.votes = clampString(String(rawDetail.votes), 24, existing.votes);
+      }
+
+      const incomingBody = clampString(rawDetail.body, 4000, '');
+      if (incomingBody) {
+        if (!existing.body) {
+          existing.body = incomingBody;
+        } else if (!isPlayerOwnedPost && incomingBody.length > existing.body.length) {
+          existing.body = incomingBody;
+        }
+      }
+
+      // Incrementally merge incoming comments into `existing.comments`:
+      // - Topological parent-first resolution ensures out-of-order batches (child reply emitted BEFORE
+      //   its in-batch parent comment) resolve the parent's re-keyed/deduplicated ID FIRST, so replies
+      //   never attach under an unrelated old comment when IDs collide.
+      // - Same-author new comments reusing an old generic ID (e.g. `c1`) NEVER overwrite or drop the
+      //   old comment; only genuine echoes (same author + same original body + matching resolved parent,
+      //   or echoed player `fc_` comment) deduplicate in-place.
+      const incomingRawComments = Array.isArray(rawDetail.comments) ? rawDetail.comments : [];
+      const mergedComments = [...existing.comments];
+      const existingById = new Map(mergedComments.map((c) => [c.id, c]));
+      const existingByAuthorBody = new Map();
+      const registerCommentSig = (c) => {
+        const key = `${normForumAuthorKey(c.author)}::${normForumBodyKey(c.body)}`;
+        const bucket = existingByAuthorBody.get(key);
+        if (bucket) {
+          bucket.push(c);
+        } else {
+          existingByAuthorBody.set(key, [c]);
+        }
+      };
+      for (const c of mergedComments) {
+        registerCommentSig(c);
+      }
+      const findEchoMatch = (author, resolvedParent, body) => {
+        const key = `${normForumAuthorKey(author)}::${normForumBodyKey(body)}`;
+        const bucket = existingByAuthorBody.get(key);
+        if (!bucket || bucket.length === 0) return null;
+        const targetParent = resolvedParent || null;
+        for (const cand of bucket) {
+          if ((cand.parent || null) === targetParent) return cand;
+        }
+        for (const cand of bucket) {
+          if (String(cand.id || '').startsWith('fc_')) return cand;
+        }
+        return null;
+      };
+
+      const staged = [];
+      const incomingByOrigId = new Map();
+      for (let ci = 0; ci < incomingRawComments.length; ci += 1) {
+        const normC = normalizeForumComment(incomingRawComments[ci], mergedComments.length + ci);
+        if (!normC) continue;
+        const item = {
+          origId: normC.id,
+          rawParent: normC.parent || null,
+          comment: normC,
+          isEcho: false,
+        };
+        staged.push(item);
+        if (!incomingByOrigId.has(item.origId)) {
+          incomingByOrigId.set(item.origId, item);
+        }
+      }
+
+      const reservedBatchOrigIds = new Set(incomingByOrigId.keys());
+      const allocatedIds = new Set(existingById.keys());
+      const batchIdAlias = new Map();
+      const itemState = new Map(); // 0 = unvisited, 1 = visiting, 2 = resolved
+
+      const allocateCollisionFreeId = (baseId) => {
+        let suffix = 2;
+        let candidateId;
+        do {
+          const ending = `_${suffix}`;
+          candidateId = baseId.slice(0, MAX_FORUM_COMMENT_ID_LENGTH - ending.length) + ending;
+          suffix += 1;
+        } while (allocatedIds.has(candidateId) || reservedBatchOrigIds.has(candidateId));
+        allocatedIds.add(candidateId);
+        return candidateId;
+      };
+
+      const setCanonicalBatchAlias = (item, resolvedId) => {
+        if (incomingByOrigId.get(item.origId) === item) {
+          batchIdAlias.set(item.origId, resolvedId);
+        }
+      };
+
+      const resolveStagedItem = (item) => {
+        const st = itemState.get(item) || 0;
+        if (st === 2) return;
+        if (st === 1) {
+          item.rawParent = null;
+          return;
+        }
+        itemState.set(item, 1);
+
+        let resolvedParent = item.rawParent;
+        if (resolvedParent && incomingByOrigId.has(resolvedParent)) {
+          const parentItem = incomingByOrigId.get(resolvedParent);
+          if (parentItem && parentItem !== item && (itemState.get(parentItem) || 0) !== 1) {
+            resolveStagedItem(parentItem);
+            if (batchIdAlias.has(resolvedParent)) {
+              resolvedParent = batchIdAlias.get(resolvedParent);
+            }
+          } else {
+            resolvedParent = null;
+          }
+        } else if (resolvedParent && batchIdAlias.has(resolvedParent)) {
+          resolvedParent = batchIdAlias.get(resolvedParent);
+        }
+
+        const normC = item.comment;
+        const origIncomingId = item.origId;
+        normC.parent = resolvedParent || null;
+
+        // 1) Genuine echo check (same author + same original body + matching resolved parent, or player fc_ echo)
+        const sigMatch = findEchoMatch(normC.author, normC.parent, normC.body);
+        if (sigMatch) {
+          setCanonicalBatchAlias(item, sigMatch.id);
+          if (normC.votes && normC.votes !== '0' && normC.votes !== '1') {
+            sigMatch.votes = normC.votes;
+          }
+          if (normC.body.length > sigMatch.body.length && normC.body.includes('⟡') && !sigMatch.body.includes('⟡')) {
+            sigMatch.body = normC.body;
+          }
+          item.isEcho = true;
+          itemState.set(item, 2);
+          return;
+        }
+
+        // 2) New comment: NEVER overwrite an existing comment (even if by the same author!).
+        if (allocatedIds.has(origIncomingId)) {
+          const freshId = allocateCollisionFreeId(origIncomingId);
+          normC.id = freshId;
+          setCanonicalBatchAlias(item, freshId);
+        } else {
+          allocatedIds.add(origIncomingId);
+          setCanonicalBatchAlias(item, origIncomingId);
+        }
+
+        existingById.set(normC.id, normC);
+        registerCommentSig(normC);
+        item.isEcho = false;
+        itemState.set(item, 2);
+      };
+
+      for (const item of staged) {
+        resolveStagedItem(item);
+      }
+
+      let newlyAppendedCount = 0;
+      for (const item of staged) {
+        if (item.isEcho) continue;
+        mergedComments.push(item.comment);
+        newlyAppendedCount += 1;
+      }
+
+      existing.comments = mergedComments.slice(-MAX_FORUM_COMMENTS_PER_POST);
+      existing.commentsLoaded = true;
+
+      const prevNumCount = /^\d+$/.test(String(existing.commentCount || ''))
+        ? Number(existing.commentCount)
+        : 0;
+      const incomingNumCount = /^\d+$/.test(String(rawDetail.commentCount || ''))
+        ? Number(rawDetail.commentCount)
+        : 0;
+      if (prevNumCount > 0 || incomingNumCount > 0 || !existing.commentCount) {
+        existing.commentCount = String(
+          Math.max(prevNumCount + newlyAppendedCount, incomingNumCount, existing.comments.length)
+        );
+      } else if (rawDetail.commentCount) {
+        existing.commentCount = clampString(String(rawDetail.commentCount), 24, existing.commentCount);
+      }
+
+      updatedDetailPosts += 1;
+      if (options.selectDetailPost) {
+        forum.activePostId = existing.id;
+      }
     } else {
+      const normalized = normalizeForumPost({ ...rawDetail, commentsLoaded: true }, i);
+      if (!normalized) continue;
       forum.posts = [normalized, ...forum.posts].slice(0, MAX_FORUM_POSTS);
       addedPosts += 1;
-    }
-    updatedDetailPosts += 1;
-    if (options.selectDetailPost) {
-      forum.activePostId = normalized.id;
+      updatedDetailPosts += 1;
+      if (options.selectDetailPost) {
+        forum.activePostId = normalized.id;
+      }
     }
   }
 
@@ -2850,6 +3219,7 @@ export function appendPlayerForumReply(
   return {
     state: next,
     comment: deepClone(comment),
+    parentComment: parentComment ? deepClone(parentComment) : null,
     targetPost: deepClone(targetPost),
     targetAuthor,
   };
@@ -2901,6 +3271,7 @@ export function mergeFacebookUpdate(
 
   next.apps.facebook = res.state;
   next.apps.facebook.lastError = null;
+  backfillIncompleteProfilesCrossApp(next);
 
   if (cleanFingerprint && (res.applied || extracted.empty)) {
     next.processedFingerprints.push(cleanFingerprint);
@@ -2950,6 +3321,7 @@ export function updateFacebookRelationState(chatState, payload = {}) {
   const next = normalizeChatState(chatState);
   const res = applyFacebookRelationAction(next.apps.facebook, payload);
   next.apps.facebook = res.state;
+  backfillIncompleteProfilesCrossApp(next);
   return { state: next, person: res.person, previousRelation: res.previousRelation };
 }
 
@@ -3078,7 +3450,7 @@ export function mergeXUpdate(
   chatState,
   extracted,
   fingerprint = '',
-  { userName = '玩家' } = {}
+  { userName = '玩家', autoFollowAuthors = false, forceProtectedPosts = false } = {}
 ) {
   const next = normalizeChatState(chatState);
   if (!extracted || !extracted.found || !extracted.ok) {
@@ -3104,9 +3476,14 @@ export function mergeXUpdate(
     };
   }
 
-  const res = applyXPayload(next.apps.x, extracted, { userName });
+  const res = applyXPayload(next.apps.x, extracted, {
+    userName,
+    autoFollowAuthors,
+    forceProtectedPosts,
+  });
   next.apps.x = res.state;
   next.apps.x.lastError = null;
+  backfillIncompleteProfilesCrossApp(next);
 
   if (cleanFingerprint && (res.applied || extracted.empty)) {
     next.processedFingerprints.push(cleanFingerprint);
@@ -3164,6 +3541,7 @@ export function updatePlayerXFollow(chatState, payload = {}) {
   const next = normalizeChatState(chatState);
   const res = updateXFollowState(next.apps.x, payload);
   next.apps.x = res.state;
+  backfillIncompleteProfilesCrossApp(next);
   return { state: next, profile: res.profile };
 }
 
@@ -3452,6 +3830,7 @@ export function mergeContactsUpdate(
   });
   next.apps.contacts = res.state;
   next.apps.contacts.lastError = null;
+  backfillIncompleteProfilesCrossApp(next);
 
   if (cleanFingerprint && (res.applied || extracted.empty)) {
     next.processedFingerprints.push(cleanFingerprint);
@@ -3473,7 +3852,9 @@ export function saveManualContactEntry(chatState, entry = {}, { userName = '' } 
   const next = normalizeChatState(chatState);
   const res = upsertManualContact(next.apps.contacts, entry, { userName });
   next.apps.contacts = res.state;
-  return { state: next, item: res.item, created: res.created };
+  backfillIncompleteProfilesCrossApp(next);
+  const latestItem = res.item ? next.apps.contacts.items.find((it) => it.id === res.item.id) || res.item : null;
+  return { state: next, item: latestItem ? { ...latestItem } : null, created: res.created };
 }
 
 export function removeContactEntry(chatState, target, { userName = '' } = {}) {

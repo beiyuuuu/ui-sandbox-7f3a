@@ -707,6 +707,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function resetState() {
     local.view = 'feed';
+    local.feedScope = 'all';
+    local.manualFriendDraft = '';
     local.returnView = 'feed';
     local.navStack = [];
     local.profileId = '';
@@ -2117,13 +2119,21 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
             deliveryMode: 'silent_refresh',
           });
         } else {
-          emit('onRefreshFacebook', {
+          const payload = {
             kind: 'refresh',
             target: '',
             personId: '',
             postId: '',
             deliveryMode: 'silent_refresh',
-          });
+          };
+          if (local.view === 'feed' && local.feedScope === 'friends') {
+            payload.feedScope = 'friends';
+          }
+          const sq = local.searchOpen ? local.searchQuery.trim() : '';
+          if (sq) {
+            payload.searchQuery = sq;
+          }
+          emit('onRefreshFacebook', payload);
         }
       },
       'refresh',
@@ -2400,7 +2410,41 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
     main.appendChild(strip);
 
-    const feedPosts = state.feedIds.map((id) => findFacebookPost(state, id)).filter(Boolean);
+    const currentScope = local.feedScope === 'friends' ? 'friends' : 'all';
+    const scopeBar = makeEl(doc, 'div', 'st-cp-fb-feed-scope');
+    scopeBar.setAttribute('role', 'tablist');
+    scopeBar.setAttribute('aria-label', 'Feed filter');
+    for (const [scopeId, labelText] of [
+      ['all', 'All posts'],
+      ['friends', 'Friends only'],
+    ]) {
+      const pill = makeEl(
+        doc,
+        'button',
+        `st-cp-fb-scope-pill${currentScope === scopeId ? ' is-active' : ''}`,
+        labelText
+      );
+      pill.type = 'button';
+      pill.setAttribute('role', 'tab');
+      pill.setAttribute('aria-selected', String(currentScope === scopeId));
+      pill.addEventListener('click', () => {
+        if (local.feedScope !== scopeId) {
+          local.feedScope = scopeId;
+          rerenderSelf();
+        }
+      });
+      scopeBar.appendChild(pill);
+    }
+    main.appendChild(scopeBar);
+
+    const allFeedPosts = state.feedIds.map((id) => findFacebookPost(state, id)).filter(Boolean);
+    const feedPosts = currentScope === 'friends'
+      ? allFeedPosts.filter((post) => {
+          if (post.author === state.viewer.id) return true;
+          const owner = resolvePerson(state, post.author);
+          return post.audience === 'friends' || owner.friend === 'friends';
+        })
+      : allFeedPosts;
     appendFilteredPosts(doc, main, state, feedPosts, isGenerating);
     return main;
   }
@@ -2419,6 +2463,36 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function buildFriendsView(doc, state, isGenerating) {
     const main = makeEl(doc, 'main', 'st-cp-fb-friends-page');
     appendStatusBanners(doc, main, state, isGenerating);
+
+    const manualForm = makeEl(doc, 'form', 'st-cp-fb-add-friend-bar');
+    const manualInput = makeEl(doc, 'input', 'st-cp-fb-add-friend-input');
+    manualInput.type = 'text';
+    manualInput.maxLength = 60;
+    manualInput.placeholder = '只填名字直接加为好友（下次刷新自动补全职业与简介）…';
+    manualInput.setAttribute('aria-label', '输入名字手动加好友');
+    manualInput.setAttribute('data-fb-focus', 'manual-friend-input');
+    manualInput.value = local.manualFriendDraft || '';
+    const manualBtn = makeEl(doc, 'button', 'st-cp-fb-primary-button st-cp-fb-add-friend-btn', '+ 加好友');
+    manualBtn.type = 'submit';
+    manualBtn.disabled = !str(manualInput.value).trim();
+    manualInput.addEventListener('input', () => {
+      local.manualFriendDraft = manualInput.value;
+      manualBtn.disabled = !str(manualInput.value).trim();
+    });
+    manualForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = str(local.manualFriendDraft).trim();
+      if (!val) return;
+      local.manualFriendDraft = '';
+      emit('onUpdateFacebookRelation', {
+        name: val,
+        action: 'add_manual_friend',
+        deliveryMode: 'local',
+      });
+    });
+    manualForm.appendChild(manualInput);
+    manualForm.appendChild(manualBtn);
+    main.appendChild(manualForm);
 
     const query = local.searchQuery.trim().toLowerCase();
     const filterPeople = (list) =>
@@ -3228,6 +3302,49 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           composer.extras[composer.activeExtra] = extraInput.value;
         });
         body.appendChild(extraInput);
+
+        if (composer.activeExtra === 'taggedPeople') {
+          const fbPeopleNames = [];
+          const seenFbPpl = new Set();
+          const addFbCandidate = (n) => {
+            const clean = str(n).trim();
+            if (!clean || clean.toLowerCase() === str(state.viewer.name).trim().toLowerCase()) return;
+            const k = clean.toLowerCase();
+            if (seenFbPpl.has(k)) return;
+            seenFbPpl.add(k);
+            fbPeopleNames.push(clean);
+          };
+          for (const p of state.people) {
+            if (p && p.id !== state.viewer.id) addFbCandidate(p.name);
+          }
+          for (const n of (Array.isArray(lastVm?.knownContacts) ? lastVm.knownContacts : [])) {
+            addFbCandidate(n);
+          }
+          if (fbPeopleNames.length > 0) {
+            const quickRow = makeEl(doc, 'div', 'st-cp-fb-people-quick');
+            for (const pName of fbPeopleNames.slice(0, 8)) {
+              const curVal = str(composer.extras.taggedPeople);
+              const curParts = curVal.split(/[,，、]/).map((s) => s.trim()).filter(Boolean);
+              const isTagged = curParts.some((s) => s.toLowerCase() === pName.toLowerCase());
+              const pChip = makeEl(
+                doc,
+                'button',
+                `st-cp-fb-scope-pill${isTagged ? ' is-active' : ''}`,
+                `@${pName}`
+              );
+              pChip.type = 'button';
+              pChip.addEventListener('click', () => {
+                const nextParts = isTagged
+                  ? curParts.filter((s) => s.toLowerCase() !== pName.toLowerCase())
+                  : [...curParts, pName];
+                composer.extras.taggedPeople = nextParts.join('、');
+                rerenderSelf();
+              });
+              quickRow.appendChild(pChip);
+            }
+            body.appendChild(quickRow);
+          }
+        }
       }
     }
 
@@ -3828,7 +3945,11 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       const shouldRefresh = distance >= 72;
       reset();
       if (shouldRefresh) {
-        emit('onRefreshFacebook', { kind: 'refresh', deliveryMode: 'silent_refresh' });
+        const payload = { kind: 'refresh', deliveryMode: 'silent_refresh' };
+        if (local.feedScope === 'friends') payload.feedScope = 'friends';
+        const sq = local.searchOpen ? local.searchQuery.trim() : '';
+        if (sq) payload.searchQuery = sq;
+        emit('onRefreshFacebook', payload);
       }
     });
 

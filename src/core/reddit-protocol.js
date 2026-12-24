@@ -278,11 +278,58 @@ export function parseRedditHomeBlock(rawBlock) {
   }
 }
 
+function validateIncrementalRedditComments(commentRows, knownParents) {
+  const byId = new Map();
+  for (const row of commentRows) {
+    const id = String(row?.id ?? '').trim();
+    const body = String(row?.body ?? '').trim();
+    if (!id || !body) {
+      throw new Error('A comment needs an ID and content.');
+    }
+    if (byId.has(id)) {
+      throw new Error(`Duplicate comment ID: ${id}`);
+    }
+    if (row.parent && row.parent === id) {
+      throw new Error(`Circular comment thread at: ${id}`);
+    }
+    byId.set(id, row);
+  }
+  // Follow ALL in-block parent edges (both forward and backward) so 2-comment mutual cycles
+  // (`c1 -> c2` & `c2 -> c1`) and N-comment cycles are strictly rejected, while external
+  // cached parent IDs (not present in `byId`) terminate cleanly.
+  const visitState = new Map();
+  for (const row of commentRows) {
+    if (visitState.get(row.id) === 2) continue;
+    const path = [];
+    let cur = row;
+    while (cur) {
+      const st = visitState.get(cur.id) || 0;
+      if (st === 2) break;
+      if (st === 1) {
+        throw new Error(`Circular comment thread at: ${cur.id}`);
+      }
+      visitState.set(cur.id, 1);
+      path.push(cur);
+      if (!cur.parent) break;
+      if (!byId.has(cur.parent)) {
+        if (knownParents && !knownParents.has(cur.parent)) {
+          throw new Error(`Unknown parent comment: ${cur.parent}`);
+        }
+        break;
+      }
+      cur = byId.get(cur.parent) || null;
+    }
+    for (const visited of path) visitState.set(visited.id, 2);
+  }
+}
+
 /**
  * Parses a single `<reddit_post>` body (with or without outer tags).
- * Rejects circular parent references, unknown parents, duplicate IDs, and missing/multiple posts.
+ * Supports BOTH full `<reddit_post>` blocks (1 `P|` + optional `B|` + `C|`) AND
+ * incremental comment-only `<reddit_post>` blocks (0 `P|` rows + 1+ `C|` rows, or
+ * `C|` rows whose `parent` references an already-cached local comment ID).
  */
-export function parseRedditPostBlock(rawBlock) {
+export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '', bindToTargetPost = false } = {}) {
   try {
     let content = String(rawBlock ?? '');
     const boundary = content.match(/^\s*<reddit_post>([\s\S]*?)<\/reddit_post>\s*$/i);
@@ -291,11 +338,15 @@ export function parseRedditPostBlock(rawBlock) {
     const posts = [];
     const bodies = new Map();
     const commentRows = [];
+    let explicitPostIdHint = '';
 
     for (const rawLine of content.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (line.startsWith('P|')) {
+      if (line.startsWith('POST|')) {
+        const [, hintedId] = splitRow(line, 2);
+        if (hintedId) explicitPostIdHint = hintedId;
+      } else if (line.startsWith('P|')) {
         const [, id, community, author, time, votes, commentCount, title] = splitRow(line, 8);
         posts.push({
           id,
@@ -309,6 +360,7 @@ export function parseRedditPostBlock(rawBlock) {
           body: '',
           commentsLoaded: true,
           comments: [],
+          isIncrementalPatch: false,
         });
       } else if (line.startsWith('B|')) {
         const [, postId, body] = splitRow(line, 3);
@@ -327,17 +379,53 @@ export function parseRedditPostBlock(rawBlock) {
       }
     }
 
-    if (posts.length !== 1) {
-      throw new Error('A Reddit detail needs exactly one post.');
+    if (posts.length > 1) {
+      throw new Error('A Reddit detail can contain at most one post.');
     }
-    const post = posts[0];
-    if (!post.id || !post.community || !post.title) {
-      throw new Error('The post needs an ID, community and title.');
-    }
-    post.body = bodies.get(post.id) || '';
 
-    // Validate comment integrity & cycle safety strictly.
-    const commentTree = buildRedditCommentTree(commentRows, { strict: true });
+    let post = null;
+    if (posts.length === 1) {
+      post = posts[0];
+      if (!post.id) {
+        throw new Error('The post needs an ID.');
+      }
+      if ((!post.community || !post.title) && commentRows.length === 0 && !bodies.has(post.id)) {
+        throw new Error('The post needs an ID, community and title.');
+      }
+      if (!post.community || !post.title) {
+        post.isIncrementalPatch = true;
+      }
+      post.body = bodies.get(post.id) || '';
+    } else if (commentRows.length > 0 || bodies.size === 1) {
+      const inferredId = explicitPostIdHint || (bodies.size === 1 ? [...bodies.keys()][0] : '');
+      post = {
+        id: inferredId,
+        community: '',
+        author: '',
+        time: '',
+        votes: '',
+        voteDir: 0,
+        commentCount: '',
+        title: '',
+        body: inferredId ? (bodies.get(inferredId) || '') : '',
+        commentsLoaded: true,
+        comments: [],
+        isIncrementalPatch: true,
+      };
+    } else {
+      throw new Error('A Reddit detail needs a post or incremental comments.');
+    }
+
+    const cached = Array.isArray(cachedPosts) ? cachedPosts : [];
+    const cachedPost = cached.find((item) => item.id === post.id)
+      || ((!post.id || post.isIncrementalPatch || bindToTargetPost)
+        ? cached.find((item) => item.id === targetPostId)
+        : null);
+    const knownParents = post.isIncrementalPatch && !Array.isArray(cachedPosts)
+      ? null
+      : new Set((cachedPost?.comments || []).map((comment) => comment.id));
+    validateIncrementalRedditComments(commentRows, knownParents);
+    const commentTree = buildRedditCommentTree(commentRows, { strict: false });
     post.comments = commentRows;
 
     return { ok: true, post, commentTree, error: null };
@@ -362,7 +450,7 @@ export function parseRedditPostBlock(rawBlock) {
  * - `posts`: Array<Post> (each with `commentsLoaded: true` and flat `comments`)
  * - `error`: error string when all matched blocks failed, else null
  */
-export function extractRedditPayload(rawText) {
+export function extractRedditPayload(rawText, options = {}) {
   if (typeof rawText !== 'string' || rawText.trim() === '') {
     return { found: false, ok: false, homes: [], posts: [], error: null };
   }
@@ -403,8 +491,9 @@ export function extractRedditPayload(rawText) {
     }
   }
 
+  const detailOptions = rawPosts.length === 1 ? options : { cachedPosts: options.cachedPosts };
   for (const rawPost of rawPosts) {
-    const parsed = parseRedditPostBlock(rawPost);
+    const parsed = parseRedditPostBlock(rawPost, detailOptions);
     if (parsed.ok && parsed.post) {
       posts.push(parsed.post);
     } else {
@@ -693,16 +782,25 @@ export function buildStandaloneRedditPrompt({
         'B|post_id|Post preview body [Photo: visual detail]⟡中文正文翻译 [Photo: 中文画面描述]⟡',
         '</reddit_home>'
       );
+    } else if (actionType === 'reply') {
+      systemLines.push(
+        '严格遵守 <reddit_post> v2 增量回帖格式（仅输出新增的 7 列 C| 楼中楼回复，无需重抄原帖 B| 或旧楼层）：',
+        '<reddit_post>',
+        'C|r1|被回复评论id|u/replier1|just now|28|Direct reply to player⟡针对玩家回复的跟评译文⟡',
+        'C|r2|r1|u/replier2|just now|9|Nested follow-up⟡顺着接话的楼中楼译文⟡',
+        '</reddit_post>',
+        '顶级评论 parent 写 -，楼中楼 parent 可直接写上方已存在的评论 id（如玩家刚发的 fc_...）或本块新增的评论 id，禁止循环引用。'
+      );
     } else {
       systemLines.push(
-        '严格遵守 <reddit_post> v2 协议格式（恰好 1 行 P|、1 行 B| 与多行 7 列 C| 楼中楼评论）：',
+        '严格遵守 <reddit_post> v2 协议格式（1 行 P|、1 行 B| 与多行 7 列 C| 楼中楼评论）：',
         '<reddit_post>',
         'P|post_id|r/Community|u/author|2h|1.2k|186|English Title⟡中文标题翻译⟡',
         'B|post_id|Full post body⟡中文正文翻译⟡',
         'C|c1|-|u/commenter1|1h|320|Comment body⟡中文翻译⟡',
         'C|c2|c1|u/commenter2|35m|94|Nested reply⟡楼中楼翻译⟡',
         '</reddit_post>',
-        '顶级评论 parent 写 -，楼中楼 parent 写已存在的上级评论 id，绝不出现未知 parent 或循环引用。'
+        '顶级评论 parent 写 -，楼中楼 parent 写已存在的上级评论 id，绝不出现循环引用。'
       );
     }
   }
@@ -711,15 +809,52 @@ export function buildStandaloneRedditPrompt({
     systemLines.push('\n【挂载的匿名论坛世界书规则】\n' + String(worldbookText).trim());
   }
 
+  const lastBatchRedditBlacklist =
+    actionType === 'refresh_home' && posts.length > 0
+      ? [
+          '【上一轮刚刷出过的帖子 · 防撞车黑名单（严禁重复相同标题、相同事件切角或换皮复读，本轮必须换全新话题切面或推进新进展！）】',
+          ...posts.slice(0, 6).map((p) => {
+            const origTitle = clampString(splitRedditTranslation(p.title || '').original, 84);
+            const origBody = clampString(oneLine(splitRedditTranslation(p.body || '').original), 72);
+            return `- [${p.community}] ${p.author}：《${origTitle}》${origBody ? `（${origBody}）` : ''}`;
+          }),
+        ].join('\n')
+      : '';
+
   const taskLines = [];
   if (actionType === 'refresh_home') {
     const targetCommunity = clampString(act.community, 64, '');
-    taskLines.push(
-      targetCommunity
-        ? `【本次触发：玩家在 Reddit 刷新了 ${targetCommunity} 版块首页】`
-        : '【本次触发：玩家刷新了 Reddit 匿名论坛首页】',
-      '请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的 r/... 社区版块，输出 3–5 条风格鲜明、立场多元的 Reddit 帖子（P| 与 B| 成对出现，post_id 唯一且不与已有重复），混排圈层热议、树洞吐槽、日常求助与背景奇闻。'
-    );
+    const targetQuery = clampString(act.query, 96, '');
+    const homeTab = clampString(act.tab, 24, 'for_you').toLowerCase();
+    const joinedList = (Array.isArray(act.joinedCommunities) ? act.joinedCommunities : state.joinedCommunities || [])
+      .map((c) => clampString(c, 64, ''))
+      .filter(Boolean);
+
+    if (targetCommunity) {
+      taskLines.push(
+        `【本次触发：玩家在 Reddit 定向刷新了指定版块 ${targetCommunity}】`,
+        `请严格在 ${targetCommunity} 版块内输出 5–7 条风格鲜明、立场多元的 Reddit 新帖（所有 P| 行的第 3 列版块名必须填 ${targetCommunity}，P| 与 B| 成对出现，post_id 唯一且不与已有重复）。`
+      );
+    } else if (targetQuery) {
+      const scopeHint = homeTab === 'following' && joinedList.length > 0
+        ? `（版块严格限定在已关注频道：${joinedList.join('、')}）`
+        : '';
+      taskLines.push(
+        `【本次触发：玩家在 Reddit 按关键词「${targetQuery}」定向搜索刷帖${scopeHint}】`,
+        `请围绕主题/关键词「${targetQuery}」${scopeHint}输出 5–7 条不同版块角度的 Reddit 新帖（注意：每条帖子的标题或正文必须自然包含「${targetQuery}」字样以便匹配当前搜索过滤视图！P| 与 B| 成对出现，post_id 唯一）。`
+      );
+    } else if (homeTab === 'following' && joinedList.length > 0) {
+      taskLines.push(
+        `【本次触发：玩家切在 Reddit「Following（已关注频道）」定向刷新】`,
+        `玩家当前已 Join 关注的频道清单：${joinedList.join('、')}`,
+        `请严格从上述【已关注频道清单】（${joinedList.join(' / ')}）中挑选版块，输出 5–7 条崭新的 Reddit 帖子（P| 行第 3 列版块名必须 100% 属于上述已关注频道，绝不编造未关注的陌生版块以免在 Following 页被隐藏；P| 与 B| 成对出现，post_id 唯一）。`
+      );
+    } else {
+      taskLines.push(
+        '【本次触发：玩家刷新了 Reddit 匿名论坛首页（For You）】',
+        '请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的多元 r/... 社区版块，输出 5–7 条风格鲜明、立场各异的 Reddit 帖子（P| 与 B| 成对出现，post_id 唯一且不与已有重复），混排圈层热议、疑似熟人匿名树洞、日常奇葩求助与行业背景贴。'
+      );
+    }
   } else if (actionType === 'open_post') {
     const targetPost = isPlainObject(act.post)
       ? act.post
@@ -730,50 +865,104 @@ export function buildStandaloneRedditPrompt({
         `帖子标题：${targetPost.title}`,
         `发帖人：${targetPost.author} · 时间：${targetPost.time} · 赞：${targetPost.votes} · 评论数：${targetPost.commentCount}`,
         targetPost.body ? `已有正文：${targetPost.body}` : '',
-        '请在 <reddit_post> 中保留该帖子的 id、版块与发帖人，补全完整正文，并生成 6–10 条有真实 Reddit 社区氛围的多层嵌套评论（至少 2–3 层楼中楼，可含 OP 亲自下场回复）。'
+        '请在 <reddit_post> 中保留该帖子的 id、版块与发帖人，补全饱满的完整正文，并生成 9–14 条有真实 Reddit 社区氛围的多层嵌套评论（至少 2–3 层分叉楼中楼，可含 OP 亲自下场回复与负赞争议反杀）。'
       );
     } else {
       taskLines.push(
         `【本次触发：玩家点开了帖子 ${clampString(act.postId, 48, 'p_detail')}】`,
-        '请生成该帖子的完整正文与 6–10 条多层嵌套楼中楼评论。'
+        '请生成该帖子的完整正文与 9–14 条多层嵌套楼中楼评论。'
       );
     }
   } else if (actionType === 'create_post') {
-    const community = clampString(act.community, 64, 'r/CasualConversation') || 'r/CasualConversation';
-    const title = clampString(act.title, 240, 'Untitled thread');
-    const body = clampString(act.body, 1200, '');
+    const targetPost = isPlainObject(act.post)
+      ? act.post
+      : (act.postId ? posts.find((p) => p && p.id === act.postId) : null);
+    const existingPostId = clampString(act.postId || targetPost?.id || '', 64, '');
+    const community = clampString(act.community || targetPost?.community, 64, 'r/CasualConversation') || 'r/CasualConversation';
+    const title = clampString(act.title || targetPost?.title, 400, 'Untitled thread');
+    const body = clampString(act.body ?? targetPost?.body ?? '', 3200, '');
     taskLines.push(
       `【本次触发：玩家以论坛网名（${userHandle}）在 ${community} 发布了新帖】`,
+      existingPostId ? `已入库帖子 ID（P| 与 B| 行请直接复用此 post_id）：${existingPostId}` : '',
       `新帖标题：${title}`,
-      body ? `新帖正文：${body}` : '新帖正文：（无正文，仅标题）',
-      `请输出一个 <reddit_post> 块，P| 行使用新生成的唯一 post_id、版块 ${community}、作者 ${userHandle}、时间 just now，保留玩家标题与正文（若为中文可保留或附自然双语），并生成 4–8 条社区网友第一时间涌入的多层楼中楼回复（C|，网友仅看得到匿名网名 ${userHandle}，严禁开天眼认出线下真名）。`
+      body ? `新帖完整正文：${body}` : '新帖正文：（无正文，仅标题）',
+      `请输出 <reddit_post> 块：${existingPostId ? `P| 行直接复用 post_id=${existingPostId}` : 'P| 行使用唯一 post_id'}、版块 ${community}、作者 ${userHandle}，保留玩家原帖，并生成 4–8 条社区网友第一时间涌入的多层楼中楼回复（C|，网友仅看得到匿名网名 ${userHandle}，严禁开天眼认出线下真名）。`
     );
   } else if (actionType === 'reply') {
     const targetPost = isPlainObject(act.post)
       ? act.post
       : posts.find((p) => p && p.id === act.postId) || null;
+    const resolvedPostId = targetPost?.id || clampString(act.postId, 64, '') || 'p_detail';
     const parentId = act.parentCommentId && String(act.parentCommentId).trim() !== '-'
       ? String(act.parentCommentId).trim()
       : null;
-    const replyContent = clampString(act.content, 600, '');
+    const replyContent = clampString(act.content, 1200, '');
+    const allComments = Array.isArray(targetPost?.comments) ? targetPost.comments : [];
+    const byCommentId = new Map(allComments.filter(Boolean).map((c) => [c.id, c]));
 
-    const existingComments = Array.isArray(targetPost?.comments)
-      ? targetPost.comments
-          .slice(-16)
-          .map((c) => `C|${c.id}|${c.parent || '-'}|${c.author}|${c.time}|${c.votes}|${oneLine(c.body).slice(0, 160)}`)
+    // Locate the player's already-saved reply comment (`fc_...`) so AI replies directly to it without duplicating it
+    let playerComment = act.replyCommentId ? byCommentId.get(String(act.replyCommentId).trim()) : null;
+    if (!playerComment && allComments.length > 0) {
+      const lastC = allComments[allComments.length - 1];
+      if (lastC && isRedditPlayerAuthor(lastC.author, userName, lastC.id, state.playerHandle)) {
+        playerComment = lastC;
+      }
+    }
+    const playerReplyId = playerComment?.id || clampString(act.replyCommentId, 64, '');
+
+    // Reconstruct the full ancestor chain up to root for `parentId` so target context is NEVER sliced off!
+    const ancestorChain = [];
+    const ancestorIds = new Set();
+    let cursor = parentId ? byCommentId.get(parentId) : null;
+    while (cursor && !ancestorIds.has(cursor.id) && ancestorChain.length < 12) {
+      ancestorIds.add(cursor.id);
+      ancestorChain.unshift(cursor);
+      cursor = cursor.parent ? byCommentId.get(cursor.parent) : null;
+    }
+    const parentComment = parentId ? byCommentId.get(parentId) || null : null;
+
+    // Select context comments: always guarantee ancestorChain + top root comments + latest comments (up to 22 total)
+    const contextSet = new Set();
+    const contextList = [];
+    const pushCtx = (c) => {
+      if (!c || !c.id || contextSet.has(c.id)) return;
+      contextSet.add(c.id);
+      contextList.push(c);
+    };
+    for (const ac of ancestorChain) pushCtx(ac);
+    for (const c of allComments.slice(0, 4)) pushCtx(c);
+    for (const c of allComments.slice(-16)) pushCtx(c);
+    if (playerComment) pushCtx(playerComment);
+
+    const existingCommentsText = contextList
+      .map((c) => `C|${c.id}|${c.parent || '-'}|${c.author}|${c.time}|${c.votes}|${oneLine(c.body).slice(0, 280)}`)
+      .join('\n');
+
+    const ancestorChainText = ancestorChain.length > 1
+      ? ancestorChain
+          .slice(0, -1)
+          .map((c) => `  ↳ [${c.id}] ${c.author}：「${clampString(oneLine(c.body), 240)}」`)
           .join('\n')
       : '';
 
     taskLines.push(
-      `【本次触发：玩家（${userHandle}）在帖子 ${targetPost?.id || act.postId || ''} 中发表了回复】`,
-      targetPost ? `原帖：${targetPost.community} · ${targetPost.author} · ${targetPost.title}` : '',
-      targetPost?.body ? `原帖正文：${clampString(targetPost.body, 320)}` : '',
-      existingComments ? `已有评论楼层：\n${existingComments}` : '',
-      parentId
-        ? `玩家回复目标：评论 ${parentId}`
-        : '玩家回复目标：直接回复原帖（parent 填 -）',
-      `玩家回复内容：${replyContent}`,
-      '请输出更新后的完整 <reddit_post> 块：保留原帖与已有楼层，加入玩家这条回复（分配新唯一评论 id），并在其下方生成 2–5 条网友或 OP 的真实互动跟评。'
+      `【本次触发：玩家（${userHandle}）在帖子 ${resolvedPostId} 中发表了回复】`,
+      targetPost ? `原帖信息：[${targetPost.id}] ${targetPost.community} · 发帖人 OP=${targetPost.author}（赞 ${targetPost.votes}）` : '',
+      targetPost ? `原帖标题：${targetPost.title}` : '',
+      targetPost?.body ? `原帖完整正文：\n${clampString(targetPost.body, 3200)}` : '原帖完整正文：（仅标题无正文）',
+      ancestorChainText ? `【被回复楼层的上文脉络】\n${ancestorChainText}` : '',
+      parentComment
+        ? `【被玩家直接回复的目标评论】ID=${parentComment.id}｜作者=${parentComment.author}（赞 ${parentComment.votes}）：\n「${clampString(parentComment.body, 800)}」`
+        : parentId
+          ? `【玩家回复目标】评论 ID=${parentId}`
+          : `【玩家回复目标】直接回复楼主（${targetPost?.author || 'OP'}）的原帖（parent=-）`,
+      playerReplyId
+        ? `【玩家刚发出的回复（已入库，ID=${playerReplyId}，切勿重复抄写）】作者=${userHandle}｜parent=${parentId || '-'}：\n「${playerComment?.body || replyContent}」`
+        : `【玩家刚发出的回复】作者=${userHandle}｜parent=${parentId || '-'}：\n「${replyContent}」`,
+      existingCommentsText ? `【当前帖子相关楼层参考（已入库，无需重抄）】\n${existingCommentsText}` : '',
+      playerReplyId
+        ? `请以【增量方式】输出 <reddit_post> 块：严禁重抄原帖 B| 正文与上方已入库的旧评论/玩家回复！只需输出 4–7 条新生成的 C| 互动回复（直接将回复玩家的评论第 3 列 parent 填为 ${playerReplyId}，让被回复者${parentComment ? ` ${parentComment.author}、` : '、'}OP 或路人网友针对被回复原话与原帖内容展开真实互动盖楼；可选保留 1 行 P|${resolvedPostId}|... 或直接仅输出新增 C| 行）。`
+        : '请以【增量方式】输出 <reddit_post> 块：无需重抄旧评论，仅输出针对玩家回复新增的 4–7 条 C| 楼中楼互动回复。'
     );
   }
 
@@ -791,6 +980,7 @@ export function buildStandaloneRedditPrompt({
     `核心角色：${charName}；玩家真名：${userName}；玩家当前匿名论坛网名：${userHandle}（论坛网友仅能看见 ${userHandle}，严禁无故掉马）`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前匿名论坛状态摘要：\n${summaryLines}`,
+    lastBatchRedditBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),
   ]

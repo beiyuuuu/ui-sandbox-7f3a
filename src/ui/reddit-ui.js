@@ -999,8 +999,19 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     refreshBtn.appendChild(createSvgIcon(doc, 'refresh', 18, 2));
     refreshBtn.addEventListener('click', () => {
       const q = local.homeSearch.trim();
-      const matchedCommunity = /^r\/[A-Za-z0-9_]+$/i.test(q) ? q : undefined;
-      emit('onRefreshForumHome', matchedCommunity ? { community: matchedCommunity } : {});
+      const matchedCommunity = /^r\/[A-Za-z0-9_]+$/i.test(q) ? q : '';
+      const activeHomeTab = local.tabOverride || forum.tab || 'for_you';
+      const payload = {};
+      if (activeHomeTab === 'following') {
+        payload.tab = 'following';
+        payload.joinedCommunities = forum.joinedCommunities;
+      }
+      if (matchedCommunity) {
+        payload.community = matchedCommunity;
+      } else if (q) {
+        payload.query = q;
+      }
+      emit('onRefreshForumHome', payload);
     });
 
     const closeBtn = makeEl(doc, 'button', 'st-cp-rd-iconbtn');
@@ -1087,7 +1098,39 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
           msg = '已加入的版块暂无帖子，可以先切回 For You 或点击帖子右上角 Join。';
         }
         empty.appendChild(makeEl(doc, 'div', '', msg));
-        if (activeTab === 'following' && !local.homeSearch.trim()) {
+        const qTrim = local.homeSearch.trim();
+        if (qTrim) {
+          const matchedComm = /^r\/[A-Za-z0-9_]+$/i.test(qTrim) ? qTrim : '';
+          const searchRefreshBtn = makeEl(
+            doc,
+            'button',
+            'st-cp-rd-btn-primary',
+            matchedComm ? `刷新 ${matchedComm} 版块` : `按「${qTrim.slice(0, 18)}」定向刷帖`
+          );
+          searchRefreshBtn.type = 'button';
+          searchRefreshBtn.disabled = isGenerating;
+          searchRefreshBtn.addEventListener('click', () => {
+            emit('onRefreshForumHome', {
+              tab: activeTab,
+              community: matchedComm,
+              query: matchedComm ? '' : qTrim,
+              joinedCommunities: forum.joinedCommunities,
+            });
+          });
+          empty.appendChild(searchRefreshBtn);
+        } else if (activeTab === 'following') {
+          if (forum.joinedCommunities.length > 0) {
+            const followRefreshBtn = makeEl(doc, 'button', 'st-cp-rd-btn-primary', '刷一波已关注版块新帖');
+            followRefreshBtn.type = 'button';
+            followRefreshBtn.disabled = isGenerating;
+            followRefreshBtn.addEventListener('click', () => {
+              emit('onRefreshForumHome', {
+                tab: 'following',
+                joinedCommunities: forum.joinedCommunities,
+              });
+            });
+            empty.appendChild(followRefreshBtn);
+          }
           const switchBtn = makeEl(doc, 'button', 'st-cp-rd-btn-ghost', '去看看 For You');
           switchBtn.type = 'button';
           switchBtn.addEventListener('click', () => {

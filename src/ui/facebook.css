@@ -2857,6 +2857,68 @@
   overflow-wrap: anywhere;
 }
 
+#st-cyber-phone-root .st-cp-fb-feed-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--fb-card);
+  margin: 0 0 5px;
+}
+
+#st-cyber-phone-root .st-cp-fb-scope-pill {
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fb-pill-bg);
+  color: var(--fb-secondary);
+  font-size: 12.8px;
+  font-weight: 600;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-fb-scope-pill.is-active {
+  background: var(--fb-chip-active-bg);
+  color: var(--fb-chip-active-ink);
+}
+
+#st-cyber-phone-root .st-cp-fb-people-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0 4px;
+}
+
+#st-cyber-phone-root .st-cp-fb-add-friend-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  background: var(--fb-card);
+}
+
+#st-cyber-phone-root .st-cp-fb-add-friend-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--fb-pill-bg);
+  color: var(--fb-ink);
+  font-size: 12.8px;
+}
+
+#st-cyber-phone-root .st-cp-fb-add-friend-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+
 /* ---------- 动画 ---------- */
 @keyframes st-cp-fb-spin {
   from { transform: rotate(0deg); }

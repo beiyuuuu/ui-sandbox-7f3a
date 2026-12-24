@@ -944,16 +944,20 @@ export function applyWeChatPayload(
     const replyTargetRaw = cleanText(fields.target, 48, '');
     const target =
       replyTargetRaw === '-' || replyTargetRaw === '无' ? '' : replyTargetRaw;
-    const commentId =
+    const exactDuplicate = targetMoment.comments.some(
+      (c) => c.author === author && c.target === target && c.content === content
+    );
+    if (exactDuplicate) continue;
+
+    let commentId =
       cleanText(fields.id, 80, '') ||
       makeRuntimeId('wxc', `${targetMoment.id}|${author}|${target}|${content}`);
-
-    const duplicate = targetMoment.comments.some(
-      (c) =>
-        c.id === commentId ||
-        (c.author === author && c.target === target && c.content === content)
-    );
-    if (duplicate) continue;
+    if (targetMoment.comments.some((c) => c.id === commentId)) {
+      commentId = makeRuntimeId(
+        'wxc',
+        `${targetMoment.id}|${author}|${target}|${content}|${targetMoment.comments.length}`
+      );
+    }
 
     targetMoment.comments.push({
       id: commentId,
@@ -1437,17 +1441,48 @@ export function buildStandaloneWeChatPrompt({
       `请针对玩家这条朋友圈（动态=${targetId}），输出 [点赞 | 动态=${targetId} | 用户=${host}, ...] 以及 3–5 条「${host}」与共同熟人好友第一时间赶来的 [评论 | 动态=${targetId} | ...]（包含好友起哄与回复互动），也可顺带让「${host}」发 1 条暗戳戳呼应的新 [动态 | ...]。`
     );
   } else if (kind === 'comment') {
+    const momentPhotos = targetMoment && Array.isArray(targetMoment.images) && targetMoment.images.length > 0
+      ? targetMoment.images.map((i) => i.caption).filter(Boolean).join('；')
+      : '';
+    const allComments = Array.isArray(targetMoment?.comments) ? targetMoment.comments : [];
+    const replyTargetName = cleanText(act.target, 48, '');
+    // Find the most recent comment authored by `replyTargetName` before the player's trailing comment
+    const priorComments = allComments.length > 0 && allComments[allComments.length - 1]?.author === player
+      ? allComments.slice(0, -1)
+      : allComments;
+    let quotedTargetComment = null;
+    if (replyTargetName) {
+      for (let i = priorComments.length - 1; i >= 0; i -= 1) {
+        if (priorComments[i]?.author === replyTargetName) {
+          quotedTargetComment = priorComments[i];
+          break;
+        }
+      }
+    }
+    const existingCommentsBlock = priorComments.length > 0
+      ? priorComments
+          .slice(-12)
+          .map((c) => `- ${c.author}${c.target ? ` 回复 ${c.target}` : ''}：${cleanText(c.content, 200, '')}`)
+          .join('\n')
+      : '';
+
     taskLines.push(
       `【本次触发：玩家「${player}」在朋友圈动态 [${targetId}] 下发表了评论】`,
-      targetMoment ? `原动态（${targetMoment.authorName}）：${targetMoment.text}` : '',
-      act.target ? `玩家回复对象：${act.target}` : '',
-      act.content || act.text ? `玩家评论内容：${act.content || act.text}` : '',
-      `请输出针对动态=${targetId} 的 2–4 条后续 [评论 | 动态=${targetId} | ...]（让动态作者或被回复对象自然接话互动）。`
+      targetMoment
+        ? `原动态（作者：${targetMoment.authorName}${targetMoment.location ? ` · 定位：${targetMoment.location}` : ''}）：${targetMoment.text || '（纯图片动态）'}`
+        : '',
+      momentPhotos ? `原动态配图画面：${momentPhotos}` : '',
+      existingCommentsBlock ? `该朋友圈此前已有评论：\n${existingCommentsBlock}` : '',
+      quotedTargetComment
+        ? `【被玩家回复的「${replyTargetName}」原话】：「${quotedTargetComment.content}」`
+        : (replyTargetName ? `玩家回复对象：${replyTargetName}` : '玩家回复对象：直接评论原动态'),
+      act.content || act.text ? `【玩家刚发出的评论】：「${act.content || act.text}」` : '',
+      `请以增量方式输出针对动态=${targetId} 的 2–4 条后续 [评论 | 动态=${targetId} | 作者=... | 回复=${player} | 内容=...]（让${replyTargetName ? `被回复的「${replyTargetName}」与` : ''}动态作者「${targetMoment?.authorName || host}」紧扣上文原话自然接话互动）。`
     );
   } else {
     taskLines.push(
       `【本次触发：玩家「${player}」打开并下拉刷新了微信朋友圈】`,
-      `请结合近期剧情与时间点，输出 2–4 条崭新的熟人圈 [动态 | ...]（包含「${host}」及工作/日常熟人的生活碎片、配图描述与共同好友点赞），并为每条动态配上 1–3 条鲜活有趣的熟人互怼/关心 [评论 | ...]。`
+      `请结合近期剧情与时间点，输出 4–6 条崭新的熟人圈 [动态 | ...]（包含「${host}」及工作/亲友/日常熟人的差异化生活碎片、九宫格随手拍画面与共同好友点赞），并为每条动态配上 2–4 条鲜活有趣的共同熟人互怼/接话 [评论 | ...]。`
     );
   }
 
@@ -1459,10 +1494,23 @@ export function buildStandaloneWeChatPrompt({
     );
   }
 
+  const lastBatchWeChatBlacklist =
+    kind === 'refresh' && state.moments.length > 0
+      ? [
+          '【上一轮刚刷出过的朋友圈 · 防撞车黑名单（严禁重复相同文案场景、雷同饮品/夜雨配图或换皮复读，本轮必须推进新时段生活切片或换新熟人登场！）】',
+          ...state.moments.slice(0, 6).map((m) => {
+            const orig = cleanText(splitWeChatTranslation(m.text).original, 72, '');
+            const imgs = m.images.length > 0 ? ` [图:${m.images.map((i) => cleanText(i.caption, 24, '')).join(';')}]` : '';
+            return `- ${m.authorName}：「${orig}」${imgs}`;
+          }),
+        ].join('\n')
+      : '';
+
   const userContent = [
     `核心角色：${host}；玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前微信朋友圈状态摘要：\n${summaryLines}`,
+    lastBatchWeChatBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),
   ]

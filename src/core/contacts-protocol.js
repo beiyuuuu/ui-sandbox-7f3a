@@ -805,28 +805,29 @@ export function applyContactsPayload(
     );
 
     if (existing) {
+      const isManual = existing.source === 'manual';
       let changed = false;
-      if (phone && phone !== existing.phone) {
+      if (phone && (!isManual || !existing.phone) && phone !== existing.phone) {
         existing.phone = phone;
         changed = true;
       }
       const handle = cleanText(raw.handle, 80, '');
-      if (handle && handle !== existing.handle) {
+      if (handle && (!isManual || !existing.handle) && handle !== existing.handle) {
         existing.handle = handle;
         changed = true;
       }
       const relation = cleanText(raw.relation, 80, '');
-      if (relation && relation !== existing.relation) {
+      if (relation && (!isManual || !existing.relation) && relation !== existing.relation) {
         existing.relation = relation;
         changed = true;
       }
       const company = cleanText(raw.company, 80, '');
-      if (company && company !== existing.company) {
+      if (company && (!isManual || !existing.company) && company !== existing.company) {
         existing.company = company;
         changed = true;
       }
       const note = cleanMultiline(raw.note, 500, '');
-      if (note && note !== existing.note) {
+      if (note && (!isManual || !existing.note) && note !== existing.note) {
         existing.note = note;
         changed = true;
       }
@@ -1143,13 +1144,32 @@ export function buildStandaloneContactsPrompt({
   }
 
   const needMyCard = !state.myCard.phone || !state.myCard.title;
+  const incompleteContacts = state.items.filter(
+    (it) => it && it.name && (!it.phone || !it.relation || !it.note || (!it.handle && !it.company))
+  );
+  const incompleteBlock = incompleteContacts.length > 0
+    ? [
+        '【待自动补全的空白名片（最高优先级：以下联系人由玩家仅输入姓名或部分信息手动添加，本次必须优先逐一输出完整的 [联系人 | 姓名=原名 | 电话=逼真手机号 | 账号=@专属社交账号 | 关系=与玩家的关系身份 | 单位=所属机构/公司/学校 | 备注=站在玩家视角的鲜活主观印象] 将所有空白项补齐！）】',
+        ...incompleteContacts.slice(0, 10).map((it) => {
+          const missing = [
+            !it.phone ? '缺电话' : '',
+            !it.handle ? '缺账号' : '',
+            !it.relation ? '缺关系' : '',
+            !it.company ? '缺单位' : '',
+            !it.note ? '缺备注' : '',
+          ].filter(Boolean).join('、');
+          return `- ${it.name}（${missing}）`;
+        }),
+      ].join('\n')
+    : '';
   const userContent = [
     `当前核心角色：${mainChar}；手机主人（玩家）：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前通讯录已有数据：\n${summary}`,
+    incompleteBlock,
     recentStory ? `近期剧情上下文：\n${recentStory}` : '',
     `【本次任务（reason=${cleanText(reason, 32, 'sync')}）】`,
-    `请结合近期剧情与角色关系，为「${player}」生成或更新 2–5 位剧情相关角色（优先涵盖「${mainChar}」及近期出场/提及的重要人物；已有联系人可补全电话、账号或更新最新剧情备注，不要丢失既有设定）${needMyCard ? '，并顺带补全 1 行 [我的名片 | ...]' : ''}。`,
+    `请结合近期剧情与角色关系，为「${player}」生成或更新 3–6 位确已结识的剧情相关熟人（${incompleteContacts.length > 0 ? '务必包含上方所有【待自动补全的空白名片】并补齐缺失字段，同时' : ''}优先涵盖「${mainChar}」及近期出场/提及的重要人物；不要丢失既有设定）${needMyCard ? '，并顺带补全 1 行 [我的名片 | ...]' : ''}。`,
   ]
     .filter(Boolean)
     .join('\n\n');

@@ -719,6 +719,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     tab: 'home', // 'home' | 'explore' | 'notifications' | 'profile'
     returnTab: 'home',
     feedSubtab: 'for_you', // 'for_you' | 'following' | 'locked'
+    manualFollowDraft: '',
     profileSubtab: 'posts', // 'posts' | 'replies' | 'likes' | 'bookmarks'
     viewingHandle: '', // empty => viewing own active account profile; '@...' => viewing NPC profile
     postId: '', // non-empty => viewing Post Detail
@@ -1278,7 +1279,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         if (local.tab === 'explore') {
           emit('onRefreshX', {
             kind: 'trend',
-            topic: local.topicFilter || '',
+            topic: local.topicFilter || local.searchQuery.trim() || '',
             handle: '',
             postId: '',
             deliveryMode: local.refreshDeliveryMode,
@@ -1292,13 +1293,17 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
             deliveryMode: local.refreshDeliveryMode,
           });
         } else {
-          emit('onRefreshX', {
+          const payload = {
             kind: 'timeline',
             topic: '',
             handle: '',
             postId: '',
             deliveryMode: local.refreshDeliveryMode,
-          });
+          };
+          if (local.feedSubtab && local.feedSubtab !== 'for_you') {
+            payload.feedSubtab = local.feedSubtab;
+          }
+          emit('onRefreshX', payload);
         }
       }
     );
@@ -1878,6 +1883,39 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       frag.appendChild(strip);
     }
 
+    if (local.feedSubtab === 'following') {
+      const addFollowBar = makeEl(doc, 'form', 'st-cp-x-add-follow-bar');
+      const addInput = makeEl(doc, 'input', 'st-cp-x-add-follow-input');
+      addInput.type = 'text';
+      addInput.maxLength = 48;
+      addInput.placeholder = '输入角色名或 @账号直接加关注（下次刷新自动补全档案）…';
+      addInput.setAttribute('aria-label', '输入名字手动加关注');
+      addInput.setAttribute('data-x-focus', 'manual-follow-input');
+      addInput.value = local.manualFollowDraft || '';
+      const addBtn = makeEl(doc, 'button', 'st-cp-x-add-follow-btn', '+ 关注');
+      addBtn.type = 'submit';
+      addBtn.disabled = !str(addInput.value).trim();
+      addInput.addEventListener('input', () => {
+        local.manualFollowDraft = addInput.value;
+        addBtn.disabled = !str(addInput.value).trim();
+      });
+      addFollowBar.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const val = str(local.manualFollowDraft).trim();
+        if (!val) return;
+        local.manualFollowDraft = '';
+        emit('onUpdateXFollow', {
+          name: val.startsWith('@') ? '' : val,
+          handle: val.startsWith('@') ? val : '',
+          action: 'follow',
+          deliveryMode: 'local',
+        });
+      });
+      addFollowBar.appendChild(addInput);
+      addFollowBar.appendChild(addBtn);
+      frag.appendChild(addFollowBar);
+    }
+
     const followingHandles = new Set(
       state.profiles.filter((p) => p.following).map((p) => handleLookupKey(p.handle))
     );
@@ -1906,14 +1944,19 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         local.feedSubtab === 'locked'
           ? '互关好友的 🔒 锁推碎碎念与 ⚡ 秒删截屏会出现在这里。'
           : '点击右上角刷新或右下角 + 发推，开启海外舆论与大小号暗流。',
-        () =>
-          emit('onRefreshX', {
+        () => {
+          const payload = {
             kind: 'timeline',
             topic: '',
             handle: '',
             postId: '',
             deliveryMode: local.refreshDeliveryMode,
-          })
+          };
+          if (local.feedSubtab && local.feedSubtab !== 'for_you') {
+            payload.feedSubtab = local.feedSubtab;
+          }
+          emit('onRefreshX', payload);
+        }
       )
     );
     return frag;
@@ -3210,6 +3253,59 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       row.appendChild(draftCol);
       body.appendChild(row);
     });
+
+    const mentionTargets = [];
+    const seenMentionKeys = new Set();
+    const pushMention = (label, insertToken) => {
+      const k = str(insertToken).trim().toLowerCase();
+      if (!k || seenMentionKeys.has(k)) return;
+      seenMentionKeys.add(k);
+      mentionTargets.push({ label, insertToken });
+    };
+    for (const p of state.profiles.slice(0, 6)) {
+      if (p && p.handle && !p.viewerMain && !p.viewerPriv) {
+        const hdl = p.handle.startsWith('@') ? p.handle : `@${p.handle}`;
+        pushMention(p.name ? `@${p.name}` : hdl, hdl);
+      }
+    }
+    const extraKnown = Array.isArray(lastVm?.knownContacts) ? lastVm.knownContacts : [];
+    for (const rawName of extraKnown) {
+      const cleanN = str(rawName).trim();
+      if (!cleanN) continue;
+      const matchedProf = state.profiles.find(
+        (p) => p && str(p.name).trim().toLowerCase() === cleanN.toLowerCase()
+      );
+      const token = matchedProf?.handle
+        ? (matchedProf.handle.startsWith('@') ? matchedProf.handle : `@${matchedProf.handle}`)
+        : `@${cleanN}`;
+      pushMention(`@${cleanN}`, token);
+    }
+    if (mentionTargets.length > 0) {
+      const atRow = makeEl(doc, 'div', 'st-cp-x-mention-picker');
+      atRow.appendChild(makeEl(doc, 'span', 'st-cp-x-mention-label', '@提及'));
+      for (const item of mentionTargets.slice(0, 7)) {
+        const activeIdx = Math.max(0, comp.drafts.length - 1);
+        const alreadyIn = str(comp.drafts[activeIdx]).includes(item.insertToken);
+        const chip = makeEl(
+          doc,
+          'button',
+          `st-cp-x-mention-chip${alreadyIn ? ' is-active' : ''}`,
+          item.label
+        );
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          const cur = str(comp.drafts[activeIdx]);
+          if (!cur.includes(item.insertToken)) {
+            const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+            comp.drafts[activeIdx] = `${cur}${sep}${item.insertToken} `;
+          }
+          local.pendingFocusKey = `composer-draft-${activeIdx}`;
+          rerenderSelf();
+        });
+        atRow.appendChild(chip);
+      }
+      body.appendChild(atRow);
+    }
 
     if (comp.drafts.length < MAX_X_THREAD_LEN) {
       const addThreadBtn = makeEl(doc, 'button', 'st-cp-x-add-thread-btn');

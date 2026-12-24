@@ -31,6 +31,7 @@ import {
   inspectPresetSlots,
 } from './preset.js';
 import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
+import { buildCrossAppPhoneContext } from './cross-app-bridge.js';
 import {
   buildMemoryBridgeSnapshot,
   cleanChatMessageForHistory,
@@ -315,6 +316,7 @@ export function inspectActionPrompt({
   const imCfg = sanitizeIMessageConfig(prefs?.imessageConfig);
   let imessageContext = null;
   let isolatedImContact = null;
+  let isolatedImDir = null;
   let isolatedImName = charName;
   let isolatedDirCardText = '';
   if (resolvedAppId === 'imessage') {
@@ -331,6 +333,7 @@ export function inspectActionPrompt({
         || String(it.name || '').toLowerCase() === String(isolatedImName || '').toLowerCase()
       )
     ) || null;
+    isolatedImDir = matchedDir;
     isolatedDirCardText = formatIMessageDirectoryCard(matchedDir);
     const committedMsgs = Array.isArray(isolatedImContact?.messages)
       ? isolatedImContact.messages.filter((m) => m && !m.pending)
@@ -379,6 +382,33 @@ export function inspectActionPrompt({
     };
   }
 
+  const isInspectorInteractive = [
+    'publish_post',
+    'comment_post',
+    'publish_tweet',
+    'reply_tweet',
+    'publish_moment',
+    'comment_moment',
+    'send_gift',
+  ].includes(resolvedActionId);
+  const inspectorFocusText = isInspectorInteractive ? actionHintText : '';
+  const inspectorCrossAppText = isAiUserAction
+    ? ''
+    : buildCrossAppPhoneContext({
+        appId: presetScopeId,
+        chatState,
+        charName,
+        userName,
+        focusText: inspectorFocusText,
+        activeAccountMode: resolvedAppId === 'weibo'
+          ? (apps.weibo?.activeAccount || 'main')
+          : (resolvedAppId === 'x' ? (apps.x?.activeAccount || 'main') : 'main'),
+        isInteractiveAction: isInspectorInteractive,
+        imessageContactName: isolatedImName,
+        imessageContactRecord: isolatedImContact,
+        directoryContact: isolatedImDir,
+      });
+
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: effectiveContext,
     tavernHelper,
@@ -391,6 +421,7 @@ export function inspectActionPrompt({
     hostWorldbookText: hostWbEval.text,
     appWorldbookText: appWbEval.text,
     contactsSummary: resolvedAppId === 'imessage' ? '' : contactsSummary,
+    crossAppContextText: inspectorCrossAppText,
     aiPublicDossierText: (isAiUserAction || isAiDossierAction) ? String(apps.ai?.publicDossier?.text || '') : '',
     imessageContext,
     notesContext,
@@ -455,7 +486,7 @@ export function inspectActionPrompt({
       topicTag,
       playerAction,
       worldbookText: effectiveWbText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !slotInfo.hasPreset,
     });
   } else if (resolvedAppId === 'wechat') {
     const wxState = apps.wechat || {};
@@ -484,7 +515,7 @@ export function inspectActionPrompt({
         wechatState: wxState,
         action,
         worldbookText: effectiveWbText,
-        includeBuiltinFormat: true,
+        includeBuiltinFormat: !slotInfo.hasPreset,
       })
     );
   } else if (resolvedAppId === 'imessage') {
@@ -540,7 +571,7 @@ export function inspectActionPrompt({
         suppressRecentInBase: Boolean(slotInfo.usesImRecentMessagesSlot),
         suppressDirectoryInBase: Boolean(slotInfo.usesImDirectoryCardSlot),
         worldbookText: effectiveWbText,
-        includeBuiltinFormat: true,
+        includeBuiltinFormat: !slotInfo.hasPreset,
       });
     }
   } else if (resolvedAppId === 'forum') {
@@ -572,7 +603,7 @@ export function inspectActionPrompt({
       forumState,
       action,
       worldbookText: effectiveWbText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !slotInfo.hasPreset,
     });
   } else if (resolvedAppId === 'facebook') {
     const fbState = apps.facebook || {};
@@ -608,7 +639,7 @@ export function inspectActionPrompt({
         liveState,
         direction: liveState.directionDraft || '',
         worldbookText: effectiveWbText,
-        includeBuiltinFormat: true,
+        includeBuiltinFormat: !slotInfo.hasPreset,
       });
     } else if (resolvedActionId === 'send_gift') {
       baseOrderedPrompts = buildStandaloneLivePrompt({
@@ -620,7 +651,7 @@ export function inspectActionPrompt({
         action: 'interact',
         playerInteraction: { type: 'gift', giftName: '心动玫瑰', qty: 10, text: '主播今晚状态绝了！' },
         worldbookText: effectiveWbText,
-        includeBuiltinFormat: true,
+        includeBuiltinFormat: !slotInfo.hasPreset,
       });
     } else {
       baseOrderedPrompts = buildStandaloneLivePrompt({
@@ -631,7 +662,7 @@ export function inspectActionPrompt({
         liveState,
         action: 'continue',
         worldbookText: effectiveWbText,
-        includeBuiltinFormat: true,
+        includeBuiltinFormat: !slotInfo.hasPreset,
       });
     }
   } else if (resolvedAppId === 'x') {
@@ -660,7 +691,7 @@ export function inspectActionPrompt({
       xState,
       action,
       worldbookText: effectiveWbText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !slotInfo.hasPreset,
     });
   } else if (resolvedAppId === 'contacts') {
     baseOrderedPrompts = buildStandaloneContactsPrompt({
@@ -671,7 +702,7 @@ export function inspectActionPrompt({
       contactsState: apps.contacts || {},
       reason: 'preview_inspect',
       worldbookText: effectiveWbText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !slotInfo.hasPreset,
     });
   } else if (resolvedAppId === 'ai') {
     if (isAiDossierAction) {

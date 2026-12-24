@@ -898,6 +898,8 @@ const WORLDBOOK_SLOT_RE = /\{\{\s*cp_(?:(?:char|app)_)?worldbook\s*\}\}/gi;
 const CONTACTS_SLOT_RE = /\{\{\s*cp_contacts\s*\}\}/gi;
 const PERSONA_SLOT_RE = /\{\{\s*cp_persona\s*\}\}/gi;
 const PUBLIC_DOSSIER_SLOT_RE = /\{\{\s*cp_ai_public_dossier\s*\}\}/gi;
+const CROSS_APP_SLOT_RE = /\{\{\s*cp_cross_app\s*\}\}/gi;
+const NO_CROSS_APP_SLOT_RE = /\{\{\s*cp_no_cross_app\s*\}\}/gi;
 const IM_PROFILE_SLOT_RE = /\{\{\s*cp_im_contact_profile\s*\}\}/gi;
 const IM_PROFILE_REVISION_SLOT_RE = /\{\{\s*cp_im_profile_revision\s*\}\}/gi;
 const IM_MEMORY_SLOT_RE = /\{\{\s*cp_im_(?:contact_memory|relationship|open_matters|long_term_memory)\s*\}\}/gi;
@@ -930,6 +932,8 @@ export function inspectPresetSlots(presetsState, appId) {
     suppressesMemory: false,
     usesWorldbookSlot: false,
     usesContactsSlot: false,
+    usesCrossAppSlot: false,
+    suppressesCrossApp: false,
     usesPersonaSlot: false,
     usesAiPublicDossierSlot: false,
     usesImContactProfileSlot: false,
@@ -995,6 +999,16 @@ export function inspectPresetSlots(presetsState, appId) {
     if (CONTACTS_SLOT_RE.test(txt)) {
       info.usesContactsSlot = true;
       slotSet.add('{{cp_contacts}}');
+    }
+    CROSS_APP_SLOT_RE.lastIndex = 0;
+    if (CROSS_APP_SLOT_RE.test(txt)) {
+      info.usesCrossAppSlot = true;
+      slotSet.add('{{cp_cross_app}}');
+    }
+    NO_CROSS_APP_SLOT_RE.lastIndex = 0;
+    if (NO_CROSS_APP_SLOT_RE.test(txt)) {
+      info.suppressesCrossApp = true;
+      slotSet.add('{{cp_no_cross_app}}');
     }
     PERSONA_SLOT_RE.lastIndex = 0;
     if (PERSONA_SLOT_RE.test(txt)) {
@@ -1149,6 +1163,8 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
       .replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_im_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_notes_[a-z0-9_]+\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_cross_app\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_no_cross_app\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_history\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_memory\s*\}\}/gi, '');
   }
@@ -1173,6 +1189,10 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
   });
   out = out.replace(/\{\{\s*cp_no_memory\s*\}\}/gi, () => {
     record('{{cp_no_memory}}', '', { isControl: true });
+    return '';
+  });
+  out = out.replace(/\{\{\s*cp_no_cross_app\s*\}\}/gi, () => {
+    record('{{cp_no_cross_app}}', '', { isControl: true });
     return '';
   });
 
@@ -1326,6 +1346,11 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     record(normalizeSlotBadge(m), val);
     return val;
   });
+  out = out.replace(/\{\{\s*cp_cross_app\s*\}\}/gi, (m) => {
+    const val = memorySnapshot.crossAppContextText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
 
   const imSnap = memorySnapshot.imessage || {};
   out = out.replace(/\{\{\s*cp_im_contact_name\s*\}\}/gi, (m) => {
@@ -1428,12 +1453,31 @@ function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInf
     record(`自动历史(${memorySnapshot.defaultHistoryFloorsCount}层)`, memorySnapshot.defaultHistoryBlockText, { isAuto: true });
     autoBlocks.push({ role: 'system', content: memorySnapshot.defaultHistoryBlockText });
   }
-  if (autoBlocks.length === 0) return basePrompts;
+  const autoCrossApp = (
+    !slotInfo.usesCrossAppSlot
+    && !slotInfo.suppressesCrossApp
+    && memorySnapshot.crossAppContextText
+  )
+    ? String(memorySnapshot.crossAppContextText).trim()
+    : '';
 
-  const list = basePrompts.slice();
-  const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
-  const insertAt = firstNonSystem < 0 ? list.length : firstNonSystem;
-  list.splice(insertAt, 0, ...autoBlocks);
+  if (autoBlocks.length === 0 && !autoCrossApp) return basePrompts;
+
+  const list = basePrompts.map((m) => ({ ...m }));
+  if (autoCrossApp) {
+    record('跨应用联动', autoCrossApp, { isAuto: true });
+    const firstUserIdx = list.findIndex((m) => m?.role === 'user');
+    if (firstUserIdx >= 0) {
+      list[firstUserIdx].content = `${autoCrossApp}\n\n${list[firstUserIdx].content}`;
+    } else {
+      list.push({ role: 'user', content: autoCrossApp });
+    }
+  }
+  if (autoBlocks.length > 0) {
+    const firstNonSystem = list.findIndex((m) => m?.role !== 'system');
+    const insertAt = firstNonSystem < 0 ? list.length : firstNonSystem;
+    list.splice(insertAt, 0, ...autoBlocks);
+  }
   return list;
 }
 

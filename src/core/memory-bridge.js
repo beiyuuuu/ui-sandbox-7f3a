@@ -39,6 +39,8 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_app_worldbook}}', label: '仅当前 App 单独上传的 JSON 世界书命中文本', group: 'context' },
   { token: '{{cp_persona}}', label: '当前玩家（User）完整人设描述', group: 'context' },
   { token: '{{cp_contacts}}', label: '小手机通讯录已知熟人池摘要', group: 'context' },
+  { token: '{{cp_cross_app}}', label: '跨应用手机内部记忆联动（iMessage 刚聊话题互通 + 跨平台账号/互关实况防失忆）', group: 'context' },
+  { token: '{{cp_no_cross_app}}', label: '禁止注入跨应用手机内部联动记忆', group: 'context' },
   { token: '{{cp_ai_public_dossier}}', label: 'AI 助手蒸馏的《世界观与公众人物公共常识档案》（零角色隐私）', group: 'context' },
   { token: '{{cp_im_contact_name}}', label: 'iMessage 当前一对一私聊联系人的显示姓名', group: 'imessage' },
   { token: '{{cp_im_directory_card}}', label: 'iMessage 当前联系人在小手机通讯录中的名片（关系/单位/号码/备注）', group: 'imessage' },
@@ -1665,6 +1667,7 @@ export function buildMemoryBridgeSnapshot({
   hostWorldbookText = '',
   appWorldbookText = '',
   contactsSummary = '',
+  crossAppContextText = '',
   aiPublicDossierText = '',
   imessageContext = null,
   notesContext = null,
@@ -1675,6 +1678,7 @@ export function buildMemoryBridgeSnapshot({
 } = {}) {
   const cfg = sanitizeMemoryConfig(memoryConfig);
   const cleanPublicDossier = redactSecrets(String(aiPublicDossierText || '').trim());
+  const cleanCrossAppContext = redactSecrets(String(crossAppContextText || '').trim());
   const imCtxSrc = isPlainObject(imessageContext) ? imessageContext : {};
   const normalizedImContext = {
     contactId: String(imCtxSrc.contactId || '').trim(),
@@ -1739,6 +1743,7 @@ export function buildMemoryBridgeSnapshot({
       hostWorldbookText: String(hostWorldbookText || ''),
       appWorldbookText: String(appWorldbookText || ''),
       contactsSummary: '',
+      crossAppContextText: '',
       imessage: normalizedImContext,
       notes: normalizedNotesContext,
       expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
@@ -1897,6 +1902,7 @@ export function buildMemoryBridgeSnapshot({
     hostWorldbookText: String(hostWorldbookText || '').trim(),
     appWorldbookText: String(appWorldbookText || '').trim(),
     contactsSummary: String(contactsSummary || '').trim(),
+    crossAppContextText: cleanCrossAppContext,
     imessage: normalizedImContext,
     notes: normalizedNotesContext,
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),

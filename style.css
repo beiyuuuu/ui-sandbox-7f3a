@@ -2064,7 +2064,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 13px;
   height: 100%;
   justify-self: center;
 }
@@ -6661,9 +6661,19 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-wb-visitor__head-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding-bottom: 2px;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__head-actions .st-cp-chip {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 4px;
 }
 
 #st-cyber-phone-root .st-cp-wb-followbtn {

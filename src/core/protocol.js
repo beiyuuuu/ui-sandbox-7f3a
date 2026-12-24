@@ -1022,6 +1022,7 @@ export function buildStandaloneSquarePrompt({
   recentMessages = [],
   weiboState = null,
   topicTag = '',
+  feedScope = 'square',
   playerAction = null,
   worldbookText = '',
   includeBuiltinFormat = true,
@@ -1042,10 +1043,20 @@ export function buildStandaloneSquarePrompt({
     .filter(Boolean)
     .join('\n');
 
-  const existingPostHints = existingPosts
-    .slice(0, 6)
-    .map((p) => `- id=${p.id} | @${p.authorName}${p.topicTag ? ` ${p.topicTag}` : ''}：${clampString(p.content, 60)}`)
-    .join('\n');
+  const prevHotTags = Array.isArray(weiboState?.hotSearches) && weiboState.hotSearches.length > 0
+    ? weiboState.hotSearches.slice(0, 8).map((h) => h.tag).filter(Boolean).join('、')
+    : '';
+  const existingPostHints = existingPosts.length > 0
+    ? [
+        '【上一轮刚刷出过的微博 · 防撞车黑名单（严禁重复相同事件切入点、雷同段子或原样复读上轮热搜词，本轮必须推进新动态或换全新人物/官方账号视角！）】',
+        ...existingPosts
+          .slice(0, 7)
+          .map((p) => `- [id=${p.id}] @${p.authorName}${p.badgeText ? `(${p.badgeText})` : ''}${p.topicTag ? ` ${p.topicTag}` : ''}：${clampString(p.content, 84)}`),
+        prevHotTags ? `- 上轮已出热搜（本轮请换新词条或推进后续演化）：${prevHotTags}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
 
   const systemParts = [
     '你是「赛博小手机 · 微博」后台舆论生成引擎。',
@@ -1088,12 +1099,31 @@ export function buildStandaloneSquarePrompt({
         `请输出 3–5 条 comment|${playerAction.postId || 'latest'}|网友昵称|粉籍|赞数|评论内容，如引发讨论可补充 1–2 条衍生 post 行、更新 hot 热搜行与 delta 行（若为匿名小号则不要轻易掉马，大号则按内容触发涨粉/争议）。`
       );
     } else if (playerAction.type === 'comment') {
-      const accLabel = playerAction.accountMode === 'alt' ? '匿名吃瓜小号' : '实名大号';
+      const isAlt = playerAction.accountMode === 'alt';
+      const accObj = weiboState?.accounts?.[isAlt ? 'alt' : 'main'];
+      const accHandle = accObj?.handle ? `@${accObj.handle}` : '';
+      const accLabel = isAlt ? `匿名吃瓜小号${accHandle ? `（${accHandle}）` : ''}` : `实名大号${accHandle ? `（${accHandle}）` : ''}`;
+      const matchedPost = existingPosts.find((p) => p && p.id === playerAction.postId) || null;
+      const fullPostText = matchedPost
+        ? `@${matchedPost.authorName}${matchedPost.badgeText ? `（${matchedPost.badgeText}）` : ''}${matchedPost.topicTag ? ` ${matchedPost.topicTag}` : ''}：${clampString(matchedPost.content, 1600)}`
+        : clampString(playerAction.targetPostSnippet || '', 1600);
+      const allPostComments = Array.isArray(matchedPost?.comments) ? matchedPost.comments : [];
+      const priorComments = allPostComments.length > 0 && allPostComments[allPostComments.length - 1]?.isPlayerReply
+        ? allPostComments.slice(0, -1)
+        : allPostComments;
+      const existingCommentsText = priorComments.length > 0
+        ? priorComments
+            .slice(-10)
+            .map((c) => `- ${c.authorName}${c.authorLabel ? `（${c.authorLabel}）` : ''} [赞${c.likes ?? 0}]：${clampString(c.content, 180)}`)
+            .join('\n')
+        : '';
+
       taskLines.push(
-        `【本次触发：玩家刚用${accLabel}在帖子 ${playerAction.postId || ''} 下发表评论】`,
-        `原帖摘要：${clampString(playerAction.targetPostSnippet || '', 120)}`,
-        `玩家评论：${clampString(playerAction.content, 240)}`,
-        `请输出 2–4 条 comment|${playerAction.postId || 'latest'}|网友昵称|粉籍|赞数|互动回复，以及一行舆论 summary|...。`
+        `【本次触发：玩家刚用${accLabel}在微博 ${playerAction.postId || ''} 下发表评论】`,
+        `原博完整内容：${fullPostText}`,
+        existingCommentsText ? `评论区已有热评上下文（增量追加，请勿重复）：\n${existingCommentsText}` : '',
+        `玩家刚发出的评论：${clampString(playerAction.content, 600)}`,
+        `请紧扣原博与玩家评论（可含博主本人或网友回复 @${accObj?.handle || userName}），增量输出 2–4 条 comment|${playerAction.postId || 'latest'}|网友或博主昵称|粉籍或认证|赞数|互动回复，以及一行舆论 summary|...。`
       );
     } else if (playerAction.type === 'relation_change') {
       const isAlt = playerAction.accountMode === 'alt';
@@ -1119,12 +1149,28 @@ export function buildStandaloneSquarePrompt({
   } else if (topicTag) {
     taskLines.push(
       `【本次触发：玩家点击深挖热搜话题 ${normalizeTopicTag(topicTag)}】`,
-      '请围绕该热搜词条生成 2–3 条不同视角的 post 行（每条紧跟 2–3 行 comment 热评），并更新 hot 热搜榜与 summary。'
+      '请围绕该热搜词条生成 4–6 条不同切面视角（可含相关公司/机构官方蓝V blue_v 通稿或回应、业内大V、当事熟人与吃瓜路人）的 post 行（每条紧跟 3–4 行冲突感鲜明的 comment 热评），并更新 8–10 行 hot 热搜榜与 summary。'
+    );
+  } else if (feedScope === 'following') {
+    const activeMode = weiboState?.activeAccount === 'alt' ? 'alt' : 'main';
+    const modeTitle = activeMode === 'alt' ? '匿名吃瓜小号' : '本人实名大号';
+    const rawContacts = Array.isArray(weiboState?.contacts?.[activeMode]) ? weiboState.contacts[activeMode] : [];
+    const followedContacts = rawContacts.filter((c) => c && (c.relation === 'mutual' || c.relation === 'following'));
+    const followedSummary = followedContacts.length > 0
+      ? followedContacts
+          .slice(0, 12)
+          .map((c) => `@${c.name}${c.badgeText ? `（${c.badgeText}）` : ''}`)
+          .join('、')
+      : `@${charName} 及身边核心熟人、所在公司/机构官方蓝V`;
+    taskLines.push(
+      `【本次触发：玩家切到微博「关注」页，专门刷新「${modeTitle}」的关注流动态！】`,
+      `当前账号已关注/互关名单：${followedSummary}`,
+      `请专门生成 5–7 条全部出自上述【已关注人物 / 核心角色 / 玩家关注的所属公司或行业官方蓝V（blue_v）】的最新 post 动态（每条紧跟 3–4 行熟人互动或员工/粉丝整活 comment 评论；严禁混入未关注的陌生营销号废帖！若新引入玩家理应关注的熟人或所属公司官微，可同步附 contact|...|following|${activeMode}|... 行），并顺带更新 hot 热搜与 summary。`
     );
   } else {
     taskLines.push(
       '【本次触发：玩家刷新微博广场】',
-      '请结合上下文与当前微博状态，输出 5–8 行 hot 热搜词条、一行 summary 风向速报，以及 2–3 条新鲜 post 动态（每条紧跟 2–3 行 comment 热评）。'
+      `请结合上下文与当前微博状态，输出 8–10 行鲜活的 hot 热搜词条、一行 summary 风向速报，以及 5–7 条新鲜多元的 post 动态（每条紧跟 3–4 行活人感强烈的 comment 热评；除角色/熟人与圈层博主外，极力推荐穿插 1 条贴合世界观的【官方蓝V（blue_v）企业/公司/事务所/战队/院校/机构官微】一本正经发商务喜报、公关通稿或加班营业，搭配评论区打工人吐槽、网友排队追问老板八卦与官微小编卑微控评的反差戏码！）。`
     );
   }
 
@@ -1133,6 +1179,28 @@ export function buildStandaloneSquarePrompt({
       '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
       ...pendingWeiboItems,
       '请务必用 comment|对应postId|网友昵称|粉籍|赞数|回复内容 针对上述 postId 补充自然网友/粉丝/角色评论回复，同时正常刷出新动态与热搜！'
+    );
+  }
+
+  const incompleteWeiboContacts = [];
+  for (const modeKey of ['main', 'alt']) {
+    const cList = Array.isArray(weiboState?.contacts?.[modeKey]) ? weiboState.contacts[modeKey] : [];
+    for (const c of cList) {
+      if (!c || !c.name) continue;
+      const defaultHandle = `@${String(c.name).replace(/\s+/g, '')}`.toLowerCase();
+      const hasDummyHandle = !c.handle || String(c.handle).trim().toLowerCase() === defaultHandle || Boolean(c.handleAuto);
+      const isIncomplete = !c.bio || !c.badgeText || (!c.relationNote && (!c.followers || c.followers <= 0)) || hasDummyHandle;
+      if (isIncomplete) {
+        incompleteWeiboContacts.push({ c, modeKey, hasDummyHandle });
+      }
+    }
+  }
+  if (incompleteWeiboContacts.length > 0) {
+    taskLines.push(
+      '【待自动补全的手动关注空白档案（玩家仅输入了名字关注以下人物，请在本轮 <weibo> 中顺带输出对应的 contact|原名|@个性化英文或拼音账号|认证(gold_v/blue_v/red_v/none)|认证头衔|粉丝数|原关系|账号模式(main或alt)|关系备注|鲜活个人简介 将空白资料一次补齐！）】：',
+      ...incompleteWeiboContacts.slice(0, 8).map(
+        ({ c, modeKey }) => `- ${c.name}（所属列表：${modeKey}，保持关系：${c.relation || 'following'}）`
+      )
     );
   }
 
@@ -1146,7 +1214,7 @@ export function buildStandaloneSquarePrompt({
     `核心角色：${charName}；玩家：${userName}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前微博状态摘要：\n${summaryLines}`,
-    existingPostHints ? `已有微博帖子列表：\n${existingPostHints}` : '',
+    existingPostHints,
     recentSnippet ? `近期线下剧情片段：\n${recentSnippet}` : '',
     taskLines.join('\n'),
   ]

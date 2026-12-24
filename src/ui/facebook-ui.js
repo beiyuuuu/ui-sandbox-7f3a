@@ -627,6 +627,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   const local = {
     view: 'feed', // 'feed' | 'reels' | 'friends' | 'notifications' | 'profile' | 'post' | 'composer'
     returnView: 'feed',
+    navStack: [],
     profileId: '',
     profileTab: 'all', // 'all' | 'photos'
     postId: '',
@@ -704,6 +705,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function resetState() {
     local.view = 'feed';
     local.returnView = 'feed';
+    local.navStack = [];
     local.profileId = '';
     local.profileTab = 'all';
     local.postId = '';
@@ -1027,10 +1029,67 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
    * Navigation & Actions
    * ------------------------------------------------------------------------ */
 
-  function openProfile(personId, { fetchRemote = false } = {}) {
+  function pushNavSnapshot() {
+    if (local.view === 'composer') return;
+    const snap = {
+      view: local.view || 'feed',
+      profileId: local.profileId || '',
+      profileTab: local.profileTab || 'all',
+      postId: local.postId || '',
+    };
+    const top = local.navStack.length > 0 ? local.navStack[local.navStack.length - 1] : null;
+    if (
+      top &&
+      top.view === snap.view &&
+      top.profileId === snap.profileId &&
+      top.profileTab === snap.profileTab &&
+      top.postId === snap.postId
+    ) {
+      return;
+    }
+    local.navStack.push(snap);
+    if (local.navStack.length > 20) {
+      local.navStack.shift();
+    }
+  }
+
+  function navigateBackOrHome() {
+    const state = lastState;
+    while (local.navStack.length > 0) {
+      const prev = local.navStack.pop();
+      if (!prev) continue;
+      if (prev.view === 'post' && (!state || !findFacebookPost(state, prev.postId))) {
+        continue;
+      }
+      local.view = prev.view || 'feed';
+      local.profileId = prev.profileId || '';
+      local.profileTab = prev.profileTab || 'all';
+      local.postId = prev.postId || '';
+      local.overlay = null;
+      rerenderSelf();
+      return;
+    }
+    if (local.view === 'post') {
+      local.view = 'feed';
+      local.profileId = '';
+      local.profileTab = 'all';
+      local.postId = '';
+      local.overlay = null;
+      rerenderSelf();
+      return;
+    }
+    emit('onSwitchScreen', 'home');
+  }
+
+  function openProfile(personId, { fetchRemote = false, fromTab = false } = {}) {
     const state = lastState;
     if (!state) return;
     const targetId = personId || state.viewer.id;
+    if (fromTab) {
+      local.navStack = [];
+    } else if (!(local.view === 'profile' && local.profileId === targetId)) {
+      pushNavSnapshot();
+    }
     local.view = 'profile';
     local.profileId = targetId;
     local.profileTab = 'all';
@@ -1050,7 +1109,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function openPostDetail(postId) {
     const state = lastState;
     if (!state || !findFacebookPost(state, postId)) return;
-    local.returnView = local.view === 'post' ? local.returnView : local.view;
+    if (!(local.view === 'post' && local.postId === postId)) {
+      pushNavSnapshot();
+    }
     local.view = 'post';
     local.postId = postId;
     local.overlay = null;
@@ -1089,9 +1150,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function navigateTab(nextView) {
     if (nextView === 'profile') {
-      openProfile(lastState?.viewer?.id || 'viewer', { fetchRemote: false });
+      openProfile(lastState?.viewer?.id || 'viewer', { fetchRemote: false, fromTab: true });
       return;
     }
+    local.navStack = [];
     local.view = nextView;
     local.overlay = null;
     rerenderSelf();
@@ -1258,11 +1320,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const backBtn = buildButton(
       doc,
       'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-detail-back',
-      'Back to Feed',
+      '返回上一页',
       (e) => {
         e.stopPropagation();
-        local.view = local.returnView && local.returnView !== 'post' ? local.returnView : 'feed';
-        rerenderSelf();
+        navigateBackOrHome();
       },
       'back',
       22,
@@ -1908,11 +1969,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const header = makeEl(doc, 'header', 'st-cp-fb-top');
     const bar = makeEl(doc, 'div', 'st-cp-fb-brandbar');
 
+    const isSubPage = local.navStack.length > 0;
     const homeBtn = buildButton(
       doc,
       'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
-      '返回桌面',
-      () => emit('onSwitchScreen', 'home'),
+      isSubPage ? '返回上一页' : '返回桌面',
+      () => navigateBackOrHome(),
       'back',
       19,
       2.1

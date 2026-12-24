@@ -405,6 +405,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   height: 100%;
   overflow: hidden;
   border-radius: 36px;
+  -webkit-clip-path: inset(0 round 36px);
+  clip-path: inset(0 round 36px);
   background: var(--st-cp-bg);
   color: var(--st-cp-text);
   isolation: isolate;
@@ -426,6 +428,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  border-radius: 36px 36px 0 0;
+  overflow: hidden;
   background: var(--st-cp-glass-solid);
   cursor: grab;
   user-select: none;
@@ -574,6 +578,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   align-items: center;
   justify-content: center;
   width: 100%;
+  border-radius: 0 0 36px 36px;
+  overflow: hidden;
   background: var(--st-cp-glass-solid);
 }
 
@@ -654,6 +660,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-display {
   border-radius: 0;
+  -webkit-clip-path: none;
+  clip-path: none;
   padding-top: env(safe-area-inset-top, 0px);
 }
 
@@ -738,6 +746,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-homebar {
+  border-radius: 0;
   flex: 0 0 auto;
   height: env(safe-area-inset-bottom, 0px);
   min-height: 0;
@@ -6372,7 +6381,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 /* 3. 全局自定义上传头像覆盖层与可点击交互 */
 #st-cyber-phone-root .st-cp-avatar,
-#st-cyber-phone-root .st-cp-imapp-home-avatar,
+#st-cyber-phone-root .st-cp-wb-acctpill__dot,
 #st-cyber-phone-root .st-cp-imapp-chat-avatar,
 #st-cyber-phone-root .st-cp-im-detail-avatar,
 #st-cyber-phone-root .st-cp-share-contact__avatar,
@@ -6381,6 +6390,13 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 #st-cyber-phone-root .st-cp-x-avatar {
   position: relative;
   overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-imapp-home-avatar {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: auto;
+  z-index: 2;
 }
 
 #st-cyber-phone-root img.st-cp-custom-avatar-img {
@@ -6562,4 +6578,125 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   gap: 8px;
   width: 100%;
   padding-top: 2px;
+}
+
+/* 6. 微博他人主页（Visitor Profile）与作者姓名点击态 */
+#st-cyber-phone-root .st-cp-post__name--btn,
+#st-cyber-phone-root .st-cp-comment__name--btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-post__name--btn:hover,
+#st-cyber-phone-root .st-cp-comment__name--btn:hover {
+  color: #FF8200;
+}
+
+#st-cyber-phone-root .st-cp-post__name--btn:active,
+#st-cyber-phone-root .st-cp-comment__name--btn:active {
+  opacity: 0.72;
+}
+
+#st-cyber-phone-root .st-cp-profile__cover--v0 {
+  background: linear-gradient(128deg, #FFB36B 0%, #FF7A2F 52%, #E84A72 100%);
+}
+#st-cyber-phone-root .st-cp-profile__cover--v1 {
+  background: linear-gradient(128deg, #5B86E5 0%, #3F63C8 52%, #2B3B78 100%);
+}
+#st-cyber-phone-root .st-cp-profile__cover--v2 {
+  background: linear-gradient(128deg, #E87EA1 0%, #B85B8E 52%, #5C3D6E 100%);
+}
+#st-cyber-phone-root .st-cp-profile__cover--v3 {
+  background: linear-gradient(128deg, #4AC29A 0%, #2F8F83 52%, #214E63 100%);
+}
+#st-cyber-phone-root .st-cp-profile__cover--v4 {
+  background: linear-gradient(128deg, #7B8FA8 0%, #506178 52%, #2D3748 100%);
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+#st-cyber-phone-root .st-cp-wb-followbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 78px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 0;
+  background: linear-gradient(135deg, #FF9429 0%, #FF7700 100%);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(255, 130, 0, 0.26);
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.16s ease, opacity 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-wb-followbtn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+#st-cyber-phone-root .st-cp-wb-followbtn.is-followed {
+  background: var(--st-cp-fill);
+  color: var(--st-cp-text2);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__handle {
+  padding: 2px 14px 0;
+  color: var(--st-cp-text3);
+  font-size: 12px;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__tabs {
+  display: flex;
+  align-items: center;
+  background: var(--st-cp-wb-surface);
+  border-bottom: 0.5px solid var(--st-cp-wb-hairline);
+  padding: 0 10px;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__tab {
+  position: relative;
+  flex: 1 1 0;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--st-cp-text2);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__tab.is-active {
+  color: var(--st-cp-text);
+  font-weight: 750;
+}
+
+#st-cyber-phone-root .st-cp-wb-visitor__tab.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 26px;
+  height: 3px;
+  border-radius: 999px;
+  background: #FF8200;
 }

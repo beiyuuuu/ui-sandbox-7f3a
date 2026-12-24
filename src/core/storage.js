@@ -214,7 +214,7 @@ export function sanitizeCustomMediaUrl(url, { maxDataLen = MAX_CUSTOM_AVATAR_DAT
   if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed.length <= maxDataLen ? trimmed : '';
   }
-  if (/^https?:\/\/[^\s"'()<>\\]+$/i.test(trimmed) && trimmed.length <= 2048) {
+  if (/^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed) && trimmed.length <= 2048) {
     return trimmed;
   }
   return '';
@@ -1097,10 +1097,9 @@ export function loadPrefs(context, storageImpl = globalThis.localStorage) {
       ...(isPlainObject(localData?.enabledCharacters) ? localData.enabledCharacters : {}),
       ...(isPlainObject(extData?.enabledCharacters) ? extData.enabledCharacters : {}),
     },
-    customAvatars: {
-      ...(isPlainObject(localData?.customAvatars) ? localData.customAvatars : {}),
-      ...(isPlainObject(extData?.customAvatars) ? extData.customAvatars : {}),
-    },
+    customAvatars: isPlainObject(extData?.customAvatars)
+      ? { ...extData.customAvatars }
+      : (isPlainObject(localData?.customAvatars) ? { ...localData.customAvatars } : {}),
   };
   return sanitizePrefs(merged);
 }

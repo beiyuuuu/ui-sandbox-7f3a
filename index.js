@@ -173,6 +173,7 @@ import {
   appendPendingIMessage,
   resolveIMessageMoney,
   sanitizeIMessageConfig,
+  normalizeCustomAvatarKey,
   findIMessageContact,
   getIMessageUnsummarizedMessages,
   renameIMessageContact,
@@ -409,6 +410,7 @@ function buildViewModel() {
   return {
     charName,
     userName,
+    chatKey: getChatKey(context),
     currentStoryFloor,
     isEnabledForCurrentChar: enabled,
     isOpen: runtimeState.isOpen,
@@ -428,7 +430,14 @@ function buildViewModel() {
       aiApiConfig: { ...runtimeState.prefs.aiApiConfig },
       presetApiOverrides: JSON.parse(JSON.stringify(runtimeState.prefs.presetApiOverrides || {})),
       imessageConfig: { ...sanitizeIMessageConfig(runtimeState.prefs.imessageConfig) },
+      aiSkills: Array.isArray(runtimeState.prefs.aiSkills)
+        ? runtimeState.prefs.aiSkills.map((sk) => ({ ...sk }))
+        : undefined,
       memoryConfig: { ...runtimeState.prefs.memoryConfig },
+      wallpaper: runtimeState.prefs.wallpaper || '',
+      wallpaperTextMode: runtimeState.prefs.wallpaperTextMode || 'auto',
+      wallpaperAutoTone: runtimeState.prefs.wallpaperAutoTone || 'light',
+      customAvatars: { ...(runtimeState.prefs.customAvatars || {}) },
     },
     memoryStatus: probeAvailableMemorySources({
       context,
@@ -3457,7 +3466,7 @@ function createUICallbacks() {
         : { ...(runtimeState.prefs.customAvatars || {}) };
       if (p.avatarPatch && typeof p.avatarPatch === 'object') {
         for (const [rawKey, rawVal] of Object.entries(p.avatarPatch)) {
-          const k = String(rawKey || '').trim().toLowerCase();
+          const k = normalizeCustomAvatarKey(rawKey);
           if (!k) continue;
           if (!rawVal) {
             delete nextAvatars[k];

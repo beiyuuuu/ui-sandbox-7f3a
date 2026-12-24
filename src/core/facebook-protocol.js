@@ -131,13 +131,22 @@ function safeColor(value) {
   return /^#[0-9a-f]{3,8}$/i.test(v) || /^rgba?\([^()]{1,40}\)$/i.test(v) ? v : '';
 }
 
+const DATA_IMAGE_URL_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+const MAX_DATA_IMAGE_URL_LEN = 320000;
+
 /**
- * Validates an HTTPS URL without embedded credentials and <= 2048 chars.
+ * Validates an HTTPS URL (<= 2048 chars, no credentials) or a compressed base64 raster data:image/* URL.
  */
-export function safeFacebookUrl(value) {
+export function safeFacebookUrl(value, { allowDataImage = true, maxDataLength = MAX_DATA_IMAGE_URL_LEN } = {}) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 2048) return '';
+  if (!trimmed) return '';
+  if (allowDataImage && trimmed.startsWith('data:')) {
+    if (trimmed.length > maxDataLength) return '';
+    if (!DATA_IMAGE_URL_RE.test(trimmed)) return '';
+    return trimmed.replace(/\s+/g, '');
+  }
+  if (trimmed.length > 2048) return '';
   try {
     const url = new URL(trimmed);
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
@@ -1413,7 +1422,8 @@ function applyProfileInternal(state, fields, update, target, initializeFriend = 
       : ['avatar', 'cover'].includes(key)
         ? 2048
         : 220;
-    let value = clean(fields[key], limit);
+    const rawFieldVal = typeof fields[key] === 'string' ? fields[key].trim() : '';
+    let value = ['avatar', 'cover'].includes(key) ? rawFieldVal : clean(fields[key], limit);
     if (['avatar', 'cover'].includes(key) && value) {
       const checked = safeFacebookUrl(value);
       if (!checked) {
@@ -1453,18 +1463,22 @@ function applyProfileInternal(state, fields, update, target, initializeFriend = 
 
 function addPostInternal(state, actor, data, { automatic = true, strict = false, notifications = null } = {}) {
   const body = clean(data.text, 12000);
-  const rawImage = clean(data.image, 2048);
-  const safeImage = safeFacebookUrl(rawImage);
+  const rawImageStr = typeof data.image === 'string' ? data.image.trim() : '';
+  const safeImage = safeFacebookUrl(rawImageStr);
+  const rawImageFallback = safeImage ? '' : clean(rawImageStr, 2048);
+  const cleanAlt = clean(data.alt, 300);
   let images = [];
 
-  if (rawImage) {
-    if (safeImage) {
-      images = [{ url: safeImage, alt: clean(data.alt, 300) || 'Post photo' }];
-    } else if (strict) {
-      fail('Post images require HTTPS URLs.');
+  if (safeImage) {
+    images = [{ url: safeImage, alt: cleanAlt || 'Post photo' }];
+  } else if (rawImageFallback) {
+    if (strict && !cleanAlt) {
+      fail('Post images require a valid photo or scene description.');
     } else {
-      images = [{ url: '', alt: clean(data.alt || rawImage, 300) || 'Post photo' }];
+      images = [{ url: '', alt: cleanAlt || clean(rawImageFallback, 300) || 'Post photo' }];
     }
+  } else if (cleanAlt) {
+    images = [{ url: '', alt: cleanAlt }];
   }
 
   if (!body && images.length === 0) fail('A post requires text or an image.');
@@ -1516,7 +1530,7 @@ function addCommentInternal(state, post, parentId, actor, data, { automatic = tr
   if (parent && parent.chain.length >= 32) fail('Reply chain exceeds 32 levels.');
 
   const body = clean(data.text, 6000);
-  const rawImage = clean(data.image, 2048);
+  const rawImage = typeof data.image === 'string' ? data.image.trim() : '';
   let image = safeFacebookUrl(rawImage);
   if (rawImage && !image) {
     if (strict) fail('Comment images require HTTPS URLs.');
@@ -1986,15 +2000,16 @@ export function addFacebookPlayerPost(
   return { state, post };
 }
 
-export function addFacebookPlayerStory(fbState, { text = '', image = '', viewerName = '玩家' } = {}) {
+export function addFacebookPlayerStory(fbState, { text = '', image = '', alt = '', viewerName = '玩家' } = {}) {
   const state = normalizeFacebookState(fbState, viewerName);
   const url = safeFacebookUrl(image);
-  if (!url) fail('Stories require an HTTPS image.');
+  const cleanAlt = clean(alt, 300);
   const body = clean(text, 1000);
+  if (!url && !cleanAlt && !body) fail('Stories require a photo or scene description.');
   const story = {
     id: allocateId(state, 's'),
     author: state.viewer.id,
-    image: { url, alt: body || 'Story photo' },
+    image: { url, alt: cleanAlt || body || 'Story photo' },
     text: body,
     time: 'Just now',
     viewed: false,
@@ -2219,12 +2234,15 @@ export function applyFacebookCacheEdit(fbState, { type = '', key = '', base = nu
         const url = safeFacebookUrl(v);
         return item.record.images.find((img) => img.url === url) || { url, alt: 'Post photo' };
       });
+    } else if (control === 'url') {
+      const rawUrl = typeof input === 'string' ? input.trim() : '';
+      if (rawUrl && !safeFacebookUrl(rawUrl)) {
+        fail(`${label} needs a valid HTTPS address or image.`);
+      }
+      changes[field] = rawUrl ? safeFacebookUrl(rawUrl) : '';
     } else {
       const value = clean(input, limit);
-      if (control === 'url' && value && !safeFacebookUrl(value)) {
-        fail(`${label} needs a valid HTTPS address.`);
-      }
-      changes[field] = control === 'url' && value ? safeFacebookUrl(value) : value;
+      changes[field] = value;
     }
   }
 
@@ -2326,6 +2344,28 @@ export function readFacebookCommand(message) {
   return null;
 }
 
+function formatFacebookImagePromptToken(img, defaultAlt = 'Post photo', uploadedFallback = '玩家上传了一张手机照片') {
+  if (!img) return '';
+  const url = typeof img.url === 'string' ? img.url.trim() : '';
+  const rawAlt = clean(img.alt, 300);
+  const meaningfulAlt = rawAlt && rawAlt !== defaultAlt && rawAlt !== 'Post photo' && rawAlt !== 'Story photo' ? rawAlt : '';
+  if (url.startsWith('data:')) {
+    return meaningfulAlt ? `[上传照片：${meaningfulAlt}]` : `[${uploadedFallback}]`;
+  }
+  if (url && meaningfulAlt) return `${meaningfulAlt} (${url})`;
+  return url || meaningfulAlt || rawAlt;
+}
+
+function summarizeFacebookPostMediaForPrompt(post) {
+  if (!Array.isArray(post?.images) || post.images.length === 0) return '';
+  const img0 = post.images[0];
+  const rawAlt = clean(img0?.alt, 140);
+  const meaningfulAlt = rawAlt && rawAlt !== 'Post photo' ? rawAlt : '';
+  if (meaningfulAlt) return `[配图：${meaningfulAlt}]`;
+  if (typeof img0?.url === 'string' && img0.url.trim()) return '[配图：照片]';
+  return '';
+}
+
 export function buildFacebookContextObject(fbState, request = { kind: 'refresh' }) {
   const state = normalizeFacebookState(fbState);
   const req = isPlainObject(request) ? request : { kind: 'refresh' };
@@ -2339,16 +2379,22 @@ export function buildFacebookContextObject(fbState, request = { kind: 'refresh' 
     friend: owner.friend,
     following: owner.following,
   });
-  const summary = (post) => ({
-    id: post.id,
-    author: identity(post.author),
-    text_start: post.text.slice(0, 180),
-  });
+  const summary = (post) => {
+    const mediaNote = summarizeFacebookPostMediaForPrompt(post);
+    const textHead = post.text.slice(0, 180);
+    return {
+      id: post.id,
+      author: identity(post.author),
+      text_start: [textHead, mediaNote].filter(Boolean).join(' '),
+    };
+  };
   const rowContext = (row) => ({
     id: row.id,
     author: identity(row.author),
     text: row.text,
-    ...(row.image ? { image: row.image } : {}),
+    ...(row.image
+      ? { image: row.image.startsWith('data:') ? '[玩家上传了评论配图]' : row.image }
+      : {}),
     ...(row.replies.length ? { replies: row.replies.map(rowContext) } : {}),
   });
 
@@ -2363,7 +2409,9 @@ export function buildFacebookContextObject(fbState, request = { kind: 'refresh' 
       result.people = state.people.map((owner) => ({
         ...relation(owner),
         profile: Object.fromEntries(
-          PROFILE_FIELDS.filter((key) => key !== 'name' && owner[key]).map((key) => [key, owner[key]])
+          PROFILE_FIELDS.filter(
+            (key) => key !== 'name' && owner[key] && !String(owner[key]).startsWith('data:')
+          ).map((key) => [key, owner[key]])
         ),
       }));
     }
@@ -2387,7 +2435,11 @@ export function buildFacebookContextObject(fbState, request = { kind: 'refresh' 
   if (req.storyId) {
     const story = state.stories.find((item) => item.id === req.storyId);
     if (story) {
-      result.player_story = { id: story.id, text: story.text, image: story.image.url };
+      result.player_story = {
+        id: story.id,
+        text: story.text,
+        image: formatFacebookImagePromptToken(story.image, 'Story photo', '玩家上传了一张快拍照片'),
+      };
     }
   }
 
@@ -2402,7 +2454,9 @@ export function buildFacebookContextObject(fbState, request = { kind: 'refresh' 
       comments: post.comments.map(rowContext),
     };
     if (post.images.length) {
-      result.post.images = post.images.map((img) => img.url || img.alt);
+      result.post.images = post.images
+        .map((img) => formatFacebookImagePromptToken(img, 'Post photo', '玩家上传了一张手机照片'))
+        .filter(Boolean);
     }
     if (req.commentId) {
       const entry = findFacebookComment(post, req.commentId);
@@ -2451,7 +2505,9 @@ function buildFacebookMemorySummary(fbState) {
   } else {
     for (const post of visiblePosts) {
       const author = findFacebookPerson(state, post.author)?.name || post.author;
-      const snippet = clean(splitFacebookTranslation(post.text).original, 72) || '[图片动态]';
+      const textSnippet = clean(splitFacebookTranslation(post.text).original, 72);
+      const mediaNote = summarizeFacebookPostMediaForPrompt(post);
+      const snippet = [textSnippet, mediaNote].filter(Boolean).join(' ') || '[图片动态]';
       lines.push(`- [${post.id}] ${author}（${post.time}）：${snippet}（赞 ${post.likes} / 评 ${post.comments.length}）`);
     }
   }
@@ -2510,7 +2566,9 @@ function collectPendingFacebookActivities(state) {
     const hasNpcComment = comments.some((c) => c && c.author !== viewerId);
 
     if (post.author === viewerId && !hasNpcComment) {
-      const snippet = clean(splitFacebookTranslation(post.text).original, 84) || '[图片动态]';
+      const textSnippet = clean(splitFacebookTranslation(post.text).original, 84);
+      const mediaNote = summarizeFacebookPostMediaForPrompt(post);
+      const snippet = [textSnippet, mediaNote].filter(Boolean).join(' ') || '[图片动态]';
       items.push(`- [待回应新动态 | postId=${post.id}] 玩家刚发动态：「${snippet}」`);
     }
 
@@ -2618,12 +2676,22 @@ export function buildStandaloneFacebookPrompt({
     const p = findFacebookPerson(state, req.personId || req.target);
     targetLabel = p?.name || req.target || req.personId || '';
     focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的 profile|... 与 1–3 条近期 post|... 动态。`);
+  } else if (kind === 'publish' && req.storyId) {
+    const story = state.stories.find((item) => item.id === req.storyId);
+    if (story) {
+      const caption = clean(splitFacebookTranslation(story.text).original, 140);
+      const media = formatFacebookImagePromptToken(story.image, 'Story photo', '玩家上传了一张快拍照片');
+      const description = [...new Set([caption, media].filter(Boolean))].join(' ');
+      focusLines.push(`【当前动作：玩家刚发出 Facebook 快拍】${description}`);
+    }
   } else if ((kind === 'post' || kind === 'comment' || kind === 'publish') && req.postId) {
     const p = findFacebookPost(state, req.postId);
     targetLabel = p?.id || req.postId;
     if (p) {
       const pAuthor = findFacebookPerson(state, p.author)?.name || p.author;
-      const pSnippet = clean(splitFacebookTranslation(p.text).original, 140) || '[图片动态]';
+      const pText = clean(splitFacebookTranslation(p.text).original, 140);
+      const pMedia = summarizeFacebookPostMediaForPrompt(p);
+      const pSnippet = [pText, pMedia].filter(Boolean).join(' ') || '[图片动态]';
       focusLines.push(`【目标动态 ID：${p.id}】作者：${pAuthor}｜内容：「${pSnippet}」`);
       if (req.commentId) {
         const foundC = findFacebookComment(p, req.commentId);

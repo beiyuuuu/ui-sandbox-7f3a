@@ -462,6 +462,7 @@ export function createNotesSubApp(callbacks = {}) {
     const focusInput = makeEl(doc, 'input', 'st-cp-nt-focus-input');
     focusInput.type = 'text';
     focusInput.placeholder = '添加整理侧重点（选填）…';
+    focusInput.setAttribute('data-nt-focus', 'delta-focus-input');
     focusInput.value = local.focusDraft !== null ? local.focusDraft : (notesState.focusDraft || '');
     focusInput.addEventListener('input', () => {
       local.focusDraft = focusInput.value;
@@ -617,6 +618,7 @@ export function createNotesSubApp(callbacks = {}) {
     searchInput.type = 'text';
     searchInput.setAttribute('inputmode', 'search');
     searchInput.setAttribute('aria-label', '搜索备忘录');
+    searchInput.setAttribute('data-nt-focus', 'search-input');
     searchInput.placeholder = '搜索';
     searchInput.value = local.searchQuery;
 
@@ -812,6 +814,7 @@ export function createNotesSubApp(callbacks = {}) {
     const titleInput = makeEl(doc, 'input', 'st-cp-nt-editor-title');
     titleInput.type = 'text';
     titleInput.placeholder = '标题';
+    titleInput.setAttribute('data-nt-focus', 'editor-title');
     titleInput.value = item.title || '';
 
     const appList = Array.isArray(item.includedApps) ? item.includedApps : [];
@@ -825,6 +828,7 @@ export function createNotesSubApp(callbacks = {}) {
 
     const bodyArea = makeEl(doc, 'textarea', 'st-cp-nt-editor-body');
     bodyArea.placeholder = '轻点输入备忘录内容（勾选带入后将按纯文本注入下一层正戏）…';
+    bodyArea.setAttribute('data-nt-focus', 'editor-body');
     bodyArea.value = item.content || '';
 
     const emitEdit = () => {
@@ -884,6 +888,34 @@ export function createNotesSubApp(callbacks = {}) {
     return frag;
   }
 
+  function captureFocus(doc) {
+    if (!rootEl || !doc || !doc.activeElement || !rootEl.contains(doc.activeElement)) return null;
+    const active = doc.activeElement;
+    const key = active.getAttribute && active.getAttribute('data-nt-focus');
+    if (!key) return null;
+    let start = null;
+    let end = null;
+    try {
+      if (typeof active.selectionStart === 'number') {
+        start = active.selectionStart;
+        end = active.selectionEnd;
+      }
+    } catch (_) { /* ignore */ }
+    return { key, start, end };
+  }
+
+  function restoreFocus(focusInfo) {
+    if (!focusInfo || !rootEl) return;
+    const target = rootEl.querySelector(`[data-nt-focus="${focusInfo.key}"]`);
+    if (!target || target.disabled) return;
+    try {
+      target.focus({ preventScroll: true });
+      if (focusInfo.start !== null && typeof target.setSelectionRange === 'function') {
+        target.setSelectionRange(focusInfo.start, focusInfo.end);
+      }
+    } catch (_) { /* ignore */ }
+  }
+
   function render(doc, vm = {}) {
     if (!rootEl || rootEl.ownerDocument !== doc) {
       rootEl = doc.createElement('section');
@@ -891,6 +923,7 @@ export function createNotesSubApp(callbacks = {}) {
       rootEl.setAttribute('aria-label', '备忘录');
     }
 
+    const focusInfo = captureFocus(doc);
     const notesState = resolveEffectiveState(vm);
     const deltaReport = resolveDeltaReport(vm, notesState);
     const isGenerating = Boolean(vm?.isGenerating);
@@ -907,6 +940,7 @@ export function createNotesSubApp(callbacks = {}) {
       rootEl.dataset.ntView = 'list';
       rootEl.replaceChildren(buildListFragment(doc, notesState, deltaReport, isGenerating, currentStoryFloor));
     }
+    restoreFocus(focusInfo);
     return rootEl;
   }
 

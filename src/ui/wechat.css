@@ -110,12 +110,7 @@
   cursor: not-allowed;
 }
 
-#st-cyber-phone-root .st-cp-wx button:focus-visible,
-#st-cyber-phone-root .st-cp-wx input:focus-visible,
-#st-cyber-phone-root .st-cp-wx textarea:focus-visible,
-#st-cyber-phone-root .st-cp-wx select:focus-visible {
-  --cp-inp-outline: 2px solid var(--wx-green);
-  --cp-inp-outline-offset: -2px;
+#st-cyber-phone-root .st-cp-wx button:focus-visible {
   outline: 2px solid var(--wx-green);
   outline-offset: -2px;
 }

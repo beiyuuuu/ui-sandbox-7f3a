@@ -94,6 +94,9 @@ const ICON_SPECS = {
     ['circle', { cx: '8.5', cy: '8.5', r: '1.5' }],
     ['path', { d: 'm21 15-5-5L5 21' }],
   ],
+  upload: [
+    ['path', { d: 'M12 15V4M7 9l5-5 5 5M4 19h16' }],
+  ],
   camera: [
     ['path', { d: 'M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z' }],
     ['circle', { cx: '12', cy: '13', r: '4' }],
@@ -1118,6 +1121,76 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rerenderSelf();
   }
 
+  function compressFacebookPhotoFile(doc, file) {
+    return new Promise((resolve, reject) => {
+      if (!file || typeof FileReader === 'undefined') {
+        reject(new Error('当前环境不支持读取手机照片'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取照片失败'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+        if (!win || typeof win.Image !== 'function' || !doc) {
+          const clean = safeFacebookUrl(rawDataUrl);
+          if (clean) resolve(clean);
+          else reject(new Error('照片体积过大，请换一张小一点的照片'));
+          return;
+        }
+        const img = new win.Image();
+        img.onerror = () => reject(new Error('照片解码失败'));
+        img.onload = () => {
+          try {
+            const maxSide = 640;
+            const w = img.naturalWidth || img.width || 640;
+            const hgt = img.naturalHeight || img.height || 480;
+            const scale = Math.min(1, maxSide / Math.max(1, w, hgt));
+            const cw = Math.max(1, Math.round(w * scale));
+            const ch = Math.max(1, Math.round(hgt * scale));
+            const canvas = doc.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              const clean = safeFacebookUrl(rawDataUrl);
+              if (clean) resolve(clean);
+              else reject(new Error('当前浏览器不支持压缩照片'));
+              return;
+            }
+            ctx.fillStyle = '#18191a';
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, 0, 0, cw, ch);
+            let out = canvas.toDataURL('image/jpeg', 0.78);
+            if (out.length > 220000) out = canvas.toDataURL('image/jpeg', 0.58);
+            if (out.length > 290000) out = canvas.toDataURL('image/jpeg', 0.44);
+            const clean = safeFacebookUrl(out);
+            if (!clean) reject(new Error('压缩后照片仍超出大小限制'));
+            else resolve(clean);
+          } catch (err) {
+            const clean = safeFacebookUrl(rawDataUrl);
+            if (clean) resolve(clean);
+            else reject(err);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openPhotoPickerSheet() {
+    const composer = local.composer;
+    local.overlay = {
+      kind: 'mediaSheet',
+      draftPhoto: composer?.photo || '',
+      draftDesc: composer?.photoDesc || '',
+      uploading: false,
+      error: '',
+    };
+    rerenderSelf();
+  }
+
   function openComposer({ storyMode = false, openPhotoSheet = false } = {}) {
     if (local.view !== 'composer') {
       local.returnView = local.view;
@@ -1127,7 +1200,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       storyMode: Boolean(storyMode),
       draft: '',
       photo: '',
-      mediaKind: 'photo',
+      photoDesc: '',
       audience: 'public',
       activeExtra: '',
       extras: {
@@ -1137,7 +1210,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         feeling: '',
       },
     };
-    local.overlay = openPhotoSheet ? { kind: 'mediaSheet', mediaKind: 'photo', error: '' } : null;
+    local.overlay = openPhotoSheet
+      ? { kind: 'mediaSheet', draftPhoto: '', draftDesc: '', uploading: false, error: '' }
+      : null;
     rerenderSelf();
   }
 
@@ -2209,7 +2284,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       buildButton(
         doc,
         'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-iconbtn--photo',
-        'Create a post with a photo URL',
+        'Add photo or scene description',
         () => openComposer({ storyMode: false, openPhotoSheet: true }),
         'photo',
         21
@@ -2298,12 +2373,13 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           if (typeof img.remove === 'function') img.remove();
         });
         storyCard.appendChild(img);
-      } else if (story.text) {
-        const captionParts = splitFacebookTranslation(story.text);
+      } else if (story.text || story.image?.alt) {
+        const rawStoryFallback = story.text || story.image?.alt || '';
+        const captionParts = splitFacebookTranslation(rawStoryFallback);
         const storyCaption =
           captionParts.hasTranslation && local.defaultLang === 'zh'
             ? captionParts.translation
-            : captionParts.original || story.text;
+            : captionParts.original || rawStoryFallback;
         storyCard.appendChild(makeEl(doc, 'span', 'st-cp-fb-story-alt', storyCaption));
       }
 
@@ -2982,7 +3058,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       sendBtn.replaceChildren(createSvgIcon(doc, ready ? 'send' : 'plusCircle', ready ? 17 : 20, 1.75));
     });
     textarea.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         if (typeof form.requestSubmit === 'function') form.requestSubmit();
       }
@@ -3047,11 +3123,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       storyMode: false,
       draft: '',
       photo: '',
-      mediaKind: 'photo',
+      photoDesc: '',
       audience: 'public',
       activeExtra: '',
       extras: { music: '', taggedPeople: '', location: '', feeling: '' },
     };
+    if (typeof composer.photoDesc !== 'string') composer.photoDesc = '';
     local.composer = composer;
 
     const page = makeEl(doc, 'main', 'st-cp-fb-newpost-page');
@@ -3157,54 +3234,87 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     draft.value = composer.draft;
     body.appendChild(draft);
 
-    if (composer.photo) {
+    const hasMediaAttachment = Boolean(composer.photo || composer.photoDesc.trim());
+    if (hasMediaAttachment) {
       const attachment = makeEl(doc, 'div', 'st-cp-fb-attachment');
-      attachment.appendChild(
+      const mainArea = makeEl(doc, 'div', 'st-cp-fb-attachment-main');
+      mainArea.addEventListener('click', openPhotoPickerSheet);
+
+      const thumb = makeEl(doc, 'div', 'st-cp-fb-attachment-thumb');
+      if (composer.photo) {
+        const thumbImg = doc.createElement('img');
+        thumbImg.src = composer.photo;
+        thumbImg.alt = composer.photoDesc.trim() || 'Selected photo';
+        thumbImg.referrerPolicy = 'no-referrer';
+        thumb.appendChild(thumbImg);
+      } else {
+        thumb.appendChild(createSvgIcon(doc, 'camera', 20, 1.8));
+      }
+      mainArea.appendChild(thumb);
+
+      const info = makeEl(doc, 'div', 'st-cp-fb-attachment-info');
+      info.appendChild(
         makeEl(
           doc,
           'span',
-          '',
-          `${composer.mediaKind === 'gif' ? 'GIF' : 'Photo'} attached`
+          'st-cp-fb-attachment-title',
+          composer.photo
+            ? (composer.photoDesc.trim() ? '已附照片与画面描述' : '已附手机照片')
+            : '已添加照片画面描述'
         )
       );
-      attachment.appendChild(
+      info.appendChild(
+        makeEl(
+          doc,
+          'span',
+          'st-cp-fb-attachment-desc',
+          composer.photoDesc.trim() || '点击可补充照片描述或更换照片'
+        )
+      );
+      mainArea.appendChild(info);
+      attachment.appendChild(mainArea);
+
+      const actions = makeEl(doc, 'div', 'st-cp-fb-attachment-actions');
+      actions.appendChild(
         buildButton(
           doc,
           'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
-          'Remove attachment',
+          '编辑照片或描述',
+          openPhotoPickerSheet,
+          'edit',
+          15
+        )
+      );
+      actions.appendChild(
+        buildButton(
+          doc,
+          'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
+          '移除照片或描述',
           () => {
             composer.photo = '';
+            composer.photoDesc = '';
             rerenderSelf();
           },
           'close',
           16
         )
       );
+      attachment.appendChild(actions);
       body.appendChild(attachment);
     }
 
     page.appendChild(body);
 
     const footer = makeEl(doc, 'div', 'st-cp-fb-newpost-footer');
-    footer.appendChild(
-      buildButton(
-        doc,
-        'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
-        'Add photo URL',
-        () => {
-          local.overlay = { kind: 'mediaSheet', mediaKind: 'photo', error: '' };
-          rerenderSelf();
-        },
-        'photo',
-        20
-      )
+    const photoToolBtn = makeEl(doc, 'button', 'st-cp-fb-photo-toolbtn');
+    photoToolBtn.type = 'button';
+    photoToolBtn.setAttribute('aria-label', '上传手机照片或填写画面描述');
+    photoToolBtn.appendChild(createSvgIcon(doc, 'photo', 18, 1.9));
+    photoToolBtn.appendChild(
+      makeEl(doc, 'span', '', hasMediaAttachment ? '修改照片/描述' : '照片 / 描述')
     );
-    const gifBtn = buildButton(doc, 'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost', 'Add GIF URL', () => {
-      local.overlay = { kind: 'mediaSheet', mediaKind: 'gif', error: '' };
-      rerenderSelf();
-    });
-    gifBtn.appendChild(makeEl(doc, 'span', 'st-cp-fb-gif-label', 'GIF'));
-    footer.appendChild(gifBtn);
+    photoToolBtn.addEventListener('click', openPhotoPickerSheet);
+    footer.appendChild(photoToolBtn);
 
     const submitBtn = makeEl(
       doc,
@@ -3215,7 +3325,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     submitBtn.type = 'button';
     submitBtn.style.marginLeft = 'auto';
     const canSubmit = () =>
-      !isGenerating && (composer.storyMode ? Boolean(composer.photo) : Boolean(composer.draft.trim() || composer.photo));
+      !isGenerating &&
+      Boolean(composer.draft.trim() || composer.photo || composer.photoDesc.trim());
     submitBtn.disabled = !canSubmit();
 
     draft.addEventListener('input', () => {
@@ -3229,6 +3340,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         storyMode: composer.storyMode,
         text: composer.draft.trim(),
         image: composer.photo,
+        alt: composer.photoDesc.trim(),
         audience: composer.audience,
         music: composer.extras.music.trim(),
         taggedPeople: composer.extras.taggedPeople.trim(),
@@ -3333,58 +3445,144 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     if (ov.kind === 'mediaSheet') {
+      if (typeof ov.draftPhoto !== 'string') ov.draftPhoto = local.composer?.photo || '';
+      if (typeof ov.draftDesc !== 'string') ov.draftDesc = local.composer?.photoDesc || '';
+
       const sheet = makeEl(doc, 'div', 'st-cp-fb-sheet');
       sheet.setAttribute('role', 'dialog');
-      sheet.setAttribute('aria-label', 'Add photo or GIF URL');
+      sheet.setAttribute('aria-label', '添加照片或画面描述');
       sheet.addEventListener('click', (e) => {
         if (e.target === sheet) closeOverlay();
       });
 
       const panel = makeEl(doc, 'div', 'st-cp-fb-sheet-panel');
       const head = makeEl(doc, 'div', 'st-cp-fb-dialog-head');
-      const mediaLabel = ov.mediaKind === 'gif' ? 'GIF' : 'photo';
-      head.appendChild(makeEl(doc, 'h2', 'st-cp-fb-dialog-title', `Add a ${mediaLabel}`));
+      head.appendChild(makeEl(doc, 'h2', 'st-cp-fb-dialog-title', '添加照片 / 画面描述'));
       head.appendChild(
         buildButton(doc, 'st-cp-fb-iconbtn st-cp-fb-dialog-close', 'Close media picker', closeOverlay, 'close', 17)
       );
       panel.appendChild(head);
 
       const form = makeEl(doc, 'form', 'st-cp-fb-dialog-body');
-      form.appendChild(makeEl(doc, 'label', 'st-cp-fb-cache-field', ov.mediaKind === 'gif' ? 'GIF URL' : 'Photo URL'));
-      const urlInput = makeEl(doc, 'input', 'st-cp-fb-photo-url');
-      urlInput.type = 'url';
-      urlInput.placeholder = 'https://…';
-      urlInput.setAttribute('aria-label', ov.mediaKind === 'gif' ? 'GIF URL' : 'Photo URL');
-      urlInput.setAttribute('data-fb-focus', 'media-sheet-url');
-      urlInput.value = local.composer?.photo || '';
-      form.appendChild(urlInput);
+
+      const fileInput = doc.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*';
+      fileInput.className = 'st-cp-sr-only';
+      fileInput.tabIndex = -1;
+      form.appendChild(fileInput);
+
+      const uploadRow = makeEl(doc, 'div', 'st-cp-fb-photo-upload-row');
+      const uploadBtn = makeEl(doc, 'button', 'st-cp-fb-photo-upload-btn');
+      uploadBtn.type = 'button';
+      uploadBtn.disabled = Boolean(ov.uploading);
+      uploadBtn.appendChild(createSvgIcon(doc, 'upload', 16, 2));
+      uploadBtn.appendChild(
+        makeEl(
+          doc,
+          'span',
+          '',
+          ov.uploading ? '正在读取压缩…' : (ov.draftPhoto ? '更换手机相册照片' : '上传手机相册照片')
+        )
+      );
+      uploadBtn.addEventListener('click', () => {
+        if (!ov.uploading) fileInput.click();
+      });
+      uploadRow.appendChild(uploadBtn);
+      form.appendChild(uploadRow);
+
+      if (ov.draftPhoto) {
+        const previewCard = makeEl(doc, 'div', 'st-cp-fb-photo-preview-card');
+        const previewImg = doc.createElement('img');
+        previewImg.src = ov.draftPhoto;
+        previewImg.alt = ov.draftDesc.trim() || '已选照片预览';
+        previewImg.referrerPolicy = 'no-referrer';
+        previewCard.appendChild(previewImg);
+
+        const clearPhotoBtn = makeEl(doc, 'button', 'st-cp-fb-photo-preview-clear', '移除照片');
+        clearPhotoBtn.type = 'button';
+        clearPhotoBtn.addEventListener('click', () => {
+          ov.draftPhoto = '';
+          ov.error = '';
+          rerenderSelf();
+        });
+        previewCard.appendChild(clearPhotoBtn);
+        form.appendChild(previewCard);
+      }
+
+      form.appendChild(makeEl(doc, 'label', 'st-cp-fb-cache-field', '照片画面描述（可只写描述不传图）'));
+      const descInput = makeEl(doc, 'textarea', 'st-cp-fb-photo-desc-input');
+      descInput.rows = 3;
+      descInput.maxLength = 300;
+      descInput.placeholder = '例如：落地窗外的晚霞与两杯冰美式（不传真图也会生成画面卡片，传图后补充描述可让角色看懂照片）…';
+      descInput.setAttribute('aria-label', '照片画面描述');
+      descInput.setAttribute('data-fb-focus', 'media-sheet-desc');
+      descInput.value = ov.draftDesc;
+      descInput.addEventListener('input', () => {
+        ov.draftDesc = descInput.value;
+        if (ov.error) {
+          ov.error = '';
+          errEl.hidden = true;
+        }
+      });
+      form.appendChild(descInput);
+
+      form.appendChild(
+        makeEl(
+          doc,
+          'p',
+          'st-cp-fb-photo-hint',
+          '支持单独上传手机照片、单独填写画面描述，或两者同时使用。'
+        )
+      );
 
       const errEl = makeEl(doc, 'p', 'st-cp-fb-sheet-error', ov.error || '');
       errEl.hidden = !ov.error;
       form.appendChild(errEl);
 
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = '';
+        if (!file) return;
+        ov.uploading = true;
+        ov.error = '';
+        rerenderSelf();
+        try {
+          const compressed = await compressFacebookPhotoFile(doc, file);
+          ov.draftPhoto = compressed;
+        } catch (err) {
+          ov.error = err instanceof Error ? err.message : '读取手机照片失败';
+        } finally {
+          ov.uploading = false;
+          if (local.overlay === ov) rerenderSelf();
+        }
+      });
+
       const submitBtn = makeEl(
         doc,
         'button',
         'st-cp-fb-primary-button',
-        local.composer?.storyMode ? 'Add to story' : 'Add to post'
+        local.composer?.storyMode ? '添加到快拍' : '添加到动态'
       );
       submitBtn.type = 'submit';
       submitBtn.style.width = '100%';
+      submitBtn.disabled = Boolean(ov.uploading);
       form.appendChild(submitBtn);
 
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        const url = safeFacebookUrl(urlInput.value.trim());
-        if (!url) {
-          ov.error = `Enter a valid HTTPS ${mediaLabel} URL.`;
+        if (ov.uploading) return;
+        const cleanPhoto = ov.draftPhoto ? safeFacebookUrl(ov.draftPhoto) : '';
+        const cleanDesc = ov.draftDesc.trim();
+        if (!cleanPhoto && !cleanDesc) {
+          ov.error = '请上传一张手机照片，或填写照片画面描述。';
           errEl.textContent = ov.error;
           errEl.hidden = false;
           return;
         }
         if (local.composer) {
-          local.composer.photo = url;
-          local.composer.mediaKind = ov.mediaKind;
+          local.composer.photo = cleanPhoto;
+          local.composer.photoDesc = cleanDesc;
         }
         closeOverlay();
       });

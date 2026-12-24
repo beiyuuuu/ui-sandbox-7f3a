@@ -1101,10 +1101,22 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       }
     };
 
-    searchInput.addEventListener('input', () => {
+    let homeSearchComposing = false;
+    searchInput.addEventListener('compositionstart', () => {
+      homeSearchComposing = true;
+    });
+    searchInput.addEventListener('compositionend', () => {
+      homeSearchComposing = false;
       local.homeSearchDirty = true;
       local.homeSearch = searchInput.value;
       clearSearchBtn.hidden = !local.homeSearch;
+      paintFeedList();
+    });
+    searchInput.addEventListener('input', (e) => {
+      local.homeSearchDirty = true;
+      local.homeSearch = searchInput.value;
+      clearSearchBtn.hidden = !local.homeSearch;
+      if (homeSearchComposing || (e && e.isComposing)) return;
       paintFeedList();
     });
 
@@ -1490,9 +1502,20 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       }
     };
 
-    commentSearchInput.addEventListener('input', () => {
+    let commentSearchComposing = false;
+    commentSearchInput.addEventListener('compositionstart', () => {
+      commentSearchComposing = true;
+    });
+    commentSearchInput.addEventListener('compositionend', () => {
+      commentSearchComposing = false;
       local.commentSearchByPost.set(post.id, commentSearchInput.value);
       commentSearchClear.hidden = !commentSearchInput.value;
+      paintComments();
+    });
+    commentSearchInput.addEventListener('input', (e) => {
+      local.commentSearchByPost.set(post.id, commentSearchInput.value);
+      commentSearchClear.hidden = !commentSearchInput.value;
+      if (commentSearchComposing || (e && e.isComposing)) return;
       paintComments();
     });
 

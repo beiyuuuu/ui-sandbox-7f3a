@@ -87,10 +87,7 @@
   transform: scale(0.94);
 }
 
-#st-cyber-phone-root .st-cp-live button:focus-visible,
-#st-cyber-phone-root .st-cp-live input:focus-visible {
-  --cp-inp-outline: 2px solid rgba(255, 198, 128, 0.85);
-  --cp-inp-outline-offset: 2px;
+#st-cyber-phone-root .st-cp-live button:focus-visible {
   outline: 2px solid rgba(255, 198, 128, 0.85);
   outline-offset: 2px;
 }

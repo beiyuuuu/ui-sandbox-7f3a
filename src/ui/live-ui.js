@@ -1468,6 +1468,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     lobbyDirInput.maxLength = 100;
     lobbyDirInput.autocomplete = 'off';
     lobbyDirInput.setAttribute('aria-label', '直播刷新方向');
+    lobbyDirInput.setAttribute('data-live-focus', 'lobby-dir');
 
     const lobbyDirClear = makeEl(doc, 'button', 'st-cp-live-lobby-dir-clear', '✕');
     lobbyDirClear.type = 'button';
@@ -1790,6 +1791,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     chatInput.maxLength = 60;
     chatInput.autocomplete = 'off';
     chatInput.setAttribute('aria-label', '发送弹幕');
+    chatInput.setAttribute('data-live-focus', 'room-chat');
     chatInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
@@ -1926,6 +1928,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     qtyInput.min = '1';
     qtyInput.max = String(LIVE_QTY_MAX);
     qtyInput.setAttribute('aria-label', '自定义礼物数量');
+    qtyInput.setAttribute('data-live-focus', 'gift-qty');
     const selectCustom = () => {
       for (const c of qtyChips) c.classList.remove('is-sel');
       customWrap.classList.add('is-sel');

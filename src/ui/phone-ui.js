@@ -2926,14 +2926,31 @@ export function createCyberPhoneUI(callbacks) {
     paintScreen();
   }
 
+  const FOCUS_ATTRS = [
+    'data-cp-focus',
+    'data-ai-focus',
+    'data-rd-focus',
+    'data-fb-focus',
+    'data-x-focus',
+    'data-ct-focus',
+    'data-wx-focus',
+    'data-nt-focus',
+    'data-live-focus',
+  ];
   function captureFocus() {
     const a = doc.activeElement;
     if (!a || !refs.screen.contains(a)) return null;
-    const cpKey = a.getAttribute('data-cp-focus');
-    const aiKey = cpKey ? '' : a.getAttribute('data-ai-focus');
-    const key = cpKey || aiKey;
+    let key = '';
+    let attr = '';
+    for (const candidate of FOCUS_ATTRS) {
+      const v = a.getAttribute(candidate);
+      if (v) {
+        key = v;
+        attr = candidate;
+        break;
+      }
+    }
     if (!key) return null;
-    const attr = cpKey ? 'data-cp-focus' : 'data-ai-focus';
     const info = { key, attr, start: null, end: null };
     try {
       if (typeof a.selectionStart === 'number') { info.start = a.selectionStart; info.end = a.selectionEnd; }
@@ -4797,7 +4814,7 @@ export function createCyberPhoneUI(callbacks) {
     const input = (key, placeholder, max) => {
       const el = h('input', { class: 'st-cp-input', type: 'text', maxlength: String(max), placeholder, 'aria-label': placeholder, 'data-cp-focus': `ac-${key}`, value: str(d[key]) });
       el.addEventListener('input', () => { d[key] = el.value; });
-      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAddContact(); } });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); submitAddContact(); } });
       return el;
     };
     const select = (key, options, label) => {
@@ -4838,7 +4855,7 @@ export function createCyberPhoneUI(callbacks) {
         value: str(d[key]),
       });
       el.addEventListener('input', () => { d[key] = el.value; });
-      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveProfile(); } });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); saveProfile(); } });
       return el;
     }
     const select = h('select', { class: 'st-cp-input st-cp-select', 'data-cp-focus': 'pf-verifyType' },
@@ -4922,7 +4939,7 @@ export function createCyberPhoneUI(callbacks) {
       topicLabel.textContent = t;
       topicLabel.hidden = !t;
     });
-    customInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); paint(true); } });
+    customInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); paint(true); } });
 
     const topics = h('div', { class: 'st-cp-topicpicker', role: 'radiogroup', 'aria-label': '#带话题#' },
       h('span', { class: 'st-cp-topicpicker__label', text: '#话题#' }),
@@ -5930,7 +5947,7 @@ export function createCyberPhoneUI(callbacks) {
         ui.imMatterDraft = '';
         emit('onUpsertIMessageOpenMatter', { contactId: contact.id, contactName: contact.name, text, done: false });
       };
-      matterAddInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addMatter(); } });
+      matterAddInp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !composing) { e.preventDefault(); addMatter(); } });
 
       const matterRows = [
         h('div', { class: 'st-cp-row st-cp-im-inline-add' },
@@ -5980,7 +5997,15 @@ export function createCyberPhoneUI(callbacks) {
         value: ui.imMemorySearch,
         'data-cp-focus': 'im-ltm-search',
       });
-      searchInp.addEventListener('input', () => { ui.imMemorySearch = searchInp.value; paint(true); });
+      searchInp.addEventListener('input', (e) => {
+        ui.imMemorySearch = searchInp.value;
+        if ((e && e.isComposing) || composing) return;
+        paint(true);
+      });
+      searchInp.addEventListener('compositionend', () => {
+        ui.imMemorySearch = searchInp.value;
+        paint(true);
+      });
 
       const ltmRows = [
         h('div', { class: 'st-cp-row st-cp-im-inline-add' },
@@ -8197,15 +8222,21 @@ export function createCyberPhoneUI(callbacks) {
           'data-cp-focus': `${focusPrefix}-${key}`,
           value: draftObj[key],
         });
-        el.addEventListener('input', () => {
+        el.addEventListener('input', (e) => {
           draftObj[key] = el.value;
           const targetEl = refs.screen && refs.screen.querySelector('.st-cp-wallet-pass__target');
           if (targetEl) targetEl.textContent = describeFn(draftObj).targetValue;
           setDirty();
-          if (key === 'customModel' && availModels.length) {
+          if (key === 'customModel' && availModels.length && !(e && e.isComposing) && !composing) {
             paint(true);
           }
         });
+        if (key === 'customModel') {
+          el.addEventListener('compositionend', () => {
+            draftObj[key] = el.value;
+            if (availModels.length) paint(true);
+          });
+        }
         return h('div', { class: 'st-cp-field st-cp-field--inset' },
           h('div', { class: 'st-cp-field__head' },
             h('span', { class: 'st-cp-field__label', text: label }),
@@ -8851,7 +8882,7 @@ export function createCyberPhoneUI(callbacks) {
       ui.memTagDirty = tagInput.value.trim() !== curExtractTagStr;
     });
     tagInput.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
+      if (ev.key === 'Enter' && !ev.isComposing && !composing) {
         ev.preventDefault();
         commitTagDraft(tagInput.value);
       }
@@ -8887,7 +8918,7 @@ export function createCyberPhoneUI(callbacks) {
       ui.memSumTagDirty = sumTagInput.value.trim() !== curSummaryTagStr;
     });
     sumTagInput.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
+      if (ev.key === 'Enter' && !ev.isComposing && !composing) {
         ev.preventDefault();
         commitSumTagDraft(sumTagInput.value);
       }

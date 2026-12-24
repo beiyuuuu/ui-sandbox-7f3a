@@ -182,9 +182,24 @@ html body #st-cyber-phone-root .st-cp-shell select {
   border-radius: var(--cp-inp-radius, 0) !important;
   color: var(--cp-inp-fg, inherit) !important;
   box-shadow: var(--cp-inp-shadow, none) !important;
-  outline: var(--cp-inp-outline, none) !important;
-  outline-offset: var(--cp-inp-outline-offset, 0px) !important;
+  outline: none !important;
+  outline-offset: 0 !important;
   text-shadow: none !important;
+}
+
+html body #st-cyber-phone-root .st-cp-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+html body #st-cyber-phone-root .st-cp-shell textarea {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+html body #st-cyber-phone-root .st-cp-shell input[type="search"]::-webkit-search-decoration,
+html body #st-cyber-phone-root .st-cp-shell input[type="search"]::-webkit-search-cancel-button,
+html body #st-cyber-phone-root .st-cp-shell input[type="search"]::-webkit-search-results-button,
+html body #st-cyber-phone-root .st-cp-shell input[type="search"]::-webkit-search-results-decoration {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  display: none !important;
 }
 
 html body #st-cyber-phone-root .st-cp-shell input::placeholder,
@@ -223,7 +238,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   outline: none;
 }
 
-#st-cyber-phone-root :focus-visible {
+#st-cyber-phone-root :where(button, [role="button"], a, [tabindex]):not(input):not(textarea):not(select):focus-visible {
   outline: 2px solid var(--st-cp-focus);
   outline-offset: 2px;
 }

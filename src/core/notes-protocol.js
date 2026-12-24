@@ -709,7 +709,11 @@ function collectFacebookDelta(fbApp, fbCursor, { userName }) {
     const isViewer = p.isViewer === true || String(p.authorId || p.author || '') === viewerId;
     const privacy = p.privacy || p.audience || 'public';
     const visTag = privacy === 'friends' ? '[好友可见]' : (privacy === 'private' ? '[仅自己可见]' : '[公开]');
-    const snippet = cleanLine(p.text, 200);
+    const rawImgAlt = Array.isArray(p.images) && p.images[0]?.alt && p.images[0].alt !== 'Post photo'
+      ? cleanLine(p.images[0].alt, 100)
+      : '';
+    const textBody = p.text && String(p.text).trim() ? cleanLine(p.text, 200) : '';
+    const snippet = [textBody, rawImgAlt ? `[配图：${rawImgAlt}]` : ''].filter(Boolean).join(' ') || (Array.isArray(p.images) && p.images.length > 0 ? '[照片动态]' : '[空]');
     const reaction = cleanLine(p.myReaction || p.reaction, 32);
 
     const eventLines = [];

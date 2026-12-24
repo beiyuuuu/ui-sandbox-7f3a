@@ -120,11 +120,7 @@
 }
 
 #st-cyber-phone-root .st-cp-rd button:focus-visible,
-#st-cyber-phone-root .st-cp-rd [tabindex]:focus-visible,
-#st-cyber-phone-root .st-cp-rd input:focus-visible,
-#st-cyber-phone-root .st-cp-rd textarea:focus-visible {
-  --cp-inp-outline: 2px solid var(--rd-focus);
-  --cp-inp-outline-offset: -2px;
+#st-cyber-phone-root .st-cp-rd [tabindex]:not(input):not(textarea):not(select):focus-visible {
   outline: 2px solid var(--rd-focus);
   outline-offset: -2px;
 }

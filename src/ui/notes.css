@@ -344,6 +344,12 @@
   padding: 0 7px 0 9px;
   border-radius: 9px;
   background: var(--nt-search-bg);
+  transition: box-shadow 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-nt-search-wrap:focus-within,
+#st-cyber-phone-root .st-cp-nt-focus-wrap:focus-within {
+  box-shadow: inset 0 0 0 1px var(--nt-accent);
 }
 
 #st-cyber-phone-root .st-cp-nt-search-icon {
@@ -714,6 +720,8 @@
 }
 
 #st-cyber-phone-root .st-cp-nt-group-card {
+  width: 100%;
+  min-width: 0;
   background: var(--nt-card);
   border-radius: 11px;
   overflow: hidden;
@@ -723,6 +731,9 @@
 
 #st-cyber-phone-root .st-cp-nt-row {
   position: relative;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   padding: 8.5px 12px 8.5px 14px;
@@ -745,14 +756,15 @@
 }
 
 #st-cyber-phone-root .st-cp-nt-row-main {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   border: 0;
   padding: 0;
   background: transparent;
   text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 #st-cyber-phone-root .st-cp-nt-row-title-line {
@@ -760,11 +772,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 #st-cyber-phone-root .st-cp-nt-row-title {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
+  max-width: 100%;
+  display: block;
   font-size: 13.8px;
   font-weight: 620;
   line-height: 1.28;
@@ -776,7 +794,7 @@
 }
 
 #st-cyber-phone-root .st-cp-nt-row-chevron {
-  flex: none;
+  flex: 0 0 auto;
   color: var(--nt-tertiary);
   display: inline-flex;
 }
@@ -785,20 +803,26 @@
   display: flex;
   align-items: baseline;
   gap: 7px;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
+  overflow: hidden;
+  margin-top: 2px;
   font-size: 12px;
   line-height: 1.34;
 }
 
 #st-cyber-phone-root .st-cp-nt-row-date {
-  flex: none;
+  flex: 0 0 auto;
   color: var(--nt-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 #st-cyber-phone-root .st-cp-nt-row-snippet {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
+  max-width: 100%;
+  display: block;
   color: var(--nt-preview);
   overflow: hidden;
   text-overflow: ellipsis;

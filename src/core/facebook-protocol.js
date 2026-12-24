@@ -1839,37 +1839,104 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
   }
 
   // 3. Comments
+  const perPostCommentSeq = new Map();
+  const isPlaceholderRootParent = (val, postRef, postObj) => {
+    const k = nameKey(String(val || '').replace(/^[#@]+/, ''));
+    if (!k) return true;
+    if (['-', '—', '--', 'none', 'null', 'nil', 'root', 'top', '0', '无', '顶级', '一楼'].includes(k)) {
+      return true;
+    }
+    if (postRef && k === nameKey(String(postRef).replace(/^[#@]+/, ''))) return true;
+    if (postObj?.id && k === nameKey(postObj.id)) return true;
+    return false;
+  };
+  const findLatestCommentByAuthorName = (postObj, rawAuthorRef) => {
+    const targetKey = nameKey(String(rawAuthorRef || '').replace(/^@+/, ''));
+    if (!targetKey || !postObj || !Array.isArray(postObj.comments)) return '';
+    let matchedId = '';
+    const walk = (list) => {
+      for (const item of list) {
+        if (!item) continue;
+        const person = findFacebookPerson(state, item.author);
+        if (person && nameKey(person.name) === targetKey) {
+          matchedId = item.id;
+        }
+        if (Array.isArray(item.replies) && item.replies.length > 0) walk(item.replies);
+      }
+    };
+    walk(postObj.comments);
+    return matchedId;
+  };
+
   for (const { kind, fields } of blocks) {
     if (kind !== 'comment') continue;
     const runComment = () => {
       const actor = resolvePerson(state, fields.author, true);
       if (actor.id === state.viewer.id) fail('AI cannot repeat the player’s comment.');
       let targetPost = null;
+      const postRef = clean(fields.post, 120);
       if (strict) {
         if (req?.kind !== 'demo' && (!req?.postId || fields.post !== req.postId)) {
           fail('Comment is outside the requested post.');
         }
         targetPost = findFacebookPost(state, fields.post);
       } else {
-        const postRef = clean(fields.post, 120);
         if (!postRef || postRef.toLowerCase() === 'latest') {
           targetPost = (req?.postId ? findFacebookPost(state, req.postId) : null) || state.posts[0] || null;
         } else {
-          targetPost = batchPostsByAlias.get(nameKey(postRef)) || findFacebookPost(state, postRef);
+          const cleanPostRef = postRef.replace(/^#+/, '');
+          targetPost =
+            batchPostsByAlias.get(nameKey(postRef)) ||
+            batchPostsByAlias.get(nameKey(cleanPostRef)) ||
+            findFacebookPost(state, postRef);
         }
         if (!targetPost) return;
       }
       const rawParent = clean(fields.parent, 120);
-      const resolvedParent = !strict && rawParent
-        ? (batchCommentsByAlias.get(nameKey(rawParent)) || rawParent)
-        : fields.parent;
+      let resolvedParent = fields.parent;
+      if (!strict) {
+        if (!rawParent || isPlaceholderRootParent(rawParent, postRef, targetPost)) {
+          resolvedParent = '';
+        } else {
+          const cleanParentKey = nameKey(rawParent.replace(/^[#@]+/, ''));
+          const scopedAlias = batchCommentsByAlias.get(`${targetPost.id}::${cleanParentKey}`);
+          const globalAlias = batchCommentsByAlias.get(cleanParentKey);
+          if (scopedAlias && findFacebookComment(targetPost, scopedAlias)) {
+            resolvedParent = scopedAlias;
+          } else if (globalAlias && findFacebookComment(targetPost, globalAlias)) {
+            resolvedParent = globalAlias;
+          } else if (findFacebookComment(targetPost, rawParent)) {
+            resolvedParent = rawParent;
+          } else if (findFacebookComment(targetPost, rawParent.replace(/^[#@]+/, ''))) {
+            resolvedParent = rawParent.replace(/^[#@]+/, '');
+          } else {
+            const byAuthor = findLatestCommentByAuthorName(targetPost, rawParent);
+            resolvedParent = byAuthor || '';
+          }
+        }
+      }
       const row = addCommentInternal(state, targetPost, resolvedParent, actor, fields, {
         automatic: true,
         strict,
         notifications: addedNotifications,
       });
-      if (!strict && fields.id) {
-        batchCommentsByAlias.set(nameKey(fields.id), row.id);
+      if (!strict) {
+        const nextSeq = (perPostCommentSeq.get(targetPost.id) || 0) + 1;
+        perPostCommentSeq.set(targetPost.id, nextSeq);
+        const autoKey = `c${nextSeq}`;
+        if (!batchCommentsByAlias.has(`${targetPost.id}::${autoKey}`)) {
+          batchCommentsByAlias.set(`${targetPost.id}::${autoKey}`, row.id);
+        }
+        if (!batchCommentsByAlias.has(autoKey)) {
+          batchCommentsByAlias.set(autoKey, row.id);
+        }
+        if (fields.id) {
+          const cleanIdKey = nameKey(String(fields.id).replace(/^[#@]+/, ''));
+          if (cleanIdKey) {
+            batchCommentsByAlias.set(`${targetPost.id}::${cleanIdKey}`, row.id);
+            batchCommentsByAlias.set(cleanIdKey, row.id);
+          }
+        }
       }
       addedComments.push(row);
       applied = true;
@@ -2500,6 +2567,12 @@ function buildFacebookMemorySummary(fbState) {
     .filter(Boolean)
     .slice(0, 4);
 
+  const countCommentsTree = (list) =>
+    (Array.isArray(list) ? list : []).reduce(
+      (sum, item) => sum + (item ? 1 + countCommentsTree(item.replies) : 0),
+      0
+    );
+
   if (visiblePosts.length === 0) {
     lines.push('- Facebook 信息流暂无已缓存动态。');
   } else {
@@ -2508,7 +2581,17 @@ function buildFacebookMemorySummary(fbState) {
       const textSnippet = clean(splitFacebookTranslation(post.text).original, 72);
       const mediaNote = summarizeFacebookPostMediaForPrompt(post);
       const snippet = [textSnippet, mediaNote].filter(Boolean).join(' ') || '[图片动态]';
-      lines.push(`- [${post.id}] ${author}（${post.time}）：${snippet}（赞 ${post.likes} / 评 ${post.comments.length}）`);
+      const totalComments = countCommentsTree(post.comments);
+      lines.push(`- [${post.id}] ${author}（${post.time}）：${snippet}（赞 ${post.likes} / 评 ${totalComments}）`);
+      if (Array.isArray(post.comments) && post.comments.length > 0) {
+        const commentPreviews = post.comments.slice(-3).map((c) => {
+          const cAuthor = findFacebookPerson(state, c.author)?.name || c.author;
+          const cText = clean(splitFacebookTranslation(c.text).original, 36);
+          const replyHint = Array.isArray(c.replies) && c.replies.length > 0 ? `(+${c.replies.length}条回复)` : '';
+          return `[${c.id}] ${cAuthor}：「${cText}」${replyHint}`;
+        });
+        lines.push(`  └ 已有评论 ID（可用 parent= 追评盖楼）：${commentPreviews.join('；')}`);
+      }
     }
   }
   return lines.join('\n');
@@ -2652,7 +2735,8 @@ export function buildStandaloneFacebookPrompt({
       '<facebook>',
       'profile|角色姓名|职业或身份|所在城市|个人简介|friends',
       'post|p1|作者姓名|5m|public|动态正文内容⟡中文译文⟡|可选配图画面简述',
-      'comment|p1|评论人姓名|2m|评论内容⟡中文译文⟡|可选父评论ID',
+      'comment|c1|p1|一楼评论人|3m|一楼评论内容⟡中文译文⟡',
+      'comment|c2|p1|回复人姓名|1m|楼中楼回复内容⟡中文译文⟡|c1',
       'story|作者姓名|快拍画面简述|快拍短句⟡中文译文⟡',
       'like|点赞人姓名|p1',
       'share|转发人姓名|p1',
@@ -2660,7 +2744,7 @@ export function buildStandaloneFacebookPrompt({
       'friend_accept|通过人姓名',
       '</facebook>',
       '填写说明：',
-      '1. 新发动态第2列填临时编号（如 p1、p2），紧随其后的 comment|p1|... 和 like|...|p1 会自动挂载到该新动态下；若回复下方摘要里的已有动态，则直接填已有动态 ID（如 p_fb_1）。',
+      '1. 新发动态第2列填临时编号（如 p1、p2），一楼评论标 c1、c2…，紧随其后的楼中楼回复在最末列填父评论 ID（如 c1 或已有评论 c_fb_1）即可自动折叠挂载为楼中楼回复树。',
       '2. post 按从新到旧排列；配图无需编造假网址，直接在第7列写一句画面简述即可渲染为精美场景卡片（无配图可省略第7列）。',
       '3. 严禁代替玩家（viewer）发帖、评论或点赞；若确实无需新增任何内容，直接返回 <facebook></facebook>。'
     );
@@ -2670,12 +2754,28 @@ export function buildStandaloneFacebookPrompt({
     systemLines.push(`\n【挂载的 Facebook 世界书规则】\n${String(worldbookText).trim()}`);
   }
 
+  const describePostCommentsForPrompt = (postObj) => {
+    if (!postObj || !Array.isArray(postObj.comments) || postObj.comments.length === 0) return '';
+    const out = [];
+    const walk = (list, depth = 0) => {
+      for (const c of list) {
+        if (!c || out.length >= 10) break;
+        const cAuthor = findFacebookPerson(state, c.author)?.name || c.author;
+        const cBody = clean(splitFacebookTranslation(c.text).original, 64);
+        out.push(`${depth > 0 ? '  ↳ ' : '- '}[${c.id}] ${cAuthor}：「${cBody}」`);
+        if (Array.isArray(c.replies) && c.replies.length > 0) walk(c.replies, depth + 1);
+      }
+    };
+    walk(postObj.comments, 0);
+    return out.length > 0 ? `当前评论树（可用 parent=评论ID 追评盖楼）：\n${out.join('\n')}` : '';
+  };
+
   let targetLabel = req.target || '';
   const focusLines = [];
   if (kind === 'profile' && (req.personId || req.target)) {
     const p = findFacebookPerson(state, req.personId || req.target);
     targetLabel = p?.name || req.target || req.personId || '';
-    focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的 profile|... 与 1–3 条近期 post|... 动态。`);
+    focusLines.push(`【当前动作：查看「${targetLabel}」的 Facebook 主页】请补充或更新该角色的个人主页档案与 1–3 条近期动态（可附熟人评论与楼中楼互动）。`);
   } else if (kind === 'publish' && req.storyId) {
     const story = state.stories.find((item) => item.id === req.storyId);
     if (story) {
@@ -2693,13 +2793,18 @@ export function buildStandaloneFacebookPrompt({
       const pMedia = summarizeFacebookPostMediaForPrompt(p);
       const pSnippet = [pText, pMedia].filter(Boolean).join(' ') || '[图片动态]';
       focusLines.push(`【目标动态 ID：${p.id}】作者：${pAuthor}｜内容：「${pSnippet}」`);
+      const existingTree = describePostCommentsForPrompt(p);
+      if (existingTree) focusLines.push(existingTree);
       if (req.commentId) {
         const foundC = findFacebookComment(p, req.commentId);
         if (foundC?.row) {
-          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(splitFacebookTranslation(foundC.row.text).original, 120)}」——请用 comment|${p.id}|角色姓名|1m|回复内容|${foundC.row.id} 或同帖新评论与 like|角色姓名|${p.id} 作出自然互动回应！`);
+          const replyHint = includeBuiltinFormat
+            ? `comment|c1|${p.id}|角色姓名|1m|回复内容|${foundC.row.id}`
+            : `comment | id=c1 | post=${p.id} | parent=${foundC.row.id} | author=角色姓名 | time=1m | text=回复内容`;
+          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(splitFacebookTranslation(foundC.row.text).original, 120)}」——请务必用 ${replyHint} 直接挂载到该评论下形成楼中楼回复，并可补充同帖其他熟人接话与点赞互动！`);
         }
       } else {
-        focusLines.push(`请围绕动态 ${p.id} 生成 2–4 条自然的角色/好友 comment|${p.id}|... 评论与 like|角色姓名|${p.id} 点赞互动。`);
+        focusLines.push(`请围绕动态 ${p.id} 生成 2–5 条自然的角色/好友评论与楼中楼互动（先给顶级评论标 id=c1、c2，再安排 1–2 条指定 parent=c1 或上方已有评论 ID 的楼中楼接话/拆台回复）及点赞互动。`);
       }
     }
   } else if (kind === 'relation' && (req.personId || req.target)) {
@@ -2707,12 +2812,15 @@ export function buildStandaloneFacebookPrompt({
     targetLabel = p?.name || req.target || req.personId || '';
     focusLines.push(`【当前动作：与「${targetLabel}」的好友关系互动】如对方愿意通过申请，可输出 friend_accept|${targetLabel}。`);
   } else {
-    focusLines.push('【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 2–4 条鲜活的 post|p1|... 动态，并为每条新动态搭配 1–3 条好友/路人 comment|p1|... 评论，可穿插 0–2 条 story|... 快拍或好友申请。');
+    focusLines.push('【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 2–4 条鲜活的新动态（p1、p2…），为每条新动态搭配 2–4 条熟人/亲友评论（给一楼评论标 c1、c2…，并至少安排 1–2 组指定 parent=c1 的楼中楼接话或熟人拆台回复），可穿插 0–2 条快拍或好友申请。');
   }
 
   if (!state.viewer.initialized) {
+    const viewerHint = includeBuiltinFormat
+      ? `viewer_profile|${userName}|职业或身份|所在城市|学校或教育背景|贴合人设的 Facebook 个人简介（外语可附 ⟡中文译文⟡）`
+      : `profile | person=viewer | name=${userName} | work=职业与机构 | education=院校与专业 | location=所在城市 | bio=贴合玩家人设的主页签名`;
     focusLines.push(
-      `【必填初始化】：玩家「${userName}」本人的 Facebook 个人主页尚未初始化！请务必根据玩家人设与世界观，在本次 <facebook> 开头输出一行玩家本人档案：viewer_profile|${userName}|职业或身份|所在城市|学校或教育背景|贴合人设的 Facebook 个人简介（外语可附 ⟡中文译文⟡）。`
+      `【必填初始化】：玩家「${userName}」本人的 Facebook 个人主页尚未初始化！请务必根据玩家人设与世界观，在本次 <facebook> 开头输出一行玩家本人档案：${viewerHint}。`
     );
   }
 
@@ -2724,7 +2832,7 @@ export function buildStandaloneFacebookPrompt({
     ? [
         '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
         ...pendingItems,
-        '请务必针对上述对应 postId 输出自然的好友/角色 comment|postId|... 与 like|角色姓名|postId 互动回应，同时正常刷出新的 post|p1|... 动态！',
+        '请务必针对上述对应 postId / commentId 输出自然的好友/角色评论（回复玩家评论时指定 parent=对应commentId 形成楼中楼）与点赞回应，同时正常刷出新的动态！',
       ].join('\n')
     : '';
 

@@ -1757,6 +1757,11 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       `st-cp-fb-comment${isReply ? ' st-cp-fb-reply' : ''}${hasReplies ? ' has-replies' : ''}`
     );
     row.dataset.commentId = comment.id;
+    if (isReply) {
+      const branch = makeEl(doc, 'span', 'st-cp-fb-thread-branch');
+      branch.setAttribute('aria-hidden', 'true');
+      row.appendChild(branch);
+    }
 
     const avBtn = buildButton(
       doc,
@@ -3731,13 +3736,18 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
               base,
               values,
             });
+            if (doc && doc.activeElement && card.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+              try { doc.activeElement.blur(); } catch { /* ignore */ }
+            }
+            local.overlay = null;
+            const vmBefore = lastVm;
             emit('onEditFacebookCache', {
               type: ov.category,
               key: selectedItem.key,
               base,
               values,
             });
-            closeOverlay();
+            if (lastVm === vmBefore) rerenderSelf();
           } catch (err) {
             ov.error = err instanceof Error ? err.message : String(err);
             errEl.textContent = ov.error;

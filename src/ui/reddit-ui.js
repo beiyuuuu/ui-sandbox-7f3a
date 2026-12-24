@@ -946,9 +946,13 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     wrap.addEventListener('submit', (e) => {
       e.preventDefault();
       const cleaned = local.handleDraft.trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+      if (typeof input.blur === 'function') {
+        try { input.blur(); } catch { /* ignore */ }
+      }
       local.editingHandle = false;
-      rerenderSelf();
+      const vmBefore = lastVm;
       emit('onSetForumPlayerHandle', { handle: cleaned });
+      if (lastVm === vmBefore) rerenderSelf();
     });
 
     wrap.appendChild(input);

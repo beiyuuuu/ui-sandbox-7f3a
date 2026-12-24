@@ -5805,6 +5805,33 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   #st-cyber-phone-root .st-cp-input--topic,
   #st-cyber-phone-root .st-cp-imapp-input { font-size: 16px; }
   #st-cyber-phone-root .st-cp-input--topic { width: 128px; min-height: 36px; }
+
+  /* 移动端 GPU 减负：停用多层离屏高斯模糊纹理，改用高质感实色半透明表面以消除滑动掉帧与发热 */
+  #st-cyber-phone-root .st-cp-shell *,
+  #st-cyber-phone-root .st-cp-shell *::before,
+  #st-cyber-phone-root .st-cp-shell *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  #st-cyber-phone-root .st-cp-glass {
+    background: var(--st-cp-glass-solid);
+  }
+  #st-cyber-phone-root .st-cp-dock {
+    background: rgba(255, 255, 255, 0.78);
+  }
+  #st-cyber-phone-root[data-cp-theme="night"] .st-cp-dock {
+    background: rgba(42, 42, 46, 0.9);
+  }
+  #st-cyber-phone-root .st-cp-imapp-chat-header,
+  #st-cyber-phone-root .st-cp-imapp-input-area {
+    background: var(--st-cp-im-header-solid);
+  }
+  #st-cyber-phone-root .st-cp-share-sheet {
+    background: rgba(246, 246, 249, 0.97);
+  }
+  #st-cyber-phone-root[data-cp-theme="night"] .st-cp-share-sheet {
+    background: rgba(28, 28, 32, 0.97);
+  }
 }
 
 @media (max-width: 380px) {

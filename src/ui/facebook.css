@@ -16,9 +16,9 @@
   --fb-text: #080809;
   --fb-headline-muted: #65686c;
   --fb-secondary: #65686c;
-  --fb-line: rgba(0, 0, 0, 0.1);
+  --fb-line: rgba(0, 0, 0, 0.11);
   --fb-divider: #ced0d4;
-  --fb-thread-line: #cfd3d9;
+  --fb-thread-line: #c5cad3;
   --fb-soft: #e4e6eb;
   --fb-hover: #eaecf0;
   --fb-unread: #e7f3ff;
@@ -60,9 +60,9 @@
   --fb-text: #f0f2f5;
   --fb-headline-muted: #c2c6cc;
   --fb-secondary: #9fa3aa;
-  --fb-line: rgba(255, 255, 255, 0.1);
+  --fb-line: rgba(255, 255, 255, 0.13);
   --fb-divider: #383b40;
-  --fb-thread-line: #3b3e45;
+  --fb-thread-line: #484c54;
   --fb-soft: #303338;
   --fb-hover: #3b3e44;
   --fb-unread: #203147;
@@ -1084,7 +1084,7 @@
 }
 
 #st-cyber-phone-root .st-cp-fb-engagement-wrap.is-detail .st-cp-fb-engagement {
-  border-bottom: 0.5px solid var(--fb-line);
+  border-bottom: 1px solid var(--fb-line);
 }
 
 #st-cyber-phone-root .st-cp-fb-engagement-button {
@@ -1213,7 +1213,60 @@
   gap: 9px;
 }
 
-/* 嵌套回复树弯曲 L 形导引线（精准对齐 24px 回复头像中心线 x=11.25px） */
+/* 全层级回复树圆角 L 形导引线：
+   - 一级主评（36px 头像中心线 x=18px -> left=17.25px，正文起点 x=46px -> 分支偏移 -28.75px）
+   - 二级及以上子回复（24px 头像中心线 x=12px -> left=11.25px，正文起点 x=33px -> 分支偏移 -21.75px）
+   入线由独立 .st-cp-fb-thread-branch 绘制，出线由 ::before 绘制，多层嵌套零伪元素冲突 */
+#st-cyber-phone-root .st-cp-fb-comment:not(.st-cp-fb-reply).has-replies:not(.is-replies-open)::before {
+  content: "";
+  position: absolute;
+  left: 17.25px;
+  top: 40px;
+  bottom: 10px;
+  width: 22px;
+  border-left: 1.5px solid var(--fb-thread-line);
+  border-bottom: 1.5px solid var(--fb-thread-line);
+  border-bottom-left-radius: 12px;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-fb-comment:not(.st-cp-fb-reply).is-replies-open::before {
+  content: "";
+  position: absolute;
+  left: 17.25px;
+  top: 40px;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--fb-thread-line);
+  pointer-events: none;
+  z-index: 0;
+}
+
+#st-cyber-phone-root .st-cp-fb-comment:not(.st-cp-fb-reply) > .st-cp-fb-comment-main > .st-cp-fb-replies > .st-cp-fb-reply > .st-cp-fb-thread-branch {
+  position: absolute;
+  left: -28.75px;
+  top: -8px;
+  width: 22px;
+  height: 21px;
+  border-left: 1.5px solid var(--fb-thread-line);
+  border-bottom: 1.5px solid var(--fb-thread-line);
+  border-bottom-left-radius: 12px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+#st-cyber-phone-root .st-cp-fb-comment:not(.st-cp-fb-reply) > .st-cp-fb-comment-main > .st-cp-fb-replies > .st-cp-fb-reply:last-child::after {
+  content: "";
+  position: absolute;
+  left: -31px;
+  top: 3px;
+  bottom: -16px;
+  width: 7px;
+  background: var(--fb-card);
+  pointer-events: none;
+  z-index: 1;
+}
+
 #st-cyber-phone-root .st-cp-fb-comment.st-cp-fb-reply.has-replies:not(.is-replies-open)::before {
   content: "";
   position: absolute;
@@ -1239,8 +1292,7 @@
   z-index: 0;
 }
 
-#st-cyber-phone-root .st-cp-fb-comment.st-cp-fb-reply .st-cp-fb-replies > .st-cp-fb-reply::before {
-  content: "";
+#st-cyber-phone-root .st-cp-fb-comment.st-cp-fb-reply .st-cp-fb-replies > .st-cp-fb-reply > .st-cp-fb-thread-branch {
   position: absolute;
   left: -21.75px;
   top: -8px;
@@ -1258,7 +1310,7 @@
   position: absolute;
   left: -24px;
   top: 2px;
-  bottom: -14px;
+  bottom: -16px;
   width: 7px;
   background: var(--fb-card);
   pointer-events: none;
@@ -1427,8 +1479,8 @@
   padding: 5px 0 1px;
 }
 
-/* 二级回复下折叠按钮由弯曲 L 线直连（复刻 IMG_5462 无箭头 View 1 reply） */
-#st-cyber-phone-root .st-cp-fb-comment.st-cp-fb-reply > .st-cp-fb-comment-main > .st-cp-fb-replies-toggle svg {
+/* 全层级折叠回复按钮统一由弯曲 L 线直连（无多余下箭头） */
+#st-cyber-phone-root .st-cp-fb-comment > .st-cp-fb-comment-main > .st-cp-fb-replies-toggle svg {
   display: none;
 }
 

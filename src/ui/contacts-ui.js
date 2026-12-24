@@ -1112,6 +1112,12 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     saveBtn.addEventListener('click', () => {
       const cleanName = draft.name.trim();
       if (!cleanName) return;
+      if (doc && doc.activeElement && rootEl?.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+        try { doc.activeElement.blur(); } catch { /* ignore */ }
+      }
+      local.view = isEdit && local.detailId ? 'detail' : 'list';
+      local.formDraft = null;
+      const vmBefore = lastVm;
       emit('onSaveContactEntry', {
         id: draft.id || '',
         name: cleanName,
@@ -1124,9 +1130,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
         avatarTone: resolveToneName(draft.avatarTone),
         source: 'manual',
       });
-      local.view = isEdit && local.detailId ? 'detail' : 'list';
-      local.formDraft = null;
-      rerenderSelf();
+      if (lastVm === vmBefore) rerenderSelf();
     });
 
     return { fragment: frag, scrollEl: scroll };
@@ -1241,6 +1245,12 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
     saveBtn.addEventListener('click', () => {
       const cleanName = draft.name.trim();
       if (!cleanName) return;
+      if (doc && doc.activeElement && rootEl?.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+        try { doc.activeElement.blur(); } catch { /* ignore */ }
+      }
+      local.view = 'list';
+      local.myCardDraft = null;
+      const vmBefore = lastVm;
       emit('onUpdateMyContactCard', {
         name: cleanName,
         phone: draft.phone.trim(),
@@ -1249,9 +1259,7 @@ export function createContactsSubApp({ getDoc, getWin, notifyIsland } = {}) {
         avatarText: ([...cleanName][0] || '我').toUpperCase(),
         avatarTone: resolveToneName(draft.avatarTone),
       });
-      local.view = 'list';
-      local.myCardDraft = null;
-      rerenderSelf();
+      if (lastVm === vmBefore) rerenderSelf();
     });
 
     return { fragment: frag, scrollEl: scroll };

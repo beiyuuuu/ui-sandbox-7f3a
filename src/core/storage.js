@@ -1379,13 +1379,16 @@ export function switchWeiboAccount(chatState, accountMode) {
   return next;
 }
 
-export function updateWeiboProfile(chatState, accountMode, patch) {
+export function updateWeiboProfile(chatState, accountMode, patch, { fallbackUserName = '我' } = {}) {
   const next = normalizeChatState(chatState);
   const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : 'main';
   if (!isPlainObject(patch)) return next;
 
   const target = next.apps.weibo.accounts[mode];
-  if (typeof patch.handle === 'string') target.handle = clampString(patch.handle, 48, target.handle);
+  const fallbackName = clampString(fallbackUserName, 48, '我') || '我';
+  const prevAuthorName = target.handle || (mode === 'alt' ? '吃瓜不吐籽儿_99' : fallbackName);
+
+  if (typeof patch.handle === 'string') target.handle = clampString(patch.handle, 48, '');
   if (VALID_VERIFY_TYPES.has(patch.verifyType)) target.verifyType = patch.verifyType;
   if (typeof patch.verifyLabel === 'string') target.verifyLabel = clampString(patch.verifyLabel, 48, '');
   if (typeof patch.bio === 'string') target.bio = clampString(patch.bio, 180, '');
@@ -1397,6 +1400,32 @@ export function updateWeiboProfile(chatState, accountMode, patch) {
   }
   if (mode === 'main') {
     target.initializedFromPersona = true;
+  }
+
+  const nextAuthorName = target.handle || (mode === 'alt' ? '吃瓜不吐籽儿_99' : fallbackName);
+  const nextAuthorHandle = `@${nextAuthorName.replace(/\s+/g, '')}`;
+  const nextVerifyType = target.verifyType === 'none' ? 'passerby' : target.verifyType;
+  const nextBadgeText = target.verifyLabel || (mode === 'alt' ? '吃瓜小号' : '我');
+
+  for (const post of next.apps.weibo.posts) {
+    if (post.isPlayerPost && (post.accountMode || 'main') === mode) {
+      post.authorName = nextAuthorName;
+      post.authorHandle = nextAuthorHandle;
+      post.avatarText = nextAuthorName.slice(0, 1) || '我';
+      post.verifyType = nextVerifyType;
+      post.badgeText = nextBadgeText;
+    }
+    if (Array.isArray(post.comments)) {
+      for (const c of post.comments) {
+        if (!c || !c.isPlayerReply) continue;
+        const matchesMode = c.accountMode
+          ? c.accountMode === mode
+          : (prevAuthorName && c.authorName === prevAuthorName);
+        if (matchesMode) {
+          c.authorName = nextAuthorName;
+        }
+      }
+    }
   }
   return next;
 }
@@ -2214,6 +2243,16 @@ export function renameIMessageContact(
   }
 
   const prevName = target.name;
+  const directoryItems = next.apps.contacts.items;
+  const linkedId = target.directoryContactId || directoryContactId;
+  const directoryItem = linkedId
+    ? directoryItems.find((item) => item.id === linkedId)
+    : directoryItems.find((item) => item.name.toLowerCase() === prevName.toLowerCase());
+  if (directoryItem && directoryItems.some(
+    (item) => item.id !== directoryItem.id && item.name.toLowerCase() === cleanNew.toLowerCase()
+  )) {
+    return { state: next, updated: false, contact: deepClone(target), error: '通讯录里已存在同名联系人' };
+  }
   if (prevName && prevName.toLowerCase() !== cleanNew.toLowerCase()) {
     const aliasSet = new Set(target.aliases.map((a) => a.toLowerCase()));
     if (!aliasSet.has(prevName.toLowerCase())) {
@@ -2235,12 +2274,9 @@ export function renameIMessageContact(
     im.activeContactId = target.id;
   }
 
-  // Also sync linked Contacts directory entry name if linked
-  if (target.directoryContactId && Array.isArray(next.apps.contacts?.items)) {
-    const dirItem = next.apps.contacts.items.find((it) => it.id === target.directoryContactId);
-    if (dirItem && dirItem.name !== cleanNew) {
-      dirItem.name = cleanNew;
-    }
+  if (directoryItem && directoryItem.name !== cleanNew) {
+    directoryItem.name = cleanNew;
+    directoryItem.avatarText = ([...cleanNew][0] || '友').toUpperCase();
   }
 
   return { state: next, updated: true, contact: deepClone(target) };
@@ -2703,9 +2739,32 @@ export function toggleJoinForumCommunity(chatState, { community = '' } = {}) {
   return { state: next, joined, community: cleanCommunity };
 }
 
-export function setForumPlayerHandle(chatState, { handle = '' } = {}) {
+export function setForumPlayerHandle(chatState, { handle = '', fallbackUserName = 'player' } = {}) {
   const next = normalizeChatState(chatState);
-  next.apps.forum.playerHandle = clampString(handle, 48, '').replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+  const defaultSlug =
+    String(fallbackUserName || 'player').trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_') || 'player';
+  const prevEffectiveSlug = next.apps.forum.playerHandle || defaultSlug;
+  const cleaned = clampString(handle, 48, '').replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_');
+  next.apps.forum.playerHandle = cleaned;
+  const nextEffectiveSlug = cleaned || defaultSlug;
+
+  const prevLower = `u/${prevEffectiveSlug}`.toLowerCase();
+  const defaultLower = `u/${defaultSlug}`.toLowerCase();
+  const nextAuthor = `u/${nextEffectiveSlug}`;
+  for (const post of next.apps.forum.posts) {
+    const authLower = String(post.author || '').trim().toLowerCase();
+    if (authLower === prevLower || (!prevEffectiveSlug && authLower === defaultLower)) {
+      post.author = nextAuthor;
+    }
+    if (Array.isArray(post.comments)) {
+      for (const c of post.comments) {
+        const cLower = String(c?.author || '').trim().toLowerCase();
+        if (cLower === prevLower || (!prevEffectiveSlug && cLower === defaultLower)) {
+          c.author = nextAuthor;
+        }
+      }
+    }
+  }
   return next;
 }
 

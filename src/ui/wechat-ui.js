@@ -1219,13 +1219,17 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
           .filter((c) => c.author && c.content),
       };
       const targetMomentId = ed.momentId;
+      if (doc && doc.activeElement && drawer.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+        try { doc.activeElement.blur(); } catch { /* ignore */ }
+      }
       local.overlay = null;
+      const vmBefore = lastVm;
       emit('onEditWeChatMoment', {
         momentId: targetMomentId,
         ...patch,
         patch,
       });
-      rerenderSelf();
+      if (lastVm === vmBefore) rerenderSelf();
     });
     head.appendChild(saveBtn);
     drawer.appendChild(head);
@@ -1523,13 +1527,17 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
     saveBtn.addEventListener('click', () => {
       const coverTitle = String(cv.coverTitle || '').trim();
       const signature = String(cv.signature || '').trim();
+      if (doc && doc.activeElement && drawer.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+        try { doc.activeElement.blur(); } catch { /* ignore */ }
+      }
       local.overlay = null;
+      const vmBefore = lastVm;
       emit('onEditWeChatMoment', {
         coverTitle,
         signature,
         patch: { coverTitle, signature },
       });
-      rerenderSelf();
+      if (lastVm === vmBefore) rerenderSelf();
     });
     head.appendChild(saveBtn);
     drawer.appendChild(head);

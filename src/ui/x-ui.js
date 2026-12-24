@@ -3380,12 +3380,16 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         bio: String(ed.bio || '').trim(),
         location: String(ed.location || '').trim(),
       };
+      if (doc && doc.activeElement && sheet.contains(doc.activeElement) && typeof doc.activeElement.blur === 'function') {
+        try { doc.activeElement.blur(); } catch { /* ignore */ }
+      }
       local.overlay = null;
+      const vmBefore = lastVm;
       emit('onUpdateXProfile', {
         accountMode: mode,
         patch,
       });
-      rerenderSelf();
+      if (lastVm === vmBefore) rerenderSelf();
     });
 
     overlay.appendChild(sheet);

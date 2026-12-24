@@ -595,7 +595,7 @@ export function inspectActionPrompt({
       fbState,
       request,
       worldbookText: effectiveWbText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !slotInfo.hasPreset,
     });
   } else if (resolvedAppId === 'live') {
     const liveState = apps.live || {};

@@ -325,15 +325,30 @@ export function createCyberPhoneUI(callbacks) {
     );
     const charNameNorm = str(r.charName).trim();
     const userNameNorm = str(r.userName).trim();
-    const notesDeltaReport = collectNotesIncrementalDelta(
-      { apps: { ...apps, notes: notesNorm } },
-      {
-        currentStoryFloor,
-        charName: charNameNorm || '角色',
-        userName: userNameNorm || '玩家',
-        selectedApps: notesNorm.selectedDeltaApps,
-      }
-    );
+    const isPhoneOpenNow = r.isOpen === true;
+    const notesDeltaReport = isPhoneOpenNow
+      ? collectNotesIncrementalDelta(
+          { apps: { ...apps, notes: notesNorm } },
+          {
+            currentStoryFloor,
+            charName: charNameNorm || '角色',
+            userName: userNameNorm || '玩家',
+            selectedApps: notesNorm.selectedDeltaApps,
+          }
+        )
+      : {
+          perApp: {},
+          totalUnarchivedCount: 0,
+          selectedUnarchivedCount: 0,
+          availableApps: [],
+          includedApps: [],
+          includedAppLabels: [],
+          deltaText: '',
+          floorStart: notesNorm.cursor?.lastArchivedFloor || 0,
+          floorEnd: currentStoryFloor,
+          floorSpanShort: currentStoryFloor > 0 ? `第 ${currentStoryFloor} 楼后` : '开局期间',
+          floorSpanText: '',
+        };
     const sb = isObj(r.statusBanner) ? r.statusBanner : null;
     let lastError = '';
     if (typeof wb.lastError === 'string') lastError = wb.lastError;
@@ -813,9 +828,11 @@ export function createCyberPhoneUI(callbacks) {
     if (typeof f.lastError === 'string' && f.lastError.trim()) lastError = f.lastError.trim();
     else if (isObj(f.lastError)) lastError = str(f.lastError.message || f.lastError.text).trim() || null;
     return {
+      ...f,
       activePostId: str(f.activePostId).trim(),
       tab: f.tab === 'following' ? 'following' : 'for_you',
       searchQuery: str(f.searchQuery),
+      playerHandle: str(f.playerHandle).trim().replace(/^[@u]\/|^@+/i, '').replace(/\s+/g, '_'),
       joinedCommunities: arr(f.joinedCommunities).map((c) => str(c).trim()).filter(Boolean),
       unreadCount: Math.max(0, Math.floor(num(f.unreadCount) || 0)),
       lastError,
@@ -2384,8 +2401,7 @@ export function createCyberPhoneUI(callbacks) {
       if (mq && mq.addEventListener) on(mq, 'change', onViewportChange);
     } catch (_) { /* ignore */ }
 
-    timers.clock = win.setInterval(updateClock, 10000);
-    timers.ticker = win.setInterval(rotateTicker, 4200);
+    syncActiveTimers();
     syncViewport();
     paint(true);
     if (ui.islandNote) notifyIsland(ui.islandNote.text, ui.islandNote.kind);
@@ -2524,11 +2540,23 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function rotateTicker() {
-    if (!refs.ticker || !refs.ticker.isConnected) return;
+    if (!vm.isOpen || !refs.ticker || !refs.ticker.isConnected) return;
     const list = vm.weibo.hotSearches;
     if (list.length < 2) return;
     ui.tickerIndex = (ui.tickerIndex + 1) % list.length;
     fillTicker(refs.ticker, list[ui.tickerIndex], true);
+  }
+
+  function syncActiveTimers() {
+    if (!win) return;
+    if (mounted && vm.isOpen && vm.isEnabledForCurrentChar) {
+      updateClock();
+      if (!timers.clock) timers.clock = win.setInterval(updateClock, 10000);
+      if (!timers.ticker) timers.ticker = win.setInterval(rotateTicker, 4200);
+    } else {
+      if (timers.clock) { win.clearInterval(timers.clock); timers.clock = 0; }
+      if (timers.ticker) { win.clearInterval(timers.ticker); timers.ticker = 0; }
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -2915,14 +2943,23 @@ export function createCyberPhoneUI(callbacks) {
     positionOrb();
   }
 
+  let hasInitialScreenPaint = false;
   function paint(force) {
     if (!mounted || destroyed) return;
     syncComposingLiveness();
+    syncActiveTimers();
     applyRootState();
     paintOrb();
+    if (!vm.isOpen) {
+      if (hasInitialScreenPaint) {
+        deferred = true;
+        return;
+      }
+    }
     paintIsland();
     if (composing || (!force && isTypingInPhone())) { deferred = true; return; }
     deferred = false;
+    hasInitialScreenPaint = true;
     paintScreen();
   }
 
@@ -6105,6 +6142,19 @@ export function createCyberPhoneUI(callbacks) {
     } else {
       // Settings Tab: Rename (preserving stable ID) + Separate Storage vs Injection Counts + Auto Summary Threshold
       if (!ui.imRenameDraft) ui.imRenameDraft = contact.name;
+      const commitImContactRename = () => {
+        const nextName = str(ui.imRenameDraft).trim();
+        if (!nextName || nextName === contact.name) return;
+        if (doc && doc.activeElement === renameInp && typeof renameInp.blur === 'function') {
+          try { renameInp.blur(); } catch (_) { /* ignore */ }
+        }
+        ui.imRenameDraft = '';
+        emit('onRenameIMessageContact', {
+          contactId: contact.id,
+          oldName: contact.name,
+          newName: nextName,
+        });
+      };
       const renameInp = h('input', {
         class: 'st-cp-input',
         type: 'text',
@@ -6113,6 +6163,12 @@ export function createCyberPhoneUI(callbacks) {
         'data-cp-focus': 'im-rename-input',
       });
       renameInp.addEventListener('input', () => { ui.imRenameDraft = renameInp.value; });
+      renameInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && !composing) {
+          e.preventDefault();
+          commitImContactRename();
+        }
+      });
 
       const saveImCfgPatch = (patch) => {
         Object.assign(vm.prefs.imessageConfig, patch);
@@ -6133,16 +6189,7 @@ export function createCyberPhoneUI(callbacks) {
               h('button', {
                 type: 'button',
                 class: 'st-cp-btn st-cp-btn--primary st-cp-btn--sm',
-                onclick: () => {
-                  const nextName = str(ui.imRenameDraft).trim();
-                  if (!nextName || nextName === contact.name) return;
-                  emit('onRenameIMessageContact', {
-                    contactId: contact.id,
-                    oldName: contact.name,
-                    newName: nextName,
-                  });
-                  ui.imRenameDraft = '';
-                },
+                onclick: commitImContactRename,
               }, '保存改名')),
             h('div', { class: 'st-cp-row' },
               h('span', { class: 'st-cp-row__desc', text: `稳定关联 ID：${contact.id || '自动分配'}（不同酒馆聊天存档物理隔离，改名后档案、长期记忆与全部历史聊天自动延续）` })),
@@ -9525,6 +9572,34 @@ export function createCyberPhoneUI(callbacks) {
     ].join('|');
   }
 
+  function computeIdentitySig(v) {
+    if (!v || !isObj(v)) return '';
+    const wbMain = v.weibo?.accounts?.main || {};
+    const wbAlt = v.weibo?.accounts?.alt || {};
+    const xMain = v.x?.accounts?.main || {};
+    const xPriv = v.x?.accounts?.priv || {};
+    const fbViewer = v.facebook?.viewer || {};
+    const ctCard = v.contacts?.myCard || {};
+    const ctNames = arr(v.contacts?.items).map((c) => `${str(c?.id)}:${str(c?.name)}`).join(',');
+    const imNames = arr(v.imessage?.contacts).map((c) => `${str(c?.id)}:${str(c?.name)}`).join(',');
+    return [
+      str(v.userName),
+      str(v.charName),
+      str(v.forum?.playerHandle),
+      str(v.live?.playerHandle),
+      `${str(wbMain.handle)}|${str(wbMain.verifyType)}|${str(wbMain.verifyLabel)}|${str(wbMain.bio)}`,
+      `${str(wbAlt.handle)}|${str(wbAlt.verifyType)}|${str(wbAlt.verifyLabel)}|${str(wbAlt.bio)}`,
+      `${str(xMain.name)}|${str(xMain.handle)}|${str(xMain.bio)}`,
+      `${str(xPriv.name)}|${str(xPriv.handle)}|${str(xPriv.bio)}`,
+      `${str(fbViewer.name)}|${str(fbViewer.bio)}|${str(fbViewer.work)}|${str(fbViewer.location)}`,
+      `${str(v.wechat?.coverTitle)}|${str(v.wechat?.signature)}`,
+      `${str(ctCard.name)}|${str(ctCard.title)}|${str(ctCard.phone)}`,
+      ctNames,
+      str(v.imessage?.activeContact),
+      imNames,
+    ].join('§');
+  }
+
   function render(next) {
     if (destroyed) return;
     const prevGen = vm.isGenerating;
@@ -9535,6 +9610,7 @@ export function createCyberPhoneUI(callbacks) {
     const prevChatKey = vm.chatKey;
     const prevPrefs = vm.prefs;
     const prevAiSig = computeAiStreamSig(vm);
+    const prevIdentitySig = computeIdentitySig(vm);
     const prevImContact = vm.imessage.activeContact;
     const prevImMsgCount = prevImContact
       ? ((vm.imessage.contacts.find((c) => c.name === prevImContact) || {}).messages || []).length
@@ -9579,8 +9655,10 @@ export function createCyberPhoneUI(callbacks) {
       prevPrefs.wallpaperAutoTone !== vm.prefs.wallpaperAutoTone ||
       Object.keys(prevPrefs.customAvatars).length !== avatarEntries.length ||
       avatarEntries.some(([key, url]) => prevPrefs.customAvatars[key] !== url);
-    const shouldForcePaint = chatChanged || appearanceChanged || forceAiPaint || prevGen !== vm.isGenerating ||
-      prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen;
+    const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
+    const shouldForcePaint = chatChanged || appearanceChanged || identityChanged || forceAiPaint ||
+      prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen ||
+      (vm.isOpen && !prevOpen);
     paint(shouldForcePaint);
   }
 

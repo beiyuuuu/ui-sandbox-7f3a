@@ -1571,6 +1571,9 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     };
     const closeHandleEditor = () => {
       local.editingHandle = false;
+      if (doc && doc.activeElement === lobbyHandleInput && typeof lobbyHandleInput.blur === 'function') {
+        try { lobbyHandleInput.blur(); } catch { /* ignore */ }
+      }
       lobbyHandleBtn.hidden = false;
       lobbyHandleForm.hidden = true;
       if (refs?.lobbyBrand) refs.lobbyBrand.hidden = false;

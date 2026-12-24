@@ -785,6 +785,9 @@ function clearExtensionPrompt() {
  * Visually hides raw or half-streamed Weibo & iMessage sync markers inside rendered .mes_text DOM ONLY.
  * NEVER mutates context.chat[id].mes or sets is_hidden.
  */
+const CUSTOM_PROTOCOL_SELECTOR =
+  'cyber_phone_weibo, imessage-app, reddit_home, reddit_post, facebook, live-room, live_room, livestream, x-app, x_app, twitter, wechat-moments, wechat_moments, moments, pyq, contacts-app, phone-contacts, contacts_app, phone_contacts';
+
 function hideWeiboMarkupInElement(mesRoot) {
   if (!mesRoot || typeof mesRoot.querySelector !== 'function') return;
   const mesText = mesRoot.classList?.contains('mes_text')
@@ -793,11 +796,18 @@ function hideWeiboMarkupInElement(mesRoot) {
   if (!mesText) return;
 
   // 1. Hide custom protocol elements if rendered directly.
-  const customTags = mesText.querySelectorAll(
-    'cyber_phone_weibo, imessage-app, reddit_home, reddit_post, facebook, live-room, live_room, livestream, x-app, x_app, twitter, wechat-moments, wechat_moments, moments, pyq, contacts-app, phone-contacts, contacts_app, phone_contacts'
-  );
-  for (const el of customTags) {
-    el.style.display = 'none';
+  for (const el of mesText.querySelectorAll(CUSTOM_PROTOCOL_SELECTOR)) {
+    if (el.style.display !== 'none') el.style.display = 'none';
+  }
+
+  // Fast short-circuit for normal main-story streaming paragraphs without protocol markers.
+  const quickText = mesText.textContent || '';
+  if (
+    !quickText.includes('<') &&
+    !/```weibo\b|CYBER_PHONE_/i.test(quickText) &&
+    !mesText.querySelector('pre')
+  ) {
+    return;
   }
 
   // 2. Hide fenced ```weibo-json``` or protocol code blocks if rendered as <pre>/<code>.
@@ -1763,7 +1773,7 @@ async function runSilentFacebookUpdate({
       fbState: runtimeState.chatState.apps.facebook,
       request,
       worldbookText: ctxPack.worldbookText,
-      includeBuiltinFormat: true,
+      includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
@@ -2810,8 +2820,11 @@ function createUICallbacks() {
     },
 
     onUpdateProfile: (accountMode, patch) => {
-      runtimeState.chatState = updateWeiboProfile(runtimeState.chatState, accountMode, patch);
-      saveChatState(getHostContext(), runtimeState.chatState);
+      const context = getHostContext();
+      runtimeState.chatState = updateWeiboProfile(runtimeState.chatState, accountMode, patch, {
+        fallbackUserName: getUserName(context),
+      });
+      saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
       notifyIsland('微博资料已保存', 'success');
       renderAll();
@@ -3657,10 +3670,19 @@ function createUICallbacks() {
       const context = getHostContext();
       const res = renameIMessageContact(runtimeState.chatState, { contactId, oldName, newName });
       if (res.updated) {
+        const resolvedNewName = res.contact?.name || String(newName || '').trim();
+        // Migrate custom avatar key (`name:old` -> `name:new`) so uploaded avatar stays bound
+        const oldAvatarKey = normalizeCustomAvatarKey(`name:${String(oldName || '').trim()}`);
+        const newAvatarKey = normalizeCustomAvatarKey(`name:${resolvedNewName}`);
+        const curAvatars = runtimeState.prefs.customAvatars || {};
+        if (oldAvatarKey && newAvatarKey && oldAvatarKey !== newAvatarKey && curAvatars[oldAvatarKey] && !curAvatars[newAvatarKey]) {
+          const nextAvatars = { ...curAvatars, [newAvatarKey]: curAvatars[oldAvatarKey] };
+          runtimeState.prefs = savePrefs(context, { ...runtimeState.prefs, customAvatars: nextAvatars });
+        }
         runtimeState.chatState = res.state;
         saveChatState(context, runtimeState.chatState);
         syncExtensionPrompt();
-        notifyIsland(`联系人已改名为「${res.contact?.name || newName}」（历史与记忆完整保留）`, 'success');
+        notifyIsland(`联系人已改名为「${resolvedNewName}」（历史与记忆完整保留）`, 'success');
         renderAll();
       } else if (res.error) {
         notifyIsland(res.error, 'error');
@@ -3841,7 +3863,10 @@ function createUICallbacks() {
 
     onSetForumPlayerHandle: ({ handle = '' } = {}) => {
       const context = getHostContext();
-      runtimeState.chatState = setForumPlayerHandle(runtimeState.chatState, { handle });
+      runtimeState.chatState = setForumPlayerHandle(runtimeState.chatState, {
+        handle,
+        fallbackUserName: getUserName(context),
+      });
       saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
       const effective = runtimeState.chatState.apps.forum.playerHandle;
@@ -4742,12 +4767,30 @@ function createUICallbacks() {
       if (!res.item) return;
       let nextState = res.state;
       if (prevDirItem && prevDirItem.name && prevDirItem.name !== res.item.name) {
+        const duplicate = runtimeState.chatState.apps.contacts.items.some(
+          (item) => item.id !== res.item.id && item.name.toLowerCase() === res.item.name.toLowerCase()
+        );
+        if (duplicate) {
+          notifyIsland('通讯录里已存在同名联系人', 'error');
+          return;
+        }
         const synced = renameIMessageContact(nextState, {
           directoryContactId: res.item.id,
           oldName: prevDirItem.name,
           newName: res.item.name,
         });
+        if (synced.error) {
+          notifyIsland(synced.error, 'error');
+          return;
+        }
         if (synced.updated) nextState = synced.state;
+        const oldAvatarKey = normalizeCustomAvatarKey(`name:${prevDirItem.name}`);
+        const newAvatarKey = normalizeCustomAvatarKey(`name:${res.item.name}`);
+        const curAvatars = runtimeState.prefs.customAvatars || {};
+        if (oldAvatarKey && newAvatarKey && oldAvatarKey !== newAvatarKey && curAvatars[oldAvatarKey] && !curAvatars[newAvatarKey]) {
+          const nextAvatars = { ...curAvatars, [newAvatarKey]: curAvatars[oldAvatarKey] };
+          runtimeState.prefs = savePrefs(context, { ...runtimeState.prefs, customAvatars: nextAvatars });
+        }
       }
       runtimeState.chatState = nextState;
       saveChatState(context, runtimeState.chatState);
@@ -5531,20 +5574,48 @@ function attachChatDomObserver() {
   const chatEl = doc.querySelector('#chat');
   if (!chatEl) return;
 
+  const win = doc.defaultView || globalThis;
+  const pendingMes = new Set();
+  let rafId = 0;
+  let timerId = null;
+
+  const flushPendingMes = () => {
+    rafId = 0;
+    timerId = null;
+    if (pendingMes.size === 0) return;
+    const batch = Array.from(pendingMes);
+    pendingMes.clear();
+    for (const mes of batch) {
+      if (mes && mes.isConnected !== false) {
+        hideWeiboMarkupInElement(mes);
+      }
+    }
+  };
+
+  const scheduleMesFlush = () => {
+    if (rafId || timerId !== null) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(flushPendingMes);
+    } else {
+      timerId = setTimeout(flushPendingMes, 16);
+    }
+  };
+
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type === 'characterData') {
         const mes = mutation.target.parentElement?.closest?.('.mes');
-        if (mes) hideWeiboMarkupInElement(mes);
+        if (mes) pendingMes.add(mes);
       } else if (mutation.addedNodes?.length) {
         for (const node of mutation.addedNodes) {
           if (node.nodeType === 1) {
             const mes = node.classList?.contains('mes') ? node : node.closest?.('.mes');
-            if (mes) hideWeiboMarkupInElement(mes);
+            if (mes) pendingMes.add(mes);
           }
         }
       }
     }
+    if (pendingMes.size > 0) scheduleMesFlush();
   });
 
   observer.observe(chatEl, {
@@ -5553,7 +5624,12 @@ function attachChatDomObserver() {
     characterData: true,
   });
 
-  disposers.push(() => observer.disconnect());
+  disposers.push(() => {
+    observer.disconnect();
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') win.cancelAnimationFrame(rafId);
+    if (timerId !== null) clearTimeout(timerId);
+    pendingMes.clear();
+  });
 }
 
 function initOnce() {

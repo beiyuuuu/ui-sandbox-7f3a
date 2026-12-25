@@ -2939,3 +2939,47 @@
     animation: none !important;
   }
 }
+
+/* v0.5.7: Facebook post & comment delete controls */
+#st-cyber-phone-root .st-cp-fb-post-del {
+  opacity: 0.68;
+  color: var(--fb-muted, #65676b);
+}
+
+#st-cyber-phone-root .st-cp-fb-post-del:hover,
+#st-cyber-phone-root .st-cp-fb-post-del:focus-visible {
+  opacity: 1;
+  color: #e41e3f;
+  background: rgba(228, 30, 63, 0.1);
+}
+
+#st-cyber-phone-root .st-cp-fb-comment-action--danger {
+  color: var(--fb-muted, #65676b);
+  opacity: 0.78;
+}
+
+#st-cyber-phone-root .st-cp-fb-comment-action--danger:hover,
+#st-cyber-phone-root .st-cp-fb-comment-action--danger:focus-visible {
+  opacity: 1;
+  color: #e41e3f;
+}
+
+#st-cyber-phone-root .st-cp-fb-danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(228, 30, 63, 0.28);
+  border-radius: 10px;
+  background: rgba(228, 30, 63, 0.1);
+  color: #e41e3f;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-fb-danger-button:hover {
+  background: rgba(228, 30, 63, 0.18);
+}

@@ -82,7 +82,7 @@ function formatReadableIMessageBubble(msg, userName, contactName) {
   const speaker = msg.side === 'me' ? (cleanOneLine(userName, 14) || '我') : (cleanOneLine(contactName, 16) || '对方');
   const share = parseIMessageShareContent(orig);
   if (share && share.isShare) {
-    return `${speaker}：[分享 ${cleanOneLine(share.appLabel, 14)} · ${cleanOneLine(share.author, 18)}：${cleanOneLine(share.snippet, 48)}]`;
+    return `${speaker}：[分享 ${cleanOneLine(share.appLabel, 14)} · ${cleanOneLine(share.author, 18)}：${cleanOneLine(share.snippet, 220)}]`;
   }
   const money = parseIMessageMoneyContent(orig);
   if (money && money.isMoney) {
@@ -437,9 +437,11 @@ export function buildCrossAppContextForSocialApp(
 
     let isTargeted = false;
     if (focusLower) {
+      const focusCompact = compactKey(cleanFocus);
       for (const token of [...seeds, ...seedHandles]) {
         const nk = normKey(token);
-        if (nk && nk.length >= 2 && focusLower.includes(nk)) {
+        const ck = compactKey(token);
+        if ((nk && nk.length >= 2 && focusLower.includes(nk)) || (ck && ck.length >= 4 && focusCompact.includes(ck))) {
           isTargeted = true;
           break;
         }

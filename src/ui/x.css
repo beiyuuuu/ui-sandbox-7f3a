@@ -2013,3 +2013,41 @@
   opacity: 0.45;
   cursor: default;
 }
+
+/* v0.5.7: X post & reply delete controls */
+#st-cyber-phone-root .st-cp-x-del-btn {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--x-sub, #71767b);
+  opacity: 0.68;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-del-btn:hover,
+#st-cyber-phone-root .st-cp-x-del-btn:focus-visible {
+  opacity: 1;
+  color: #f4212e;
+  background: rgba(244, 33, 46, 0.12);
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--del {
+  color: var(--x-sub, #71767b);
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+#st-cyber-phone-root .st-cp-x-action-btn--del:hover,
+#st-cyber-phone-root .st-cp-x-action-btn--del:focus-visible {
+  opacity: 1;
+  color: #f4212e;
+}

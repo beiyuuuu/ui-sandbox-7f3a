@@ -1333,3 +1333,44 @@
     animation: none !important;
   }
 }
+
+/* v0.5.7: Reddit post & comment delete controls */
+#st-cyber-phone-root .st-cp-rd-del-pill {
+  margin-left: auto;
+  color: var(--rd-muted, #6a737d);
+  opacity: 0.78;
+}
+
+#st-cyber-phone-root .st-cp-rd-del-pill:hover,
+#st-cyber-phone-root .st-cp-rd-del-pill:focus-visible {
+  opacity: 1;
+  color: #e53935;
+  background: rgba(229, 57, 53, 0.12);
+}
+
+#st-cyber-phone-root .st-cp-rd-del-comment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--rd-muted, #6a737d);
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.76;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-rd-del-comment-btn:hover,
+#st-cyber-phone-root .st-cp-rd-del-comment-btn:focus-visible {
+  opacity: 1;
+  color: #e53935;
+  background: rgba(229, 57, 53, 0.1);
+}
+
+#st-cyber-phone-root .st-cp-rd-comment.is-collapsed > .st-cp-rd-comment-actions .st-cp-rd-del-comment-btn {
+  display: none;
+}

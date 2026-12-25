@@ -259,12 +259,25 @@ export function sanitizeMemoryConfig(raw) {
  * status-bar `<style>`/`<script>`/HTML comments from a chat message so raw floors
  * stay clean and token-efficient.
  */
+/**
+ * Strips `<bbi_image>...</bbi_image>` (including attributes, self-closing tags, and
+ * half-streamed unclosed trailing blocks) by default when slicing main-chat story text.
+ */
+export function stripBbiImageBlocks(raw) {
+  const s = String(raw ?? '');
+  if (!s || !/bbi_image/i.test(s)) return s;
+  return s
+    .replace(/<bbi_image\b[^>]*\/\s*>/gi, '')
+    .replace(/<bbi_image\b[^>]*>[\s\S]*?(?:<\/bbi_image[ \t]*>|$)/gi, '');
+}
+
 export function cleanChatMessageForHistory(raw, { extractTags = '', isUser = false } = {}) {
   let text = String(raw || '');
   if (!text) return '';
 
-  // 1. Strip reasoning blocks (<think>, <thinking>, <reasoning>, <analysis>)
+  // 1. Strip reasoning blocks (<think>, <thinking>, <reasoning>, <analysis>) and <bbi_image> prompt tags
   text = text.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '');
+  text = stripBbiImageBlocks(text);
 
   // 2. Strip Cyber Phone hidden protocol blocks
   text = stripWeiboBlockForDisplay(text);
@@ -419,7 +432,7 @@ export function extractCleanChatHistory(
  * Reads summaries directly from chat floors without any third-party database plugin.
  */
 function cleanExtractedSummaryFragment(rawInner, targetTags) {
-  let s = String(rawInner || '');
+  let s = stripBbiImageBlocks(String(rawInner || ''));
   if (!s) return '';
   const targetsSummaryItself = Array.isArray(targetTags)
     && targetTags.some((t) => String(t || '').toLowerCase() === 'summary');
@@ -474,8 +487,10 @@ export function extractFloorSummaryMemory(
       ? msg.mes
       : (typeof msg.content === 'string' ? msg.content : (typeof msg.text === 'string' ? msg.text : ''));
     if (!rawBody) continue;
-    // Strip <think> first so tags mentioned inside reasoning are never matched by mistake
-    const noThink = rawBody.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '');
+    // Strip <think> and <bbi_image> first so tags mentioned inside reasoning/image prompts are never matched
+    const noThink = stripBbiImageBlocks(
+      rawBody.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1[ \t]*>|$)/gi, '')
+    );
 
     closedRe.lastIndex = 0;
     const parts = [];

@@ -134,11 +134,10 @@ export function formatIMessageShareToken({
   const cleanItemId = cleanShareSegment(itemId, 80).replace(/\s+/g, '');
   const label = cleanShareSegment(appLabel, 32) || DEFAULT_SHARE_APP_LABELS[cleanAppId] || '动态';
   const cleanAuthor = cleanShareSegment(author, 48) || '匿名用户';
-  const isAiShare = cleanAppId === 'ai' || inferShareAppId(label) === 'ai';
   const cleanSnippet = cleanShareSegment(
     snippet,
-    isAiShare ? 2400 : 140,
-    { preserveNewlines: isAiShare }
+    4800,
+    { preserveNewlines: true }
   ) || '分享了一条内容';
 
   if (cleanAppId && cleanItemId) {
@@ -352,7 +351,7 @@ function stripShareAnchorForPrompt(text) {
 function extractIMessagePartText(part) {
   if (typeof part === 'string') return stripShareAnchorForPrompt(part.trim());
   if (isPlainObject(part)) {
-    const text = clampString(part.text ?? part.original ?? '', 1500, '');
+    const text = clampString(part.text ?? part.original ?? '', 6000, '');
     if (text) return stripShareAnchorForPrompt(text);
     if (sanitizeIMessageImageUrl(part.imageUrl)) return '[图片：分享了一张照片]';
   }
@@ -408,7 +407,7 @@ export function dedupeIMessageList(messages, contactName) {
   const list = Array.isArray(messages) ? messages : [];
   for (let i = 0; i < list.length; i += 1) {
     const src = isPlainObject(list[i]) ? list[i] : {};
-    const original = clampString(src.original, 1500, '');
+    const original = clampString(src.original, 6000, '');
     if (!original) continue;
     const rawMoneyStatus = typeof src.moneyStatus === 'string' ? src.moneyStatus.trim() : '';
     const parsedMoney = parseIMessageMoneyContent(original);
@@ -421,7 +420,7 @@ export function dedupeIMessageList(messages, contactName) {
       side: src.side === 'me' ? 'me' : 'other',
       time: normalizeIMessageTime(src.time),
       original,
-      translation: clampString(src.translation, 1500, ''),
+      translation: clampString(src.translation, 6000, ''),
       imageUrl: sanitizeIMessageImageUrl(src.imageUrl),
       moneyStatus,
       pending: src.pending === true,

@@ -1079,7 +1079,7 @@ export function buildStandaloneSquarePrompt({
       '字段约定：',
       '1. hot 行第 2 列必须是完整热搜词条（如 #金港赛道破纪录#），第 4 列才是 爆/沸/热/新（无标可留空），严禁把 "爆/沸/热/新" 填进词条列！',
       '2. post 行认证可选 gold_v / red_v / blue_v / marketing / fan / passerby；第 6 列「转,评,赞」用英文逗号写三个数字（如 120,340,1800）。',
-      '3. 文风贴合角色真实身份圈层与中文微博冲浪语感，纯文本勿用 HTML。'
+      '3. 文风贴合角色真实身份圈层与中文微博冲浪语感，纯文本勿用 HTML；注意带空格的英文或双词全名艾特（如 @Eunice Winslow 或 @eunice winslow）代表该完整姓名对应的同一个人（如玩家或对应角色），切勿把姓和名拆成只剩第一个单词的陌生人！'
     );
   }
   if (worldbookText && String(worldbookText).trim()) {

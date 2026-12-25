@@ -40,6 +40,12 @@ const ICON_SPECS = {
   close: {
     shapes: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
   },
+  trash: {
+    shapes: [
+      ['path', { d: 'M4.5 7h15M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7' }],
+      ['path', { d: 'M6.8 7l.9 12.2c.1.9.8 1.5 1.7 1.5h5.2c.9 0 1.6-.6 1.7-1.5L17.2 7' }],
+    ],
+  },
   refresh: {
     shapes: [
       ['path', { d: 'M20 11.5A8 8 0 1 1 17.7 6' }],
@@ -1649,19 +1655,55 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
     bar.appendChild(bookmarkBtn);
 
-    // 6. Share to iMessage
+    // 6. Share full tweet (including media, quote, note & replies) to iMessage / AI
     const shareBtn = makeEl(doc, 'button', 'st-cp-x-action-btn st-cp-x-action-btn--share');
     shareBtn.type = 'button';
-    shareBtn.setAttribute('aria-label', '转发推文到信息');
+    shareBtn.setAttribute('aria-label', '转发完整推文与评论到信息');
     shareBtn.appendChild(createSvgIcon(doc, 'share', 16, 1.85));
     shareBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const lines = [];
+      const flags = [
+        post.protected ? '🔒锁推' : '',
+        post.isDeletedSnap ? '⚡秒删截屏' : '',
+      ].filter(Boolean);
+      const origBody = splitXTranslation(post.text).original;
+      if (flags.length > 0 || origBody) {
+        lines.push(`${flags.length > 0 ? `[${flags.join(' · ')}] ` : ''}${origBody}`.trim());
+      }
+      if (Array.isArray(post.media) && post.media.length > 0) {
+        lines.push(`[配图：${post.media.map((m) => m.alt || m.kind || '图片').join('；')}]`);
+      }
+      if (post.quoteOf) {
+        const qOrig = splitXTranslation(post.quoteOf.text).original;
+        lines.push(`[引用 ${post.quoteOf.authorName || ''} ${post.quoteOf.authorHandle || ''}：${qOrig}]`.replace(/\s+/g, ' ').trim());
+      }
+      if (post.communityNote) {
+        lines.push(`[社区背景信息：${splitXTranslation(post.communityNote).original}]`);
+      }
+      const orderedReplies = buildOrderedReplyRows(post.replies);
+      if (orderedReplies.length > 0) {
+        lines.push('');
+        lines.push(`【评论区 (${orderedReplies.length})】`);
+        for (const { reply, nested } of orderedReplies) {
+          const rOrig = splitXTranslation(reply.text).original;
+          if (!rOrig) continue;
+          const prefix = nested ? '  ↳ ' : '• ';
+          const rAuthor = reply.authorHandle
+            ? `${reply.authorName || reply.authorHandle} (${reply.authorHandle})`
+            : (reply.authorName || '网友');
+          lines.push(`${prefix}${rAuthor}：${rOrig}`);
+        }
+      }
+      const authorLabel = post.authorName && post.authorHandle
+        ? `${post.authorName} (${post.authorHandle})`
+        : (post.authorName || post.authorHandle || 'X');
       emit('onOpenShareToIMessage', {
         appId: 'x',
         appLabel: 'X',
         itemId: post.id,
-        author: post.authorName || post.authorHandle || 'X',
-        snippet: splitXTranslation(post.text).original || '分享了一条推文',
+        author: authorLabel,
+        snippet: lines.join('\n').trim() || '分享了一条推文',
       });
     });
     bar.appendChild(shareBtn);
@@ -1727,6 +1769,18 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     authorRow.appendChild(
       makeEl(doc, 'span', 'st-cp-x-author-meta', `${post.authorHandle} · ${post.time}`)
     );
+    const delTweetBtn = makeEl(doc, 'button', 'st-cp-x-del-btn');
+    delTweetBtn.type = 'button';
+    delTweetBtn.title = '删除这条推文';
+    delTweetBtn.setAttribute('aria-label', `删除 ${post.authorName} 的推文`);
+    delTweetBtn.appendChild(createSvgIcon(doc, 'trash', 13.5, 1.85));
+    delTweetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (local.postId === post.id) local.postId = '';
+      local.replyParentMap.delete(post.id);
+      emit('onDeleteXPost', { postId: post.id });
+    });
+    authorRow.appendChild(delTweetBtn);
     main.appendChild(authorRow);
 
     if (post.isDeletedSnap || (post.threadGroupId && threadTotal > 1)) {
@@ -2689,6 +2743,18 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       snap.appendChild(makeEl(doc, 'span', '', '⚡ 秒删截屏'));
       head.appendChild(snap);
     }
+    const detailDelBtn = makeEl(doc, 'button', 'st-cp-x-del-btn st-cp-x-del-btn--detail');
+    detailDelBtn.type = 'button';
+    detailDelBtn.title = '删除这条推文';
+    detailDelBtn.setAttribute('aria-label', `删除 ${post.authorName} 的推文`);
+    detailDelBtn.appendChild(createSvgIcon(doc, 'trash', 15, 1.85));
+    detailDelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      local.postId = '';
+      local.replyParentMap.delete(post.id);
+      emit('onDeleteXPost', { postId: post.id });
+    });
+    head.appendChild(detailDelBtn);
     detail.appendChild(head);
 
     if (post.text) {
@@ -2841,6 +2907,24 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
           });
         });
         rActions.appendChild(rLikeBtn);
+
+        const rDelBtn = makeEl(doc, 'button', 'st-cp-x-action-btn st-cp-x-action-btn--del', '删除');
+        rDelBtn.type = 'button';
+        rDelBtn.title = '删除这条回复';
+        rDelBtn.setAttribute('aria-label', `删除 ${reply.authorName} 的回复`);
+        rDelBtn.prepend(createSvgIcon(doc, 'trash', 13.5, 1.85));
+        rDelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const curTarget = local.replyParentMap.get(post.id);
+          if (curTarget && curTarget.id === reply.id) {
+            local.replyParentMap.delete(post.id);
+          }
+          emit('onDeleteXReply', {
+            postId: post.id,
+            replyId: reply.id,
+          });
+        });
+        rActions.appendChild(rDelBtn);
 
         rMain.appendChild(rActions);
         row.appendChild(rMain);

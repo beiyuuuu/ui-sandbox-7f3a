@@ -141,6 +141,7 @@ import {
   sanitizeMemoryConfig,
   probeAvailableMemorySources,
   buildMemoryBridgeSnapshot,
+  stripBbiImageBlocks,
   estimateTokenCount,
   estimateMessagesTokenCount,
 } from './src/core/memory-bridge.js';
@@ -161,6 +162,8 @@ import {
   toggleCommentLike,
   appendPlayerPost,
   appendPlayerComment,
+  deleteWeiboPost,
+  deleteWeiboComment,
   clearUnreadCount,
   updateContactRelation,
   addManualContact,
@@ -171,6 +174,7 @@ import {
   createIMessageContact,
   toggleIMessageTranslation,
   resetAllIMessageTranslations,
+  deleteIMessageMessages,
   appendPendingIMessage,
   resolveIMessageMoney,
   sanitizeIMessageConfig,
@@ -192,6 +196,8 @@ import {
   setForumPlayerHandle,
   appendPlayerForumPost,
   appendPlayerForumReply,
+  deleteForumPost,
+  deleteForumComment,
   clearForumUnread,
   mergeFacebookUpdate,
   publishPlayerFacebook,
@@ -200,6 +206,8 @@ import {
   updateFacebookRelationState,
   markFacebookNotificationsRead,
   editFacebookCacheState,
+  deleteFacebookPost,
+  deleteFacebookComment,
   mergeLiveUpdate,
   sendPlayerLiveInteraction,
   togglePlayerLiveFollow,
@@ -216,11 +224,14 @@ import {
   interactPlayerX,
   updatePlayerXFollow,
   markPlayerXNotificationsRead,
+  deletePlayerXPost,
+  deletePlayerXReply,
   mergeWeChatUpdate,
   publishPlayerWeChatMoment,
   togglePlayerWeChatLike,
   commentPlayerWeChatMoment,
   deletePlayerWeChatMoment,
+  deletePlayerWeChatComment,
   editPlayerWeChatMoment,
   clearWeChatUnreadCount,
   mergeContactsUpdate,
@@ -521,7 +532,7 @@ function notifyIsland(text, kind = 'info') {
 }
 
 function stripAllPhoneBlocks(raw) {
-  let text = String(raw || '');
+  let text = stripBbiImageBlocks(String(raw || ''));
   text = stripWeiboBlockForDisplay(text);
   text = stripIMessageBlockForDisplay(text);
   text = stripRedditBlockForDisplay(text);
@@ -1050,6 +1061,7 @@ function processChatMessageAt(messageIndex) {
     } else {
       const fingerprint = `reddit:${chatKey}:${idx}:${swipeId}:${stableFingerprintHash(JSON.stringify({ homes: extractedReddit.homes, posts: extractedReddit.posts }))}`;
       const rdResult = mergeRedditUpdate(runtimeState.chatState, extractedReddit, fingerprint, {
+        targetPostId: forumState.activePostId,
         isOpen: runtimeState.isOpen,
         activeScreen: runtimeState.activeScreen,
         selectDetailPost: extractedReddit.posts.length > 0 && runtimeState.activeScreen === 'forum',
@@ -2979,6 +2991,28 @@ function createUICallbacks() {
       saveChatState(getHostContext(), runtimeState.chatState);
     },
 
+    onDeleteWeiboPost: ({ postId } = {}) => {
+      const context = getHostContext();
+      const res = deleteWeiboPost(runtimeState.chatState, { postId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条微博', 'info');
+      renderAll();
+    },
+
+    onDeleteWeiboComment: ({ postId, commentId } = {}) => {
+      const context = getHostContext();
+      const res = deleteWeiboComment(runtimeState.chatState, { postId, commentId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条微博评论', 'info');
+      renderAll();
+    },
+
     onCreatePost: async ({ content, topicTag = '', accountMode, deliveryMode = 'silent_refresh' } = {}) => {
       const context = getHostContext();
       const cleanContent = String(content || '').trim();
@@ -3247,6 +3281,18 @@ function createUICallbacks() {
       runtimeState.chatState = toggleIMessageTranslation(runtimeState.chatState, { contactName, messageId });
       saveChatState(getHostContext(), runtimeState.chatState);
       renderAll();
+    },
+
+    onDeleteIMessageMessages: ({ contactId = '', contactName = '', messageIds = [] } = {}) => {
+      const context = getHostContext();
+      const res = deleteIMessageMessages(runtimeState.chatState, { contactId, contactName, messageIds });
+      if (res.deletedCount <= 0) return { ok: false, deletedCount: 0 };
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(`已删除 ${res.deletedCount} 条聊天记录`, 'info');
+      renderAll();
+      return { ok: true, deletedCount: res.deletedCount };
     },
 
     onResolveIMessageMoney: ({ contactName, messageId, action } = {}) => {
@@ -4025,6 +4071,31 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onDeleteForumPost: ({ postId } = {}) => {
+      const context = getHostContext();
+      const res = deleteForumPost(runtimeState.chatState, { postId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条 Reddit 帖子', 'info');
+      renderAll();
+    },
+
+    onDeleteForumComment: ({ postId, commentId } = {}) => {
+      const context = getHostContext();
+      const res = deleteForumComment(runtimeState.chatState, { postId, commentId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(
+        res.removedCount > 1 ? `已删除该条评论及 ${res.removedCount - 1} 条子回复` : '已删除该条 Reddit 评论',
+        'info'
+      );
+      renderAll();
+    },
+
     onToggleJoinForumCommunity: ({ community = '' } = {}) => {
       const res = toggleJoinForumCommunity(runtimeState.chatState, { community });
       if (!res.community) return;
@@ -4242,6 +4313,31 @@ function createUICallbacks() {
     onReactFacebook: ({ postId, commentId = null, reaction = null } = {}) => {
       runtimeState.chatState = reactFacebookContent(runtimeState.chatState, { postId, commentId, reaction });
       saveChatState(getHostContext(), runtimeState.chatState);
+      renderAll();
+    },
+
+    onDeleteFacebookPost: ({ postId } = {}) => {
+      const context = getHostContext();
+      const res = deleteFacebookPost(runtimeState.chatState, { postId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条 Facebook 动态', 'info');
+      renderAll();
+    },
+
+    onDeleteFacebookComment: ({ postId, commentId } = {}) => {
+      const context = getHostContext();
+      const res = deleteFacebookComment(runtimeState.chatState, { postId, commentId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(
+        res.removedCount > 1 ? `已删除该条评论及 ${res.removedCount - 1} 条子回复` : '已删除该条 Facebook 评论',
+        'info'
+      );
       renderAll();
     },
 
@@ -4704,6 +4800,31 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onDeleteXPost: ({ postId } = {}) => {
+      const context = getHostContext();
+      const res = deletePlayerXPost(runtimeState.chatState, { postId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条推文', 'info');
+      renderAll();
+    },
+
+    onDeleteXReply: ({ postId, replyId } = {}) => {
+      const context = getHostContext();
+      const res = deletePlayerXReply(runtimeState.chatState, { postId, replyId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(
+        res.removedCount > 1 ? `已删除该条回复及 ${res.removedCount - 1} 条子回复` : '已删除该条回复',
+        'info'
+      );
+      renderAll();
+    },
+
     onUpdateXFollow: async ({ handle = '', name = '', action = 'follow', deliveryMode = 'local' } = {}) => {
       const context = getHostContext();
       const res = updatePlayerXFollow(runtimeState.chatState, { handle, name, action });
@@ -4917,6 +5038,17 @@ function createUICallbacks() {
       saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
       if (res.deleted) notifyIsland('已删除该条朋友圈', 'info');
+      renderAll();
+    },
+
+    onDeleteWeChatComment: ({ momentId, commentId } = {}) => {
+      const context = getHostContext();
+      const res = deletePlayerWeChatComment(runtimeState.chatState, { momentId, commentId });
+      if (!res.deleted) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland('已删除该条朋友圈评论', 'info');
       renderAll();
     },
 

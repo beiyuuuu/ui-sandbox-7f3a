@@ -39,6 +39,10 @@ import {
   buildPersonAvatarKey,
   resolveCustomAvatarUrl,
 } from '../core/storage.js';
+import {
+  CURRENT_PHONE_VERSION,
+  PHONE_CHANGELOG_HISTORY,
+} from '../core/changelog.js';
 
 export function createCyberPhoneUI(callbacks) {
   const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
@@ -1019,6 +1023,9 @@ export function createCyberPhoneUI(callbacks) {
     imDrafts: {},
     imDelivery: 'silent_refresh',
     imAutoScroll: false,
+    imSelectMode: false,
+    imSelectedIds: new Set(),
+    imSuppressClickUntil: 0,
     wbAppId: 'weibo',
     wbExpandedBooks: new Set(),
     wbStatus: null,
@@ -1059,6 +1066,7 @@ export function createCyberPhoneUI(callbacks) {
     aiApiTest: null,
     confirmDisable: false,
     confirmClearData: false,
+    changelogShowAll: false,
     dataStatus: null,
     islandNote: null,
     islandSeq: 0,
@@ -1453,16 +1461,147 @@ export function createCyberPhoneUI(callbacks) {
     return svg;
   }
 
-  /** 把正文里的 #话题# 与 @昵称 切成文字节点 + 高亮可点击按钮 */
+  const EN_MENTION_STOPWORDS = new Set([
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'but', 'by', 'can', 'could',
+    'did', 'do', 'does', 'for', 'from', 'had', 'has', 'have', 'he', 'her', 'here',
+    'him', 'his', 'how', 'i', 'idk', 'if', 'imo', 'in', 'into', 'is', 'it', 'its',
+    'just', 'like', 'lol', 'me', 'my', 'no', 'not', 'now', 'of', 'ok', 'omg', 'on',
+    'or', 'our', 'out', 'please', 'say', 'says', 'see', 'she', 'should', 'so', 'some',
+    'tbh', 'than', 'thanks', 'that', 'the', 'their', 'them', 'then', 'there', 'these',
+    'they', 'this', 'to', 'too', 'up', 'us', 'very', 'was', 'we', 'were', 'what',
+    'when', 'where', 'which', 'who', 'why', 'will', 'with', 'would', 'wtf', 'yes',
+    'you', 'your',
+  ]);
+
+  function escapeRegexChar(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function collectKnownWeiboMentionEntries() {
+    const map = new Map();
+    const addCandidate = (rawVal) => {
+      const cleaned = str(rawVal).trim().replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned.length > 48) return;
+      const lower = cleaned.toLowerCase();
+      if (!map.has(lower)) {
+        const parts = cleaned.split(' ').map(escapeRegexChar);
+        const endsAscii = /[A-Za-z0-9_]$/.test(cleaned);
+        const pattern = new RegExp(
+          `^${parts.join('[ \\t]+')}${endsAscii ? '(?![A-Za-z0-9_])' : ''}`,
+          'iu'
+        );
+        map.set(lower, { canonical: cleaned, lower, len: cleaned.length, pattern });
+      }
+    };
+
+    addCandidate(vm.userName);
+    addCandidate(vm.charName);
+    if (vm.weibo) {
+      addCandidate(vm.weibo.accounts?.main?.handle);
+      addCandidate(vm.weibo.accounts?.alt?.handle);
+      for (const mode of ['main', 'alt']) {
+        for (const c of arr(vm.weibo.contacts?.[mode])) {
+          if (!c) continue;
+          addCandidate(c.name);
+          addCandidate(c.handle);
+        }
+      }
+      for (const p of arr(vm.weibo.posts)) {
+        if (!p) continue;
+        addCandidate(p.authorName);
+        addCandidate(p.authorHandle);
+        for (const cm of arr(p.comments)) {
+          if (cm) addCandidate(cm.authorName);
+        }
+      }
+    }
+    for (const c of arr(vm.contacts?.items)) {
+      if (!c) continue;
+      addCandidate(c.name);
+      addCandidate(c.handle);
+      for (const al of arr(c.aliases)) addCandidate(al);
+    }
+    for (const c of arr(vm.imessage?.contacts)) {
+      if (!c) continue;
+      addCandidate(c.name);
+      for (const al of arr(c.aliases)) addCandidate(al);
+    }
+    for (const p of arr(vm.x?.profiles)) {
+      if (!p) continue;
+      addCandidate(p.name);
+      addCandidate(p.handle);
+    }
+    for (const p of arr(vm.facebook?.people)) {
+      if (p) addCandidate(p.name);
+    }
+
+    return [...map.values()].sort((a, b) => b.len - a.len);
+  }
+
+  function matchWeiboMentionAt(source, atIdx, knownEntries) {
+    const rest = source.slice(atIdx + 1);
+    if (!rest) return null;
+
+    // 1. Longest-first case-insensitive match against all known people / handles (e.g. `@eunice winslow` -> `Eunice Winslow`)
+    for (const entry of knownEntries) {
+      const hit = entry.pattern.exec(rest);
+      if (hit && hit[0]) {
+        return {
+          rawMention: `@${hit[0]}`,
+          targetName: entry.canonical,
+        };
+      }
+    }
+
+    // 2. Capitalized Title-Case multi-word Latin full name (e.g. `@Marcus Vance`, `@Eunice Winslow`)
+    const titleCaseHit = /^[A-Z][A-Za-z'’-]{1,24}(?:[ \t]+[A-Z][A-Za-z'’-]{1,24}){1,2}(?![A-Za-z0-9_])/.exec(rest);
+    if (titleCaseHit && titleCaseHit[0]) {
+      const rawBody = titleCaseHit[0];
+      return {
+        rawMention: `@${rawBody}`,
+        targetName: rawBody.replace(/\s+/g, ' ').trim(),
+      };
+    }
+
+    // 3. Lowercase 2-word ASCII Latin full name followed by CJK / punctuation / newline / end (e.g. `@eunice winslow 出来看`)
+    const lowerTwoWordHit = /^([a-z]{2,22})[ \t]+([a-z]{2,22})(?=$|[\r\n]|[\s,.;:!?，。！？；：、（）()【】「」"'“”]|[^\x00-\x7F])/.exec(rest);
+    if (lowerTwoWordHit) {
+      const w1 = lowerTwoWordHit[1].toLowerCase();
+      const w2 = lowerTwoWordHit[2].toLowerCase();
+      const afterTwo = rest.slice(lowerTwoWordHit[0].length);
+      const followedByMoreAsciiWords = /^[ \t]+[A-Za-z]/.test(afterTwo);
+      if (!followedByMoreAsciiWords && !EN_MENTION_STOPWORDS.has(w1) && !EN_MENTION_STOPWORDS.has(w2)) {
+        const rawBody = lowerTwoWordHit[0];
+        return {
+          rawMention: `@${rawBody}`,
+          targetName: rawBody.replace(/\s+/g, ' ').trim(),
+        };
+      }
+    }
+
+    // 4. Standard single-token @handle / @昵称
+    const singleHit = /^[\p{L}\p{N}_-]{1,30}/u.exec(rest);
+    if (singleHit && singleHit[0]) {
+      return {
+        rawMention: `@${singleHit[0]}`,
+        targetName: singleHit[0],
+      };
+    }
+    return null;
+  }
+
+  /** 把正文里的 #话题# 与 @昵称（支持双词英文全名如 @eunice winslow）切成文字节点 + 高亮可点击按钮 */
   function richText(text, cls) {
     const wrap = h('span', { class: cls });
     const s = str(text);
-    const re = /(#[^#\n]{1,40}#)|(?<![A-Za-z0-9._-])(@[\p{L}\p{N}_-]{1,30})/gu;
+    if (!s) return wrap;
+    const knownEntries = s.includes('@') ? collectKnownWeiboMentionEntries() : [];
+    const triggerRe = /(#[^#\n]{1,40}#)|@/g;
     let last = 0;
     let m;
-    while ((m = re.exec(s)) !== null) {
-      if (m.index > last) wrap.appendChild(doc.createTextNode(s.slice(last, m.index)));
+    while ((m = triggerRe.exec(s)) !== null) {
       if (m[1]) {
+        if (m.index > last) wrap.appendChild(doc.createTextNode(s.slice(last, m.index)));
         const tag = m[1];
         wrap.appendChild(h('button', {
           type: 'button',
@@ -1472,17 +1611,28 @@ export function createCyberPhoneUI(callbacks) {
           onclick: (e) => { e.stopPropagation(); setTopicFilter(tag); },
         }));
         last = m.index + tag.length;
-      } else if (m[2]) {
-        const mention = m[2];
-        const bareName = mention.slice(1);
+        triggerRe.lastIndex = last;
+      } else {
+        const prevChar = m.index > 0 ? s[m.index - 1] : '';
+        if (prevChar && /[A-Za-z0-9._-]/.test(prevChar)) {
+          continue;
+        }
+        const matched = matchWeiboMentionAt(s, m.index, knownEntries);
+        if (!matched) continue;
+        if (m.index > last) wrap.appendChild(doc.createTextNode(s.slice(last, m.index)));
+        const { rawMention, targetName } = matched;
         wrap.appendChild(h('button', {
           type: 'button',
           class: 'st-cp-mention',
-          text: mention,
-          'aria-label': `查看 ${mention} 的微博主页`,
-          onclick: (e) => { e.stopPropagation(); openWeiboPersonProfile({ name: bareName, handle: mention }); },
+          text: rawMention,
+          'aria-label': `查看 ${rawMention} 的微博主页`,
+          onclick: (e) => {
+            e.stopPropagation();
+            openWeiboPersonProfile({ name: targetName, handle: `@${targetName.replace(/\s+/g, '')}` });
+          },
         }));
-        last = m.index + mention.length;
+        last = m.index + rawMention.length;
+        triggerRe.lastIndex = last;
       }
     }
     if (last < s.length) wrap.appendChild(doc.createTextNode(s.slice(last)));
@@ -1564,11 +1714,21 @@ export function createCyberPhoneUI(callbacks) {
   function modeLabel(mode) { return mode === 'alt' ? '小号' : '大号'; }
   function postMatchesPerson(p, person) {
     if (!person || !person.name) return true;
-    const name = person.name;
-    const handle = str(person.handle).replace(/^@/, '');
-    if (p.authorName === name || p.content.includes(name)) return true;
-    if (handle && (p.authorHandle.replace(/^@/, '') === handle || p.content.includes(`@${handle}`))) return true;
-    return p.comments.some((c) => c.authorName === name);
+    const nameLower = str(person.name).trim().toLowerCase();
+    const nameCompact = nameLower.replace(/\s+/g, '');
+    const handleLower = str(person.handle).trim().replace(/^@+/, '').toLowerCase();
+    const pAuthorLower = str(p.authorName).trim().toLowerCase();
+    const pHandleLower = str(p.authorHandle).trim().replace(/^@+/, '').toLowerCase();
+    const pContentLower = str(p.content).toLowerCase();
+    if (nameLower && (pAuthorLower === nameLower || pContentLower.includes(nameLower))) return true;
+    if (nameCompact && (pHandleLower === nameCompact || pContentLower.includes(`@${nameCompact}`))) return true;
+    if (handleLower && (pHandleLower === handleLower || pContentLower.includes(`@${handleLower}`))) return true;
+    return p.comments.some((c) => {
+      const ca = str(c.authorName).trim().toLowerCase();
+      const cc = str(c.content).toLowerCase();
+      return (nameLower && (ca === nameLower || cc.includes(nameLower)))
+        || (nameCompact && cc.includes(`@${nameCompact}`));
+    });
   }
   function postMatchesFilter(p, tag) {
     if (!tag) return true;
@@ -1586,6 +1746,19 @@ export function createCyberPhoneUI(callbacks) {
     vm.isOpen = open;
     if (open) {
       hideNotesCloseToast();
+      try {
+        const storage = win && win.localStorage;
+        if (storage) {
+          const seenKey = 'st_cyber_phone_seen_version_v1';
+          const prevSeen = str(storage.getItem(seenKey)).trim();
+          if (prevSeen !== CURRENT_PHONE_VERSION) {
+            storage.setItem(seenKey, CURRENT_PHONE_VERSION);
+            if (prevSeen) {
+              notifyIsland(`已更新至 v${CURRENT_PHONE_VERSION} · 可在设置查看更新记录`, 'success');
+            }
+          }
+        }
+      } catch (_) { /* ignore storage restrictions */ }
     } else {
       composing = false;
       composingEl = null;
@@ -1623,6 +1796,10 @@ export function createCyberPhoneUI(callbacks) {
     }
     ui.imFilterMenu = false;
     ui.imMoreMenu = false;
+    if (s !== 'imessage') {
+      ui.imSelectMode = false;
+      ui.imSelectedIds.clear();
+    }
     if (s === 'imessage' && vm.imessage.activeContact) ui.imAutoScroll = true;
     if (s === vm.activeScreen) { paint(true); return; }
     if (vm.activeScreen === 'live' && s !== 'live') {
@@ -1697,18 +1874,37 @@ export function createCyberPhoneUI(callbacks) {
     notifyIsland(mode === 'alt' ? '已切到小号，放心吃瓜' : '已切回大号，注意形象管理', 'info');
   }
   function normalizeWeiboLookup(val) {
-    return str(val).trim().replace(/^@+/, '').toLowerCase();
+    return str(val).trim().replace(/^@+/, '').replace(/\s+/g, ' ').toLowerCase();
   }
   function matchOwnWeiboAccountMode(name, handle) {
     const n = normalizeWeiboLookup(name);
+    const nCompact = n.replace(/\s+/g, '');
     const hdl = normalizeWeiboLookup(handle);
+    const hdlCompact = hdl.replace(/\s+/g, '');
+    const vmUser = normalizeWeiboLookup(vm.userName);
+    const vmUserCompact = vmUser.replace(/\s+/g, '');
     for (const m of ['main', 'alt']) {
       const acc = vm.weibo && vm.weibo.accounts ? vm.weibo.accounts[m] : null;
       if (!acc) continue;
       const accN = normalizeWeiboLookup(accountName(acc));
+      const accNCompact = accN.replace(/\s+/g, '');
       const rawH = normalizeWeiboLookup(acc.handle);
-      if ((n && (n === accN || (rawH && n === rawH))) || (hdl && (hdl === accN || (rawH && hdl === rawH)))) {
+      const rawHCompact = rawH.replace(/\s+/g, '');
+      if (
+        (n && (n === accN || (rawH && n === rawH)))
+        || (nCompact && (nCompact === accNCompact || (rawHCompact && nCompact === rawHCompact)))
+        || (hdl && (hdl === accN || (rawH && hdl === rawH)))
+        || (hdlCompact && (hdlCompact === accNCompact || (rawHCompact && hdlCompact === rawHCompact)))
+      ) {
         return m;
+      }
+      if (m === 'main' && vmUser && (
+        n === vmUser
+        || (nCompact && nCompact === vmUserCompact)
+        || hdl === vmUser
+        || (hdlCompact && hdlCompact === vmUserCompact)
+      )) {
+        return 'main';
       }
     }
     return '';
@@ -3257,6 +3453,7 @@ export function createCyberPhoneUI(callbacks) {
       onToggleWeChatLike: (payload) => safeWeChatCall('onToggleWeChatLike', payload),
       onCommentWeChatMoment: (payload) => safeWeChatCall('onCommentWeChatMoment', payload),
       onDeleteWeChatMoment: (payload) => safeWeChatCall('onDeleteWeChatMoment', payload),
+      onDeleteWeChatComment: (payload) => safeWeChatCall('onDeleteWeChatComment', payload),
       onEditWeChatMoment: (payload) => safeWeChatCall('onEditWeChatMoment', payload),
       onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
     };
@@ -3342,6 +3539,8 @@ export function createCyberPhoneUI(callbacks) {
       onPublishX: (payload) => safeXCall('onPublishX', payload),
       onReplyX: (payload) => safeXCall('onReplyX', payload),
       onInteractX: (payload) => safeXCall('onInteractX', payload),
+      onDeleteXPost: (payload) => safeXCall('onDeleteXPost', payload),
+      onDeleteXReply: (payload) => safeXCall('onDeleteXReply', payload),
       onUpdateXFollow: (payload) => safeXCall('onUpdateXFollow', payload),
       onMarkXNotificationsRead: (payload) => safeXCall('onMarkXNotificationsRead', payload),
       onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
@@ -3425,6 +3624,8 @@ export function createCyberPhoneUI(callbacks) {
       onPublishFacebook: (payload) => safeFbCall('onPublishFacebook', payload),
       onCommentFacebook: (payload) => safeFbCall('onCommentFacebook', payload),
       onReactFacebook: (payload) => safeFbCall('onReactFacebook', payload),
+      onDeleteFacebookPost: (payload) => safeFbCall('onDeleteFacebookPost', payload),
+      onDeleteFacebookComment: (payload) => safeFbCall('onDeleteFacebookComment', payload),
       onUpdateFacebookRelation: (payload) => safeFbCall('onUpdateFacebookRelation', payload),
       onMarkFacebookNotificationRead: (payload) => safeFbCall('onMarkFacebookNotificationRead', payload),
       onEditFacebookCache: (payload) => safeFbCall('onEditFacebookCache', payload),
@@ -3462,6 +3663,8 @@ export function createCyberPhoneUI(callbacks) {
       onCreateForumPost: (payload) => safeForumCall('onCreateForumPost', payload),
       onReplyForum: (payload) => safeForumCall('onReplyForum', payload),
       onVoteForum: (payload) => safeForumCall('onVoteForum', payload),
+      onDeleteForumPost: (payload) => safeForumCall('onDeleteForumPost', payload),
+      onDeleteForumComment: (payload) => safeForumCall('onDeleteForumComment', payload),
       onToggleJoinForumCommunity: (payload) => safeForumCall('onToggleJoinForumCommunity', payload),
       onSetForumPlayerHandle: (payload) => safeForumCall('onSetForumPlayerHandle', payload),
     };
@@ -4322,6 +4525,50 @@ export function createCyberPhoneUI(callbacks) {
     return out;
   }
 
+  function formatWeiboPostFullShareText(p) {
+    const lines = [];
+    const topic = str(p.topicTag).trim();
+    const body = str(p.content).trim();
+    if (topic && !body.includes(topic)) lines.push(topic);
+    if (body) lines.push(body);
+    const comments = arr(p.comments).filter((c) => c && str(c.content).trim());
+    if (comments.length > 0) {
+      lines.push('');
+      lines.push(`【评论区 (${comments.length})】`);
+      for (const c of comments) {
+        const badge = str(c.badgeText).trim();
+        lines.push(`• ${str(c.authorName).trim() || '网友'}${badge ? ` [${badge}]` : ''}：${str(c.content).trim()}`);
+      }
+    }
+    return lines.join('\n').trim() || '分享了一条微博';
+  }
+
+  function removeWeiboPost(postId) {
+    const cleanId = str(postId).trim();
+    if (!cleanId) return;
+    ui.expanded.delete(cleanId);
+    delete ui.drafts.comments[cleanId];
+    vm.weibo.posts = arr(vm.weibo.posts).filter((x) => x && x.id !== cleanId);
+    paint(true);
+    emit('onDeleteWeiboPost', { postId: cleanId });
+  }
+
+  function removeWeiboComment(postId, commentId) {
+    const cleanPid = str(postId).trim();
+    const cleanCid = str(commentId).trim();
+    if (!cleanPid || !cleanCid) return;
+    const target = arr(vm.weibo.posts).find((x) => x && x.id === cleanPid);
+    if (target && Array.isArray(target.comments)) {
+      const before = target.comments.length;
+      target.comments = target.comments.filter((c) => c && c.id !== cleanCid);
+      if (target.comments.length < before && target.commentsCount !== null) {
+        target.commentsCount = Math.max(target.comments.length, Math.max(0, Number(target.commentsCount || 0) - 1));
+      }
+    }
+    paint(true);
+    emit('onDeleteWeiboComment', { postId: cleanPid, commentId: cleanCid });
+  }
+
   function buildPost(p) {
     const expanded = ui.expanded.has(p.id);
     const pulse = ui.likePulse.has(p.id);
@@ -4347,7 +4594,18 @@ export function createCyberPhoneUI(callbacks) {
             }),
             fanTag(p.badgeText),
             p.isPlayerPost ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: `我 · ${modeLabel(p.accountMode)}` }) : null),
-          metaBits ? h('div', { class: 'st-cp-post__meta', text: metaBits }) : null)),
+          metaBits ? h('div', { class: 'st-cp-post__meta', text: metaBits }) : null),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-post__del',
+          title: '删除这条微博',
+          'aria-label': `删除 ${p.authorName} 的这条微博`,
+          'data-cp-focus': `wb-del:${p.id}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            removeWeiboPost(p.id);
+          },
+        }, icon('trash'))),
       p.topicTag && !p.content.includes(p.topicTag)
         ? h('div', { class: 'st-cp-post__topicline' }, richText(p.topicTag, 'st-cp-post__topicwrap'))
         : null,
@@ -4356,16 +4614,16 @@ export function createCyberPhoneUI(callbacks) {
         h('button', {
           type: 'button',
           class: 'st-cp-action',
-          'aria-label': '转发微博到信息',
-          title: '转发到信息',
+          'aria-label': '转发完整微博与评论到信息',
+          title: '转发完整微博（含评论）',
           'data-cp-focus': `share:${p.id}`,
           onclick: () => openShareToIMessage({
             appId: 'weibo',
             appLabel: '微博',
             itemId: p.id,
-            author: p.authorName,
-            title: p.topicTag || '',
-            snippet: p.content || p.topicTag || '分享了一条微博',
+            author: p.authorHandle ? `${p.authorName} (${p.authorHandle})` : p.authorName,
+            title: '',
+            snippet: formatWeiboPostFullShareText(p),
           }),
         }, icon('repost'), h('span', { text: fmtCount(p.reposts, '转发') })),
         h('button', {
@@ -4441,7 +4699,18 @@ export function createCyberPhoneUI(callbacks) {
                 'aria-label': `${c.likedByMe ? '取消点赞评论' : '点赞评论'}，${fmtCount(c.likes, '0')} 人赞过`,
                 'data-cp-focus': `clike:${pid}:${c.id}`,
                 onclick: (e) => toggleCommentLike(pid, c, e?.currentTarget || null),
-              }, icon('heart', c.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(c.likes, '赞') })))));
+              }, icon('heart', c.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(c.likes, '赞') })),
+              h('button', {
+                type: 'button',
+                class: 'st-cp-comment__del',
+                title: '删除这条评论',
+                'aria-label': `删除 ${c.authorName} 的评论`,
+                'data-cp-focus': `cdel:${pid}:${c.id}`,
+                onclick: (e) => {
+                  e.stopPropagation();
+                  removeWeiboComment(pid, c.id);
+                },
+              }, '删除'))));
       }))
       : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
 
@@ -5208,11 +5477,15 @@ export function createCyberPhoneUI(callbacks) {
     const rawSnippet = str(src.snippet).trim();
     let snippet = rawSnippet || rawTitle || '分享了一条动态';
     if (rawTitle && rawSnippet && !rawSnippet.includes(rawTitle)) {
-      snippet = `${rawTitle} · ${rawSnippet}`;
+      snippet = `${rawTitle}\n${rawSnippet}`;
     }
-    const cleanSnippet = appId === 'ai'
-      ? snippet.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-      : snippet.replace(/\s+/g, ' ').trim();
+    const cleanSnippet = snippet
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trimEnd())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
     const candidates = collectShareRecipients();
     const activeIm = str(vm.imessage && vm.imessage.activeContact).trim();
     const defaultRecipient = (activeIm && candidates.includes(activeIm)) ? activeIm : (candidates[0] || '');
@@ -5466,7 +5739,7 @@ export function createCyberPhoneUI(callbacks) {
       h('div', { class: 'st-cp-share-preview__top' },
         renderShareBrandBadge(sh.item.appId, sh.item.appLabel, sh.item.isLive),
         h('span', { class: 'st-cp-share-preview__author', text: sh.item.author })),
-      h('div', { class: `st-cp-share-preview__snippet${isFromAi ? ' is-multiline' : ''}`, text: sh.item.snippet })),
+      h('div', { class: `st-cp-share-preview__snippet${(isFromAi || sh.item.snippet.includes('\n') || sh.item.snippet.length > 90) ? ' is-multiline' : ''}`, text: sh.item.snippet })),
     h('div', { class: 'st-cp-share-contacts', role: 'group', 'aria-label': '选择转发收件人' }, contactNodes),
     customInput,
     noteInput,
@@ -5705,6 +5978,8 @@ export function createCyberPhoneUI(callbacks) {
 
   function selectIMessageContact(contactName) {
     const name = str(contactName).trim();
+    ui.imSelectMode = false;
+    ui.imSelectedIds.clear();
     ui.imFilterMenu = false;
     ui.imMoreMenu = false;
     ui.imComposeOpen = false;
@@ -6645,48 +6920,211 @@ export function createCyberPhoneUI(callbacks) {
     const busy = ui.pending.imessage || vm.isGenerating;
     const tone = imAvatarTone(contactName);
 
-    const header = h('header', { class: 'st-cp-imapp-chat-header st-cp-glass' },
-      h('button', {
-        type: 'button',
-        class: 'st-cp-imapp-chat-back',
-        'aria-label': '返回会话列表',
-        'data-cp-focus': 'im-back',
-        onclick: () => selectIMessageContact(''),
-      },
-      icon('back'),
-      otherUnread > 0 ? h('span', { class: 'st-cp-imapp-unread-badge', text: String(otherUnread) }) : null),
-      h('button', {
-        type: 'button',
-        class: 'st-cp-imapp-chat-center st-cp-imapp-chat-center--btn',
-        title: '点击查看或编辑线上人物档案与内部记忆',
-        'aria-label': `查看 ${contactName} 的人物档案与长期记忆`,
-        'data-cp-focus': 'im-open-detail',
-        onclick: () => {
-          ui.imRenameDraft = contact.name || contactName;
-          ui.imDetailOpen = true;
-          paint(true);
-        },
-      },
-      (() => {
-        const chatAv = h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
-          h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) }));
-        attachCustomAvatarImg(chatAv, resolveCustomAvatarUrl(vm.prefs, { name: contactName }));
-        return chatAv;
-      })(),
-      h('div', { class: 'st-cp-imapp-contact-name-row' },
-        h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
-        icon('chevron', 'st-cp-imapp-name-arrow'))),
-      h('div', { class: 'st-cp-imapp-chat-right' },
+    const allSelectableIds = (Array.isArray(contact.messages) ? contact.messages : [])
+      .map((m) => m && str(m.id).trim())
+      .filter(Boolean);
+    if (ui.imSelectMode) {
+      const validSet = new Set(allSelectableIds);
+      for (const sid of [...ui.imSelectedIds]) {
+        if (!validSet.has(sid)) ui.imSelectedIds.delete(sid);
+      }
+      if (allSelectableIds.length === 0) {
+        ui.imSelectMode = false;
+        ui.imSelectedIds.clear();
+      }
+    }
+    const isSelectMode = Boolean(ui.imSelectMode);
+    const selectedCount = ui.imSelectedIds.size;
+    const allSelected = allSelectableIds.length > 0 && selectedCount === allSelectableIds.length;
+
+    const exitImSelectMode = () => {
+      ui.imSelectMode = false;
+      ui.imSelectedIds.clear();
+      paint(true);
+    };
+
+    const toggleImSelectRow = (msgId) => {
+      const cleanId = str(msgId).trim();
+      if (!cleanId) return;
+      if (ui.imSelectedIds.has(cleanId)) ui.imSelectedIds.delete(cleanId);
+      else ui.imSelectedIds.add(cleanId);
+      paint(true);
+    };
+
+    const confirmDeleteSelectedIMessages = () => {
+      if (ui.imSelectedIds.size === 0) return;
+      const idsToDelete = [...ui.imSelectedIds];
+      const delSet = new Set(idsToDelete);
+      contact.messages = contact.messages.filter((m) => m && !delSet.has(m.id));
+      contact.translatedMessageIds = arr(contact.translatedMessageIds).filter((id) => !delSet.has(id));
+      const lastRemaining = contact.messages.length > 0 ? contact.messages[contact.messages.length - 1] : null;
+      contact.original = lastRemaining ? lastRemaining.original : '';
+      contact.translation = lastRemaining ? lastRemaining.translation : '';
+      if (lastRemaining && lastRemaining.time) contact.time = lastRemaining.time;
+      ui.imSelectMode = false;
+      ui.imSelectedIds.clear();
+      paint(true);
+      emit('onDeleteIMessageMessages', {
+        contactId: str(contact.id).trim(),
+        contactName,
+        messageIds: idsToDelete,
+      });
+    };
+
+    const attachIMessageLongPress = (rowEl, msgId) => {
+      const cleanId = str(msgId).trim();
+      if (!rowEl || !cleanId) return rowEl;
+      let pressTimer = 0;
+      let startX = 0;
+      let startY = 0;
+      const clearPress = () => {
+        if (pressTimer && win) {
+          win.clearTimeout(pressTimer);
+          pressTimer = 0;
+        }
+      };
+      const triggerSelect = () => {
+        clearPress();
+        ui.imSuppressClickUntil = Date.now() + 450;
+        ui.imSelectMode = true;
+        ui.imSelectedIds = new Set([cleanId]);
+        try {
+          if (win && win.navigator && typeof win.navigator.vibrate === 'function') {
+            win.navigator.vibrate(12);
+          }
+        } catch (_) { /* ignore */ }
+        paint(true);
+      };
+
+      rowEl.addEventListener('touchstart', (e) => {
+        if (ui.imSelectMode) return;
+        const t = e.touches && e.touches[0];
+        if (!t || (e.touches && e.touches.length > 1)) return;
+        startX = t.clientX;
+        startY = t.clientY;
+        clearPress();
+        if (win) pressTimer = win.setTimeout(triggerSelect, 420);
+      }, { passive: true });
+
+      rowEl.addEventListener('touchmove', (e) => {
+        if (!pressTimer) return;
+        const t = e.touches && e.touches[0];
+        if (!t) { clearPress(); return; }
+        if (Math.abs(t.clientX - startX) > 10 || Math.abs(t.clientY - startY) > 10) {
+          clearPress();
+        }
+      }, { passive: true });
+
+      rowEl.addEventListener('touchend', clearPress, { passive: true });
+      rowEl.addEventListener('touchcancel', clearPress, { passive: true });
+
+      rowEl.addEventListener('mousedown', (e) => {
+        if (ui.imSelectMode || e.button !== 0) return;
+        startX = e.clientX;
+        startY = e.clientY;
+        clearPress();
+        if (win) pressTimer = win.setTimeout(triggerSelect, 460);
+      });
+      rowEl.addEventListener('mousemove', (e) => {
+        if (!pressTimer) return;
+        if (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8) {
+          clearPress();
+        }
+      });
+      rowEl.addEventListener('mouseup', clearPress);
+      rowEl.addEventListener('mouseleave', clearPress);
+
+      rowEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        clearPress();
+        if (!ui.imSelectMode) {
+          ui.imSelectMode = true;
+          ui.imSelectedIds = new Set([cleanId]);
+        } else {
+          if (ui.imSelectedIds.has(cleanId)) ui.imSelectedIds.delete(cleanId);
+          else ui.imSelectedIds.add(cleanId);
+        }
+        paint(true);
+      });
+
+      rowEl.addEventListener('click', (e) => {
+        if (Date.now() < (ui.imSuppressClickUntil || 0)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (ui.imSelectMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleImSelectRow(cleanId);
+        }
+      }, true);
+
+      return rowEl;
+    };
+
+    const header = isSelectMode
+      ? h('header', { class: 'st-cp-imapp-chat-header st-cp-imapp-chat-header--select st-cp-glass' },
         h('button', {
           type: 'button',
-          class: 'st-cp-imapp-facetime-btn',
-          'aria-label': `向 ${contactName} 发起 FaceTime`,
-          title: 'FaceTime',
-          'data-cp-focus': 'im-facetime',
-          disabled: busy ? true : null,
-          onclick: () => submitIMessageFaceTime(contactName),
-        }, icon('facetime', 'st-cp-imapp-facetime-icon')),
-        closeBtn()));
+          class: 'st-cp-imapp-select-navbtn',
+          'data-cp-focus': 'im-select-all',
+          onclick: () => {
+            if (allSelected) ui.imSelectedIds.clear();
+            else ui.imSelectedIds = new Set(allSelectableIds);
+            paint(true);
+          },
+        }, allSelected ? '取消全选' : '全选'),
+        h('div', { class: 'st-cp-imapp-select-title', text: `已选 ${selectedCount} 条` }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-select-navbtn st-cp-imapp-select-navbtn--done',
+          'data-cp-focus': 'im-select-cancel',
+          onclick: exitImSelectMode,
+        }, '取消'))
+      : h('header', { class: 'st-cp-imapp-chat-header st-cp-glass' },
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-chat-back',
+          'aria-label': '返回会话列表',
+          'data-cp-focus': 'im-back',
+          onclick: () => selectIMessageContact(''),
+        },
+        icon('back'),
+        otherUnread > 0 ? h('span', { class: 'st-cp-imapp-unread-badge', text: String(otherUnread) }) : null),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-chat-center st-cp-imapp-chat-center--btn',
+          title: '点击查看或编辑线上人物档案与内部记忆',
+          'aria-label': `查看 ${contactName} 的人物档案与长期记忆`,
+          'data-cp-focus': 'im-open-detail',
+          onclick: () => {
+            ui.imRenameDraft = contact.name || contactName;
+            ui.imDetailOpen = true;
+            paint(true);
+          },
+        },
+        (() => {
+          const chatAv = h('div', { class: `st-cp-imapp-chat-avatar st-cp-imapp-avatar-tone-${tone}`, 'aria-hidden': 'true' },
+            h('span', { class: 'st-cp-imapp-avatar-letter', text: imFirstLetter(contactName) }));
+          attachCustomAvatarImg(chatAv, resolveCustomAvatarUrl(vm.prefs, { name: contactName }));
+          return chatAv;
+        })(),
+        h('div', { class: 'st-cp-imapp-contact-name-row' },
+          h('span', { class: 'st-cp-imapp-contact-name', text: contactName }),
+          icon('chevron', 'st-cp-imapp-name-arrow'))),
+        h('div', { class: 'st-cp-imapp-chat-right' },
+          h('button', {
+            type: 'button',
+            class: 'st-cp-imapp-facetime-btn',
+            'aria-label': `向 ${contactName} 发起 FaceTime`,
+            title: 'FaceTime',
+            'data-cp-focus': 'im-facetime',
+            disabled: busy ? true : null,
+            onclick: () => submitIMessageFaceTime(contactName),
+          }, icon('facetime', 'st-cp-imapp-facetime-icon')),
+          closeBtn()));
 
     const msgNodes = [];
     const banners = bannerEls(false);
@@ -6732,20 +7170,28 @@ export function createCyberPhoneUI(callbacks) {
       const appLabel = str(parsed.appLabel).trim() || SHARE_APP_LABELS[appId] || '动态';
       const isLive = appId === 'live' || /live|直播/i.test(appLabel);
       const isAi = appId === 'ai';
-      const stateCls = `${isAi ? ' st-cp-imapp-share-card--ai' : ''}${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+      const rawText = str(parsed.snippet).trim() || '分享了一条动态';
+      const cmtIdx = rawText.indexOf('\n\n【评论区');
+      const mainBody = cmtIdx >= 0 ? rawText.slice(0, cmtIdx).trim() : rawText;
+      const commentsBody = cmtIdx >= 0 ? rawText.slice(cmtIdx + 2).trim() : '';
+      const isFullPost = Boolean(commentsBody || mainBody.includes('\n') || mainBody.length > 90);
+      const stateCls = `${isAi ? ' st-cp-imapp-share-card--ai' : ''}${isFullPost ? ' st-cp-imapp-share-card--full' : ''}${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
       const isProfileShare = /^(?:profile|self):/i.test(str(parsed.targetId).trim()) || /主页/.test(appLabel);
       const ctaText = isLive ? '进入直播间' : (isAi ? '查看 AI 对话' : (isProfileShare ? '进入主页' : '查看原帖'));
       return h('button', {
         type: 'button',
         class: `st-cp-imapp-share-card${stateCls}`,
         'data-cp-focus': focusKey || null,
-        'aria-label': `${appLabel} 分享卡片：${parsed.author || ''} ${parsed.snippet || ''}，点击${ctaText}`,
+        'aria-label': `${appLabel} 分享卡片：${parsed.author || ''} ${mainBody.slice(0, 80)}，点击${ctaText}`,
         onclick: () => jumpToSharedSource(parsed),
       },
       h('div', { class: 'st-cp-imapp-share-card__top' },
         renderShareBrandBadge(appId, appLabel, isLive),
         parsed.author ? h('span', { class: 'st-cp-imapp-share-card__author', text: parsed.author }) : null),
-      h('div', { class: 'st-cp-imapp-share-card__snippet', text: parsed.snippet || '分享了一条动态' }),
+      h('div', { class: 'st-cp-imapp-share-card__snippet', text: mainBody || '分享了一条动态' }),
+      commentsBody
+        ? h('div', { class: 'st-cp-imapp-share-card__comments', text: commentsBody })
+        : null,
       h('div', { class: 'st-cp-imapp-share-card__foot' },
         h('span', { text: ctaText }),
         icon('chevron')));
@@ -6841,8 +7287,20 @@ export function createCyberPhoneUI(callbacks) {
           } else {
             pillText = `${actor} 已收款${amtSuffix}`;
           }
-          msgNodes.push(h('div', { class: 'st-cp-imapp-receipt-row' },
-            h('span', { class: 'st-cp-imapp-receipt-pill', role: 'status', text: pillText })));
+          const isRcptSelected = isSelectMode && ui.imSelectedIds.has(m.id);
+          const rcptRow = h('div', {
+            class: `st-cp-imapp-receipt-row${isSelectMode ? ' is-selectable' : ''}${isRcptSelected ? ' is-selected' : ''}`,
+            'data-msg-id': m.id || null,
+          },
+            isSelectMode
+              ? h('span', {
+                class: `st-cp-imapp-select-check${isRcptSelected ? ' is-checked' : ''}`,
+                'aria-hidden': 'true',
+              }, isRcptSelected ? icon('check') : null)
+              : null,
+            h('span', { class: 'st-cp-imapp-receipt-pill', role: 'status', text: pillText }));
+          attachIMessageLongPress(rcptRow, m.id);
+          msgNodes.push(rcptRow);
           continue;
         }
 
@@ -6894,7 +7352,8 @@ export function createCyberPhoneUI(callbacks) {
           contentNode = h('div', { class: `st-cp-imapp-bubble ${m.side}${hasTail ? ' tail' : ''}${m.pending ? ' is-pending' : ''}` }, textSpan);
         }
 
-        const row = h('div', { class: `st-cp-imapp-bubble-row ${m.side}${continuous ? ' continuous' : ''}` },
+        const isRowSelected = isSelectMode && ui.imSelectedIds.has(m.id);
+        const bubbleBodyCol = h('div', { class: `st-cp-imapp-bubble-col ${m.side}` },
           contentNode,
           m.translation ? h('button', {
             type: 'button',
@@ -6903,6 +7362,19 @@ export function createCyberPhoneUI(callbacks) {
             'aria-label': showTr ? '查看原文' : '查看译文',
             onclick: () => toggleIMessageTranslation(contactName, m.id),
           }, showTr ? '查看原文' : '查看译文') : null);
+        const row = h('div', {
+          class: `st-cp-imapp-bubble-row ${m.side}${continuous ? ' continuous' : ''}${isSelectMode ? ' is-selectable' : ''}${isRowSelected ? ' is-selected' : ''}`,
+          'data-msg-id': m.id || null,
+          title: isSelectMode ? '点击勾选或取消勾选' : '长按（或右键）可多选删除聊天记录',
+        },
+          isSelectMode
+            ? h('span', {
+              class: `st-cp-imapp-select-check${isRowSelected ? ' is-checked' : ''}`,
+              'aria-hidden': 'true',
+            }, isRowSelected ? icon('check') : null)
+            : null,
+          bubbleBodyCol);
+        attachIMessageLongPress(row, m.id);
         msgNodes.push(row);
       }
       if (draft.parts.length) {
@@ -7312,11 +7784,24 @@ export function createCyberPhoneUI(callbacks) {
       }
     }
 
-    const inputArea = h('div', { class: 'st-cp-imapp-input-area st-cp-glass' },
-      photoSheet,
-      h('div', { class: 'st-cp-imapp-input-row' },
-        plusBtn,
-        h('div', { class: 'st-cp-imapp-input-wrapper' }, inputEl, sendBtn)));
+    const inputArea = isSelectMode
+      ? h('div', { class: 'st-cp-imapp-select-bar st-cp-glass', role: 'toolbar', 'aria-label': '批量删除聊天记录操作栏' },
+        h('span', {
+          class: 'st-cp-imapp-select-hint',
+          text: selectedCount > 0 ? `将删除所选 ${selectedCount} 条消息` : '点选气泡可批量删减记录',
+        }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-imapp-select-del',
+          'data-cp-focus': 'im-select-delete',
+          disabled: selectedCount === 0 ? true : null,
+          onclick: confirmDeleteSelectedIMessages,
+        }, icon('trash'), h('span', { text: selectedCount > 0 ? `删除 (${selectedCount})` : '删除' })))
+      : h('div', { class: 'st-cp-imapp-input-area st-cp-glass' },
+        photoSheet,
+        h('div', { class: 'st-cp-imapp-input-row' },
+          plusBtn,
+          h('div', { class: 'st-cp-imapp-input-wrapper' }, inputEl, sendBtn)));
 
     const lightboxNode = ui.imLightbox && sanitizeIMessageImageUrl(ui.imLightbox.url)
       ? h('div', {
@@ -9403,6 +9888,62 @@ export function createCyberPhoneUI(callbacks) {
     paint(true);
   }
 
+  /* ---------------------------- 版本与更新记录 ---------------------------- */
+  function buildChangelogSection(group) {
+    const history = Array.isArray(PHONE_CHANGELOG_HISTORY) ? PHONE_CHANGELOG_HISTORY : [];
+    const showAll = Boolean(ui.changelogShowAll);
+    const visibleReleases = showAll ? history : history.slice(0, 1);
+    const hiddenCount = Math.max(0, history.length - visibleReleases.length);
+
+    const rows = visibleReleases.map((rel, idx) => {
+      const isLatest = idx === 0;
+      const items = Array.isArray(rel.items) ? rel.items : [];
+      return h('div', {
+        class: `st-cp-row st-cp-row--stack st-cp-changelog-card${isLatest ? ' is-latest' : ''}`,
+        'data-cp-version': str(rel.version),
+      },
+      h('div', { class: 'st-cp-changelog-head' },
+        h('div', { class: 'st-cp-changelog-badges' },
+          h('span', {
+            class: `st-cp-changelog-ver${isLatest ? ' is-latest' : ''}`,
+            text: `v${str(rel.version)}`,
+          }),
+          isLatest ? h('span', { class: 'st-cp-changelog-tag', text: '当前版本' }) : null),
+        rel.date ? h('span', { class: 'st-cp-changelog-date', text: str(rel.date) }) : null),
+      rel.title ? h('div', { class: 'st-cp-changelog-title', text: str(rel.title) }) : null,
+      items.length > 0
+        ? h('ul', { class: 'st-cp-changelog-list' },
+          ...items.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) })))
+        : null);
+    });
+
+    if (history.length > 1) {
+      rows.push(h('div', { class: 'st-cp-row st-cp-row--actions st-cp-changelog-actions' },
+        h('span', {
+          class: 'st-cp-row__desc',
+          text: showAll
+            ? `已展开全部 ${history.length} 个版本的迭代记录`
+            : `还有 ${hiddenCount} 个历史版本记录已折叠`,
+        }),
+        h('button', {
+          type: 'button',
+          class: 'st-cp-chip',
+          'aria-expanded': showAll ? 'true' : 'false',
+          'data-cp-focus': 'set-changelog-toggle',
+          onclick: () => {
+            ui.changelogShowAll = !showAll;
+            paint(true);
+          },
+        }, showAll ? '收起历史版本' : `查看历次更新 (${history.length})`)));
+    }
+
+    return group(
+      `版本与更新记录（当前 v${CURRENT_PHONE_VERSION}）`,
+      rows,
+      '完整 Markdown 版更新日志同步保存在扩展目录 CHANGELOG.md 中。'
+    );
+  }
+
   /* ---------------------------- 设置 ---------------------------- */
   function buildSettings() {
     const api = getApiDraft();
@@ -9559,6 +10100,7 @@ export function createCyberPhoneUI(callbacks) {
           h('h2', { class: 'st-cp-largetitle', text: '设置' }),
           bannerEls(false),
           group('小手机', enableRows, `当前角色：${vm.charName || '未选择'}${vm.userName ? ` · 当前人设：${vm.userName}` : ''}`),
+          buildChangelogSection(group),
           group('数据管理与测试隔离', dataRows, dataFooter),
           group('外观与个性化', (() => {
             const selfName = vm.userName || '我';

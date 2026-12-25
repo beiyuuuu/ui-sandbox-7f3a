@@ -56,6 +56,10 @@ const ICON_SPECS = {
     ['path', { d: 'm20 20-4-4' }],
   ],
   close: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
+  trash: [
+    ['path', { d: 'M4.5 7h15M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7' }],
+    ['path', { d: 'M6.8 7l.9 12.2c.1.9.8 1.5 1.7 1.5h5.2c.9 0 1.6-.6 1.7-1.5L17.2 7' }],
+  ],
   more: [
     ['circle', { cx: '5', cy: '12', r: '1.2', fill: 'currentColor', stroke: 'none' }],
     ['circle', { cx: '12', cy: '12', r: '1.2', fill: 'currentColor', stroke: 'none' }],
@@ -1435,6 +1439,25 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     refreshPostBtn.dataset.fbStatic = 'true';
     actions.appendChild(refreshPostBtn);
 
+    const delNavBtn = buildButton(
+      doc,
+      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-post-del',
+      '删除这条动态',
+      (e) => {
+        e.stopPropagation();
+        if (local.view === 'post' && local.postId === post.id) {
+          local.view = 'feed';
+          local.postId = '';
+        }
+        emit('onDeleteFacebookPost', { postId: post.id });
+      },
+      'trash',
+      16.5,
+      1.85
+    );
+    delNavBtn.dataset.fbStatic = 'true';
+    actions.appendChild(delNavBtn);
+
     const moreBtn = buildButton(
       doc,
       'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
@@ -1459,6 +1482,25 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const { avatarBtn, block } = buildPostAuthorCluster(doc, state, post, { inNavbar: false });
     header.appendChild(avatarBtn);
     header.appendChild(block);
+
+    const delBtn = buildButton(
+      doc,
+      'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost st-cp-fb-post-del',
+      '删除这条动态',
+      (e) => {
+        e.stopPropagation();
+        if (local.view === 'post' && local.postId === post.id) {
+          local.view = 'feed';
+          local.postId = '';
+        }
+        emit('onDeleteFacebookPost', { postId: post.id });
+      },
+      'trash',
+      16,
+      1.85
+    );
+    delBtn.dataset.fbStatic = 'true';
+    header.appendChild(delBtn);
 
     const moreBtn = buildButton(
       doc,
@@ -1664,6 +1706,53 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       commentBtn.appendChild(makeEl(doc, 'span', 'st-cp-fb-engagement-num', formatCount(totalComments)));
     }
 
+    const formatFacebookPostFullShareText = (targetPost) => {
+      const lines = [];
+      const metaBits = [
+        targetPost.feeling ? `状态：${targetPost.feeling}` : '',
+        targetPost.people ? `与 ${targetPost.people}` : '',
+        targetPost.location ? `在 ${targetPost.location}` : '',
+        targetPost.music ? `🎵 ${targetPost.music}` : '',
+      ].filter(Boolean);
+      if (metaBits.length > 0) {
+        lines.push(`[${metaBits.join(' · ')}]`);
+      }
+      const origText = splitFacebookTranslation(targetPost.text).original.trim();
+      if (origText) lines.push(origText);
+      if (Array.isArray(targetPost.images) && targetPost.images.length > 0) {
+        lines.push(
+          `[配图：${targetPost.images.map((img, i) => img?.alt || `照片${i + 1}`).join('；')}]`
+        );
+      }
+      const commentLines = [];
+      const walkComments = (list, depth = 0, parentAuthor = '') => {
+        for (const c of Array.isArray(list) ? list : []) {
+          if (!c) continue;
+          const cOwner = lastState
+            ? resolvePerson(lastState, c.author || c.authorId || c.authorName, { name: c.authorName || '' })
+            : { name: c.authorName || c.author || '好友' };
+          const cBody = splitFacebookTranslation(c.text).original.trim();
+          if (cBody) {
+            const prefix = depth > 0 ? `${'  '.repeat(Math.min(depth, 3))}↳ ` : '• ';
+            const replyHint = depth > 0 && parentAuthor && parentAuthor !== cOwner.name
+              ? ` 回复 ${parentAuthor}`
+              : '';
+            commentLines.push(`${prefix}${cOwner.name}${replyHint}：${cBody}`);
+          }
+          if (Array.isArray(c.replies) && c.replies.length > 0) {
+            walkComments(c.replies, depth + 1, cOwner.name);
+          }
+        }
+      };
+      walkComments(targetPost.comments, 0, '');
+      if (commentLines.length > 0) {
+        lines.push('');
+        lines.push(`【评论区 (${commentLines.length})】`);
+        lines.push(...commentLines);
+      }
+      return lines.join('\n').trim() || '分享了一条 Facebook 动态';
+    };
+
     const shareBtn = buildButton(
       doc,
       'st-cp-fb-engagement-button',
@@ -1677,7 +1766,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           appLabel: 'Facebook',
           itemId: post.id,
           author: owner?.name || post.author || 'Facebook',
-          snippet: splitFacebookTranslation(post.text).original || '分享了一条 Facebook 动态',
+          snippet: formatFacebookPostFullShareText(post),
         });
         if (!opened) {
           toast('已转发动态', 'info');
@@ -1880,6 +1969,27 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (input && typeof input.focus === 'function') input.focus();
     });
     actions.appendChild(replyBtn);
+
+    const delCommentBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-fb-comment-action st-cp-fb-comment-action--danger',
+      'Delete'
+    );
+    delCommentBtn.type = 'button';
+    delCommentBtn.title = '删除这条评论';
+    delCommentBtn.setAttribute('aria-label', `Delete ${owner.name}'s comment`);
+    delCommentBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (local.commentReplyTo.get(post.id) === comment.id) {
+        local.commentReplyTo.delete(post.id);
+      }
+      emit('onDeleteFacebookComment', {
+        postId: post.id,
+        commentId: comment.id,
+      });
+    });
+    actions.appendChild(delCommentBtn);
 
     if (comment.likes > 0 || comment.reaction === 'like') {
       const displayCommentLikes = Math.max(Number(comment.likes) || 0, comment.reaction === 'like' ? 1 : 0);
@@ -3511,7 +3621,22 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       card.appendChild(head);
 
       const body = makeEl(doc, 'div', 'st-cp-fb-dialog-body');
-      const hideBtn = makeEl(doc, 'button', 'st-cp-fb-secondary-button', 'Hide this post');
+      const deletePostBtn = makeEl(doc, 'button', 'st-cp-fb-danger-button', 'Delete post · 删除这条动态');
+      deletePostBtn.type = 'button';
+      deletePostBtn.style.width = '100%';
+      deletePostBtn.style.marginBottom = '8px';
+      deletePostBtn.addEventListener('click', () => {
+        const targetId = ov.postId;
+        local.overlay = null;
+        if (local.view === 'post' && local.postId === targetId) {
+          local.view = 'feed';
+          local.postId = '';
+        }
+        emit('onDeleteFacebookPost', { postId: targetId });
+      });
+      body.appendChild(deletePostBtn);
+
+      const hideBtn = makeEl(doc, 'button', 'st-cp-fb-secondary-button', 'Hide this post · 仅暂时隐藏');
       hideBtn.type = 'button';
       hideBtn.style.width = '100%';
       hideBtn.addEventListener('click', () => {

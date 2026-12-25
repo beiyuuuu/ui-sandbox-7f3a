@@ -41,6 +41,10 @@ const ICON_SHAPES = {
   plusSmall: [['path', { d: 'M7 12h10M12 7v10' }]],
   chevron: [['path', { d: 'M6 9l6 6 6-6' }]],
   send: [['path', { d: 'M12 19V5m-6 6 6-6 6 6' }]],
+  trash: [
+    ['path', { d: 'M4.5 7h15M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7' }],
+    ['path', { d: 'M6.8 7l.9 12.2c.1.9.8 1.5 1.7 1.5h5.2c.9 0 1.6-.6 1.7-1.5L17.2 7' }],
+  ],
 };
 
 function isObj(v) {
@@ -682,15 +686,46 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return pill;
   }
 
+  function formatRedditPostFullShareText(post) {
+    const titleOrig = splitRedditTranslation(post.title).original.trim();
+    const bodyOrig = splitRedditTranslation(post.body).original.trim();
+    const lines = [];
+    if (titleOrig) lines.push(titleOrig);
+    if (bodyOrig && bodyOrig !== titleOrig) lines.push(bodyOrig);
+    const tree = buildRedditCommentTree(Array.isArray(post.comments) ? post.comments : [], { strict: false });
+    const commentLines = [];
+    const walk = (nodes, depth) => {
+      for (const node of Array.isArray(nodes) ? nodes : []) {
+        if (!node) continue;
+        const cBody = splitRedditTranslation(node.body).original.trim();
+        if (cBody) {
+          const indent = depth > 0 ? `${'  '.repeat(Math.min(depth, 4))}↳ ` : '• ';
+          commentLines.push(`${indent}u/${shortAuthor(node.author)}${node.votes ? ` (${node.votes}↑)` : ''}：${cBody}`);
+        }
+        if (Array.isArray(node.children) && node.children.length > 0) {
+          walk(node.children, depth + 1);
+        }
+      }
+    };
+    walk(tree, 0);
+    if (commentLines.length > 0) {
+      lines.push('');
+      lines.push(`【评论区 (${commentLines.length})】`);
+      lines.push(...commentLines);
+    }
+    return lines.join('\n').trim() || titleOrig || '分享了一条 Reddit 帖子';
+  }
+
   function buildShareButton(doc, post) {
     const shareBtn = makeEl(doc, 'button', 'st-cp-rd-pill st-cp-rd-pill--btn st-cp-rd-round-pill');
     shareBtn.type = 'button';
     shareBtn.dataset.rdStatic = 'true';
-    shareBtn.setAttribute('aria-label', 'Share post');
-    shareBtn.title = '分享摘要';
+    shareBtn.setAttribute('aria-label', 'Share full post');
+    shareBtn.title = '转发完整帖子（含楼中楼评论）';
     shareBtn.appendChild(createSvgIcon(doc, 'share', 17, 1.9));
     shareBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const fullText = formatRedditPostFullShareText(post);
       if (lastCallbacks && typeof lastCallbacks.onOpenShareToIMessage === 'function') {
         const cleanAuthor = String(post.author || '').replace(/^u\//i, '');
         emit('onOpenShareToIMessage', {
@@ -698,19 +733,36 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
           appLabel: 'Reddit',
           itemId: post.id,
           author: `${post.community} · u/${cleanAuthor}`,
-          title: splitRedditTranslation(post.title).original,
-          snippet: splitRedditTranslation(post.body || post.title).original,
+          title: '',
+          snippet: fullText,
         });
         return;
       }
-      const summary = `[${post.community}] ${splitRedditTranslation(post.title).original}`;
+      const summary = `[${post.community}]\n${fullText}`;
       const win = resolveWin();
       if (win?.navigator?.clipboard?.writeText) {
         win.navigator.clipboard.writeText(summary).catch(() => {});
       }
-      toast(`已复制帖子摘要：${post.community}`, 'info');
+      toast(`已复制完整帖子：${post.community}`, 'info');
     });
     return shareBtn;
+  }
+
+  function buildDeletePostButton(doc, post) {
+    const delBtn = makeEl(doc, 'button', 'st-cp-rd-pill st-cp-rd-pill--btn st-cp-rd-round-pill st-cp-rd-del-pill');
+    delBtn.type = 'button';
+    delBtn.dataset.rdStatic = 'true';
+    delBtn.setAttribute('aria-label', 'Delete post');
+    delBtn.title = '删除这条帖子';
+    delBtn.appendChild(createSvgIcon(doc, 'trash', 15.5, 1.9));
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      local.replyTargets.delete(post.id);
+      local.replyDrafts.delete(post.id);
+      local.commentSearchByPost.delete(post.id);
+      emit('onDeleteForumPost', { postId: post.id });
+    });
+    return delBtn;
   }
 
   function buildJoinButton(doc, forum, community) {
@@ -766,6 +818,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
     actions.appendChild(commentsPill);
     actions.appendChild(buildShareButton(doc, post));
+    actions.appendChild(buildDeletePostButton(doc, post));
     card.appendChild(actions);
 
     const openCard = () => {
@@ -1286,11 +1339,28 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       collapseBtn.replaceChildren(createSvgIcon(doc, nowCollapsed ? 'plusSmall' : 'minus', 14, 2.1));
     });
 
+    const delCommentBtn = makeEl(doc, 'button', 'st-cp-rd-del-comment-btn');
+    delCommentBtn.type = 'button';
+    delCommentBtn.setAttribute('aria-label', `Delete comment by ${shortAuthor(row.author)}`);
+    delCommentBtn.title = '删除评论及子回复';
+    delCommentBtn.appendChild(createSvgIcon(doc, 'trash', 13.5, 1.9));
+    delCommentBtn.appendChild(makeEl(doc, 'span', '', 'Delete'));
+    delCommentBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveCurrentScroll();
+      const activeReply = local.replyTargets.get(post.id);
+      if (activeReply && activeReply.id === row.id) {
+        local.replyTargets.delete(post.id);
+      }
+      emit('onDeleteForumComment', { postId: post.id, commentId: row.id });
+    });
+
     actions.appendChild(collapseBtn);
     actions.appendChild(upBtn);
     actions.appendChild(scoreEl);
     actions.appendChild(downBtn);
     actions.appendChild(replyBtn);
+    actions.appendChild(delCommentBtn);
     actions.appendChild(collapsedLabel);
     article.appendChild(actions);
 
@@ -1402,6 +1472,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     countPill.appendChild(makeEl(doc, 'span', 'st-cp-rd-score', post.commentCount));
     postActions.appendChild(countPill);
     postActions.appendChild(buildShareButton(doc, post));
+    postActions.appendChild(buildDeletePostButton(doc, post));
     article.appendChild(postActions);
     scroll.appendChild(article);
 

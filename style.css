@@ -6752,3 +6752,331 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   border-radius: 999px;
   background: #FF8200;
 }
+
+/* ==========================================================================
+   v0.5.7: iMessage 长按多选删记录、完整帖子（含评论区）转发卡片、微博删帖删评
+   ========================================================================== */
+
+/* 1. 微博删帖 & 删评轻量按钮 */
+#st-cyber-phone-root .st-cp-post__del {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--st-cp-muted);
+  opacity: 0.66;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-post__del .st-cp-icon {
+  width: 14.5px;
+  height: 14.5px;
+}
+
+#st-cyber-phone-root .st-cp-post__del:hover,
+#st-cyber-phone-root .st-cp-post__del:focus-visible {
+  opacity: 1;
+  color: #e53935;
+  background: rgba(229, 57, 53, 0.1);
+}
+
+#st-cyber-phone-root .st-cp-comment__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#st-cyber-phone-root .st-cp-comment__del {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--st-cp-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.68;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-comment__del:hover,
+#st-cyber-phone-root .st-cp-comment__del:focus-visible {
+  opacity: 1;
+  color: #e53935;
+  background: rgba(229, 57, 53, 0.1);
+}
+
+/* 2. 完整帖子 + 评论区转发卡片（分享面板 & iMessage 气泡卡） */
+#st-cyber-phone-root .st-cp-share-preview__snippet.is-multiline {
+  max-height: 168px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-share-card.st-cp-imapp-share-card--full {
+  width: 266px;
+  max-width: 88%;
+}
+
+#st-cyber-phone-root .st-cp-imapp-share-card--full .st-cp-imapp-share-card__snippet {
+  display: block;
+  -webkit-line-clamp: unset;
+  white-space: pre-wrap;
+  max-height: 158px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.46;
+}
+
+#st-cyber-phone-root .st-cp-imapp-share-card__comments {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(120, 128, 142, 0.1);
+  border: 1px solid rgba(120, 128, 142, 0.16);
+  color: var(--st-cp-im-text);
+  font-size: 11.8px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-share-card__comments {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+/* 3. iMessage 气泡列包装与长按多选删除模式 */
+#st-cyber-phone-root .st-cp-imapp-bubble-col {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-col.other { align-items: flex-start; }
+#st-cyber-phone-root .st-cp-imapp-bubble-col.me { align-items: flex-end; }
+
+#st-cyber-phone-root .st-cp-imapp-chat-header--select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  min-height: 50px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-navbtn {
+  border: 0;
+  background: transparent;
+  color: #007AFF;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-navbtn--done {
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-title {
+  color: var(--st-cp-im-text);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable,
+#st-cyber-phone-root .st-cp-imapp-receipt-row.is-selectable {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 14px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-receipt-row.is-selectable {
+  justify-content: flex-start;
+}
+
+#st-cyber-phone-root .st-cp-imapp-receipt-row.is-selectable .st-cp-imapp-receipt-pill {
+  margin: 0 auto;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable.is-selected,
+#st-cyber-phone-root .st-cp-imapp-receipt-row.is-selectable.is-selected {
+  background: rgba(0, 122, 255, 0.08);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-bubble-row.is-selectable.is-selected,
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-receipt-row.is-selectable.is-selected {
+  background: rgba(10, 132, 255, 0.15);
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable > .st-cp-imapp-bubble-col {
+  flex: 1 1 auto;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.8px solid rgba(142, 142, 147, 0.65);
+  background: transparent;
+  color: #FFFFFF;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-check.is-checked {
+  background: #007AFF;
+  border-color: #007AFF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-check .st-cp-icon {
+  width: 13px;
+  height: 13px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--st-cp-im-border, rgba(128, 128, 128, 0.18));
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-hint {
+  color: var(--st-cp-im-sub);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #FF3B30;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-del .st-cp-icon {
+  width: 14px;
+  height: 14px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-select-del:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 4. 设置页 · 版本与更新记录卡片 */
+#st-cyber-phone-root .st-cp-changelog-card {
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-changelog-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-ver {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(120, 128, 142, 0.14);
+  color: var(--st-cp-text);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#st-cyber-phone-root .st-cp-changelog-ver.is-latest {
+  background: rgba(0, 122, 255, 0.14);
+  color: #007AFF;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-changelog-ver.is-latest {
+  background: rgba(10, 132, 255, 0.22);
+  color: #409CFF;
+}
+
+#st-cyber-phone-root .st-cp-changelog-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  background: rgba(52, 199, 89, 0.14);
+  color: #248A3D;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-changelog-tag {
+  background: rgba(48, 209, 88, 0.2);
+  color: #30D158;
+}
+
+#st-cyber-phone-root .st-cp-changelog-date {
+  color: var(--st-cp-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+#st-cyber-phone-root .st-cp-changelog-title {
+  color: var(--st-cp-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+#st-cyber-phone-root .st-cp-changelog-list {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-item {
+  color: var(--st-cp-sub, var(--st-cp-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}

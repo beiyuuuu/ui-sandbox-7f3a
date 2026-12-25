@@ -1103,6 +1103,27 @@ export function addWeChatMomentComment(wechatState, opts = {}) {
  * Deletes a moment by ID.
  * Accepts either `(wechatState, momentId)` or `(wechatState, { momentId })`.
  */
+export function deleteWeChatMomentComment(wechatState, { momentId = '', commentId = '' } = {}) {
+  const cleanMomentId = cleanText(momentId, 80, '');
+  const cleanCommentId = cleanText(commentId, 80, '');
+  const next = normalizeWeChatState(wechatState);
+  if (!cleanMomentId || !cleanCommentId) {
+    return { state: next, deleted: false, deletedId: '' };
+  }
+  const moment = next.moments.find((m) => m.id === cleanMomentId);
+  if (!moment || !Array.isArray(moment.comments)) {
+    return { state: next, deleted: false, deletedId: '' };
+  }
+  const before = moment.comments.length;
+  moment.comments = moment.comments.filter((c) => c.id !== cleanCommentId);
+  const deleted = moment.comments.length < before;
+  return {
+    state: next,
+    deleted,
+    deletedId: deleted ? cleanCommentId : '',
+  };
+}
+
 export function deleteWeChatMoment(wechatState, optsOrId = '') {
   const targetId =
     typeof optsOrId === 'string'

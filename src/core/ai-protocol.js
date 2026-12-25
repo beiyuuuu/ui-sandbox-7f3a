@@ -413,6 +413,8 @@ function cleanStorySnippet(value, maxLen = 420) {
   return value
     .replace(CONTROL_CHARS_REGEX, '')
     .replace(REASONING_BLOCK_REGEX, '')
+    .replace(/<bbi_image\b[^>]*\/\s*>/gi, '')
+    .replace(/<bbi_image\b[^>]*>[\s\S]*?(?:<\/bbi_image[ \t]*>|$)/gi, '')
     .replace(PHONE_PROTOCOL_BLOCKS_REGEX, '')
     .replace(/\s+/g, ' ')
     .trim()

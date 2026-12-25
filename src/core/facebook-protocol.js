@@ -2265,6 +2265,76 @@ export function getFacebookCacheValues(type, item) {
   );
 }
 
+export function deleteFacebookPostState(fbState, { postId = '' } = {}) {
+  const state = normalizeFacebookState(fbState);
+  const cleanId = clean(postId, 120);
+  if (!cleanId) return { state, deleted: false, deletedId: '' };
+
+  const target = findFacebookPost(state, cleanId);
+  const resolvedId = target ? target.id : cleanId;
+  const before = state.posts.length;
+  state.posts = state.posts.filter((p) => p.id !== resolvedId);
+  state.feedIds = state.feedIds.filter((id) => id !== resolvedId);
+  const deleted = state.posts.length < before;
+  if (deleted) {
+    state.notifications = state.notifications.filter(
+      (n) => n.target !== resolvedId && n.postId !== resolvedId
+    );
+    state.unreadCount = state.notifications.filter((n) => !n.read).length;
+  }
+  return { state, deleted, deletedId: deleted ? resolvedId : '' };
+}
+
+export function deleteFacebookCommentState(fbState, { postId = '', commentId = '' } = {}) {
+  const state = normalizeFacebookState(fbState);
+  const cleanPostId = clean(postId, 120);
+  const cleanCommentId = clean(commentId, 120);
+  if (!cleanPostId || !cleanCommentId) {
+    return { state, deleted: false, removedCount: 0 };
+  }
+  const post = findFacebookPost(state, cleanPostId);
+  if (!post || !Array.isArray(post.comments)) {
+    return { state, deleted: false, removedCount: 0 };
+  }
+
+  const countSubtree = (node) =>
+    1 + (Array.isArray(node?.replies) ? node.replies.reduce((s, r) => s + countSubtree(r), 0) : 0);
+
+  let removedCount = 0;
+  const removedIds = new Set();
+  const collectIds = (node) => {
+    if (!node) return;
+    if (node.id) removedIds.add(node.id);
+    if (Array.isArray(node.replies)) node.replies.forEach(collectIds);
+  };
+
+  const pruneComments = (list) => {
+    const out = [];
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!item) continue;
+      if (item.id === cleanCommentId) {
+        removedCount += countSubtree(item);
+        collectIds(item);
+        continue;
+      }
+      if (Array.isArray(item.replies) && item.replies.length > 0) {
+        item.replies = pruneComments(item.replies);
+      }
+      out.push(item);
+    }
+    return out;
+  };
+
+  post.comments = pruneComments(post.comments);
+  if (removedCount > 0 && removedIds.size > 0) {
+    state.notifications = state.notifications.filter(
+      (n) => !removedIds.has(n.target) && !removedIds.has(n.commentId)
+    );
+    state.unreadCount = state.notifications.filter((n) => !n.read).length;
+  }
+  return { state, deleted: removedCount > 0, removedCount };
+}
+
 export function applyFacebookCacheEdit(fbState, { type = '', key = '', base = null, values = null, coverColor = '' } = {}) {
   const state = normalizeFacebookState(fbState);
 

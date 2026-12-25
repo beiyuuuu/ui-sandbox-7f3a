@@ -2342,6 +2342,62 @@ export function markXReadState(xState, { notificationId = '', all = false } = {}
 /**
  * Summarizes current X state into compact memory lines for prompt injection.
  */
+/**
+ * Deletes any X post/tweet (both NPC OOC tweets and player tweets) by `postId`
+ * and cleans up related notifications / activePostId.
+ */
+export function deleteXPostState(xState, { postId = '' } = {}) {
+  const next = normalizeXState(xState);
+  const cleanId = cleanText(postId, 80, '');
+  if (!cleanId) return { state: next, deleted: false, deletedId: '' };
+
+  const before = next.posts.length;
+  next.posts = next.posts.filter((p) => p.id !== cleanId);
+  const deleted = next.posts.length < before;
+  if (deleted) {
+    next.notifications = next.notifications.filter((n) => n.postId !== cleanId);
+    if (next.activePostId === cleanId) {
+      next.activePostId = '';
+    }
+  }
+  return { state: next, deleted, deletedId: deleted ? cleanId : '' };
+}
+
+/**
+ * Deletes any X reply/comment on `postId` (cascading nested child replies whose `parent`
+ * points transitively to `replyId`) and adjusts `repliesCount`.
+ */
+export function deleteXReplyState(xState, { postId = '', replyId = '' } = {}) {
+  const next = normalizeXState(xState);
+  const cleanPostId = cleanText(postId, 80, '');
+  const cleanReplyId = cleanText(replyId, 80, '');
+  if (!cleanPostId || !cleanReplyId) {
+    return { state: next, deleted: false, removedCount: 0 };
+  }
+  const post = next.posts.find((p) => p.id === cleanPostId);
+  if (!post || !Array.isArray(post.replies) || !post.replies.some((r) => r.id === cleanReplyId)) {
+    return { state: next, deleted: false, removedCount: 0 };
+  }
+
+  const removedIds = new Set([cleanReplyId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const r of post.replies) {
+      if (r && r.parent && removedIds.has(r.parent) && !removedIds.has(r.id)) {
+        removedIds.add(r.id);
+        changed = true;
+      }
+    }
+  }
+
+  const before = post.replies.length;
+  post.replies = post.replies.filter((r) => !removedIds.has(r.id));
+  const removedCount = before - post.replies.length;
+  post.repliesCount = Math.max(post.replies.length, Math.max(0, (Number(post.repliesCount) || 0) - removedCount));
+  return { state: next, deleted: removedCount > 0, removedCount };
+}
+
 export function buildXMemorySummary(xState) {
   const state = normalizeXState(xState);
   const main = state.accounts.main;

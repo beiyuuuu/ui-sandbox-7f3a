@@ -417,10 +417,42 @@ export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '',
     }
 
     const cached = Array.isArray(cachedPosts) ? cachedPosts : [];
-    const cachedPost = cached.find((item) => item.id === post.id)
-      || ((!post.id || post.isIncrementalPatch || bindToTargetPost)
-        ? cached.find((item) => item.id === targetPostId)
+    const directCachedPost = post.id ? cached.find((item) => item && item.id === post.id) : null;
+    const candidateTargetPost = !directCachedPost && targetPostId
+      ? cached.find((item) => item && item.id === targetPostId) || null
+      : null;
+    let autoBindToTarget = false;
+    if (candidateTargetPost && !bindToTargetPost && !post.isIncrementalPatch && post.id) {
+      const targetCommentIds = new Set(
+        (Array.isArray(candidateTargetPost.comments) ? candidateTargetPost.comments : [])
+          .map((c) => c && c.id)
+          .filter(Boolean)
+      );
+      const batchIds = new Set(commentRows.map((r) => r.id));
+      const referencesTargetComment = commentRows.some(
+        (r) => r.parent && targetCommentIds.has(r.parent) && !batchIds.has(r.parent)
+      );
+      const isPlayerPendingPost = String(candidateTargetPost.id || '').startsWith('fp_');
+      const normOrigTitle = (t) => splitRedditTranslation(String(t || '')).original.replace(/\s+/g, ' ').trim().toLowerCase();
+      const sameOrigTitle = Boolean(
+        post.title && candidateTargetPost.title && normOrigTitle(post.title) === normOrigTitle(candidateTargetPost.title)
+      );
+      const hasNoNpcCommentsYet = isPlayerPendingPost && !(candidateTargetPost.comments || []).some(
+        (c) => c && !String(c.id || '').startsWith('fc_')
+      );
+      const sameCommunity = !post.community || !candidateTargetPost.community
+        || String(post.community).toLowerCase() === String(candidateTargetPost.community).toLowerCase();
+      if (referencesTargetComment || (isPlayerPendingPost && (sameOrigTitle || (hasNoNpcCommentsYet && sameCommunity)))) {
+        autoBindToTarget = true;
+      }
+    }
+    const cachedPost = directCachedPost
+      || ((!post.id || post.isIncrementalPatch || bindToTargetPost || autoBindToTarget)
+        ? candidateTargetPost
         : null);
+    if (!directCachedPost && cachedPost && (bindToTargetPost || autoBindToTarget)) {
+      post.boundTargetPostId = cachedPost.id;
+    }
     const knownParents = post.isIncrementalPatch && !Array.isArray(cachedPosts)
       ? null
       : new Set((cachedPost?.comments || []).map((comment) => comment.id));

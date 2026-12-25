@@ -14,6 +14,8 @@ import {
   applyFacebookRelationAction,
   markFacebookRead,
   applyFacebookCacheEdit,
+  deleteFacebookPostState,
+  deleteFacebookCommentState,
 } from './facebook-protocol.js';
 import {
   createFreshLiveState,
@@ -39,6 +41,8 @@ import {
   interactXPostState,
   updateXFollowState,
   markXReadState,
+  deleteXPostState,
+  deleteXReplyState,
 } from './x-protocol.js';
 import {
   createFreshWeChatState,
@@ -48,6 +52,7 @@ import {
   toggleWeChatMomentLike,
   addWeChatMomentComment,
   deleteWeChatMoment,
+  deleteWeChatMomentComment,
   updateWeChatMomentItem,
   clearWeChatUnread,
 } from './wechat-protocol.js';
@@ -451,12 +456,12 @@ function normalizeContactList(rawList) {
 
 function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
-  const original = clampString(raw.original, 4000, '');
+  const original = clampString(raw.original, 6000, '');
   if (!original) return null;
   const sender = clampString(raw.sender, 48, contactName || '');
   const side = raw.side === 'me' ? 'me' : 'other';
   const time = clampString(raw.time, 48, 'Today') || 'Today';
-  const translation = clampString(raw.translation, 4000, '');
+  const translation = clampString(raw.translation, 6000, '');
   const id = clampString(raw.id, 80, '') || `im_${fallbackIdx}_${side}_${time.replace(/\s+/g, '_')}`;
   const rawMoneyStatus = typeof raw.moneyStatus === 'string' ? raw.moneyStatus.trim() : '';
   const parsedMoney = parseIMessageMoneyContent(original);
@@ -1613,6 +1618,35 @@ export function appendPlayerComment(chatState, { postId, content, accountMode = 
   return { state: next, comment, targetPost };
 }
 
+export function deleteWeiboPost(chatState, { postId = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanId = clampString(postId, 80, '');
+  if (!cleanId) return { state: next, deleted: false, deletedId: '' };
+  const before = next.apps.weibo.posts.length;
+  next.apps.weibo.posts = next.apps.weibo.posts.filter((p) => p.id !== cleanId);
+  const deleted = next.apps.weibo.posts.length < before;
+  return { state: next, deleted, deletedId: deleted ? cleanId : '' };
+}
+
+export function deleteWeiboComment(chatState, { postId = '', commentId = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanPostId = clampString(postId, 80, '');
+  const cleanCommentId = clampString(commentId, 80, '');
+  if (!cleanPostId || !cleanCommentId) return { state: next, deleted: false };
+  const post = next.apps.weibo.posts.find((p) => p.id === cleanPostId);
+  if (!post || !Array.isArray(post.comments)) return { state: next, deleted: false };
+  const before = post.comments.length;
+  post.comments = post.comments.filter((c) => c && c.id !== cleanCommentId);
+  const deleted = post.comments.length < before;
+  if (deleted && post.commentsCount !== null) {
+    post.commentsCount = Math.max(
+      post.comments.length,
+      Math.max(0, clampInt(post.commentsCount, 0, 99999999, 0) - 1)
+    );
+  }
+  return { state: next, deleted };
+}
+
 export function clearUnreadCount(chatState) {
   const next = normalizeChatState(chatState);
   next.apps.weibo.unreadCount = 0;
@@ -1909,7 +1943,7 @@ function mergeSingleIMessageChat(contact, incomingMessages, options = {}) {
     if (matchedIncoming || shouldCommitRemaining) {
       pushUnique({
         ...m,
-        translation: m.translation || clampString(matchedIncoming?.translation, 1500, ''),
+        translation: m.translation || clampString(matchedIncoming?.translation, 6000, ''),
         pending: false,
       });
     }
@@ -2248,6 +2282,86 @@ export function resetAllIMessageTranslations(chatState) {
   return next;
 }
 
+/**
+ * Batch-deletes selected iMessage bubbles/cards from a conversation while preserving
+ * preview state, translation toggles, and incremental memory summarization anchors.
+ */
+export function deleteIMessageMessages(
+  chatState,
+  { contactId = '', contactName = '', messageIds = [] } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
+  if (!contactId && !cleanContact) {
+    return { state: next, deletedCount: 0, remainingCount: 0, contact: null };
+  }
+  const contact = findIMessageContact(next.apps.imessage, { contactId, contactName: cleanContact });
+  const idSet = new Set(
+    (Array.isArray(messageIds) ? messageIds : [])
+      .map((id) => clampString(id, 80, ''))
+      .filter(Boolean)
+  );
+  if (!contact || idSet.size === 0 || !Array.isArray(contact.messages) || contact.messages.length === 0) {
+    return {
+      state: next,
+      deletedCount: 0,
+      remainingCount: contact?.messages?.length || 0,
+      contact: contact ? deepClone(contact) : null,
+    };
+  }
+
+  // Safely reconcile `memory.lastSummarizedMsgId` and `memory.lastSummarizedCount`
+  const oldCommitted = contact.messages.filter((m) => m && !m.pending);
+  const oldAnchorId = String(contact.memory?.lastSummarizedMsgId || '').trim();
+  let oldAnchorIdx = oldAnchorId ? oldCommitted.findIndex((m) => m.id === oldAnchorId) : -1;
+  if (oldAnchorIdx < 0) {
+    const prevCount = Number(contact.memory?.lastSummarizedCount || 0);
+    if (Number.isFinite(prevCount) && prevCount > 0) {
+      oldAnchorIdx = Math.min(oldCommitted.length, Math.round(prevCount)) - 1;
+    }
+  }
+  let survivingAnchorId = '';
+  let survivingSummarizedCount = 0;
+  if (oldAnchorIdx >= 0) {
+    for (let i = 0; i <= oldAnchorIdx && i < oldCommitted.length; i += 1) {
+      const cm = oldCommitted[i];
+      if (cm && !idSet.has(cm.id)) {
+        survivingAnchorId = cm.id;
+        survivingSummarizedCount += 1;
+      }
+    }
+  }
+
+  const beforeLen = contact.messages.length;
+  contact.messages = contact.messages.filter((m) => m && !idSet.has(m.id));
+  const deletedCount = beforeLen - contact.messages.length;
+
+  if (deletedCount > 0) {
+    contact.translatedMessageIds = (Array.isArray(contact.translatedMessageIds) ? contact.translatedMessageIds : [])
+      .filter((id) => !idSet.has(id));
+    if (contact.memory) {
+      contact.memory.lastSummarizedMsgId = survivingAnchorId;
+      contact.memory.lastSummarizedCount = survivingSummarizedCount;
+    }
+    const last = contact.messages.length > 0 ? contact.messages[contact.messages.length - 1] : null;
+    if (last) {
+      contact.time = last.time || contact.time;
+      contact.original = last.original || '';
+      contact.translation = last.translation || '';
+    } else {
+      contact.original = '';
+      contact.translation = '';
+    }
+  }
+
+  return {
+    state: next,
+    deletedCount,
+    remainingCount: contact.messages.length,
+    contact: deepClone(contact),
+  };
+}
+
 export function appendPendingIMessage(
   chatState,
   { contactId = '', contactName, parts = [], isFaceTime = false, fallbackUserName = '我', maxStoredMessages = HARD_MAX_IMESSAGE_PER_CONTACT } = {}
@@ -2259,12 +2373,12 @@ export function appendPendingIMessage(
   const normalizedParts = (Array.isArray(parts) ? parts : [])
     .map((p) => {
       if (typeof p === 'string') {
-        const text = clampString(p, 1500, '');
+        const text = clampString(p, 6000, '');
         return text ? { text, imageUrl: '' } : null;
       }
       if (isPlainObject(p)) {
         const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
-        const text = clampString(p.text ?? p.original ?? '', 1500, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
+        const text = clampString(p.text ?? p.original ?? '', 6000, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
         return text ? { text, imageUrl } : null;
       }
       return null;
@@ -2814,13 +2928,45 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
     const fallbackTargetId = clampString(options.targetPostId || forum.activePostId || '', 64, '');
 
     let existingIdx = rawId ? forum.posts.findIndex((p) => p.id === rawId) : -1;
-    if (
-      existingIdx < 0 &&
-      fallbackTargetId &&
-      detailPosts.length === 1 &&
-      (!rawId || rawDetail.isIncrementalPatch || options.bindToTargetPost)
-    ) {
-      existingIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
+    if (existingIdx < 0 && fallbackTargetId && detailPosts.length === 1) {
+      const candidateIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
+      if (candidateIdx >= 0) {
+        const candidatePost = forum.posts[candidateIdx];
+        let shouldBind = Boolean(
+          !rawId
+          || rawDetail.isIncrementalPatch
+          || options.bindToTargetPost
+          || (rawDetail.boundTargetPostId && rawDetail.boundTargetPostId === fallbackTargetId)
+        );
+        if (!shouldBind && rawId) {
+          const targetCommentIds = new Set(
+            (Array.isArray(candidatePost.comments) ? candidatePost.comments : []).map((c) => c.id)
+          );
+          const incomingComments = Array.isArray(rawDetail.comments) ? rawDetail.comments : [];
+          const incomingIds = new Set(incomingComments.map((c) => c?.id).filter(Boolean));
+          const refsExistingComment = incomingComments.some(
+            (c) => c?.parent && targetCommentIds.has(c.parent) && !incomingIds.has(c.parent)
+          );
+          const isPlayerOwned = String(candidatePost.id || '').startsWith('fp_');
+          const normTitle = (t) => {
+            const s = String(t || '').trim();
+            const idx = s.indexOf('⟡');
+            return (idx >= 0 ? s.slice(0, idx) : s).replace(/\s+/g, ' ').trim().toLowerCase();
+          };
+          const sameTitle = Boolean(
+            rawDetail.title && candidatePost.title && normTitle(rawDetail.title) === normTitle(candidatePost.title)
+          );
+          const hasNoNpcComments = isPlayerOwned && !(candidatePost.comments || []).some(
+            (c) => !String(c?.id || '').startsWith('fc_')
+          );
+          if (refsExistingComment || (isPlayerOwned && (sameTitle || hasNoNpcComments))) {
+            shouldBind = true;
+          }
+        }
+        if (shouldBind) {
+          existingIdx = candidateIdx;
+        }
+      }
     }
 
     if (existingIdx >= 0) {
@@ -3225,6 +3371,52 @@ export function appendPlayerForumReply(
   };
 }
 
+export function deleteForumPost(chatState, { postId = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanId = clampString(postId, 80, '');
+  if (!cleanId) return { state: next, deleted: false, deletedId: '' };
+  const before = next.apps.forum.posts.length;
+  next.apps.forum.posts = next.apps.forum.posts.filter((p) => p.id !== cleanId);
+  const deleted = next.apps.forum.posts.length < before;
+  if (deleted && next.apps.forum.activePostId === cleanId) {
+    next.apps.forum.activePostId = '';
+  }
+  return { state: next, deleted, deletedId: deleted ? cleanId : '' };
+}
+
+export function deleteForumComment(chatState, { postId = '', commentId = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanPostId = clampString(postId, 80, '');
+  const cleanCommentId = clampString(commentId, 80, '');
+  if (!cleanPostId || !cleanCommentId) {
+    return { state: next, deleted: false, removedCount: 0 };
+  }
+  const post = next.apps.forum.posts.find((p) => p.id === cleanPostId);
+  if (!post || !Array.isArray(post.comments) || !post.comments.some((c) => c.id === cleanCommentId)) {
+    return { state: next, deleted: false, removedCount: 0 };
+  }
+  const removedIds = new Set([cleanCommentId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const c of post.comments) {
+      if (c && c.parent && removedIds.has(c.parent) && !removedIds.has(c.id)) {
+        removedIds.add(c.id);
+        changed = true;
+      }
+    }
+  }
+  const before = post.comments.length;
+  post.comments = post.comments.filter((c) => !removedIds.has(c.id));
+  const removedCount = before - post.comments.length;
+  if (removedCount > 0 && /^\d+$/.test(String(post.commentCount || ''))) {
+    post.commentCount = String(
+      Math.max(post.comments.length, Math.max(0, Number(post.commentCount) - removedCount))
+    );
+  }
+  return { state: next, deleted: removedCount > 0, removedCount };
+}
+
 export function clearForumUnread(chatState) {
   const next = normalizeChatState(chatState);
   next.apps.forum.unreadCount = 0;
@@ -3337,6 +3529,20 @@ export function editFacebookCacheState(chatState, payload = {}) {
   const res = applyFacebookCacheEdit(next.apps.facebook, payload);
   next.apps.facebook = res.state;
   return next;
+}
+
+export function deleteFacebookPost(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteFacebookPostState(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return { state: next, deleted: res.deleted, deletedId: res.deletedId };
+}
+
+export function deleteFacebookComment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteFacebookCommentState(next.apps.facebook, payload);
+  next.apps.facebook = res.state;
+  return { state: next, deleted: res.deleted, removedCount: res.removedCount };
 }
 
 export function mergeLiveUpdate(
@@ -3550,6 +3756,20 @@ export function markPlayerXNotificationsRead(chatState, payload = {}) {
   const res = markXReadState(next.apps.x, payload);
   next.apps.x = res.state;
   return next;
+}
+
+export function deletePlayerXPost(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteXPostState(next.apps.x, payload);
+  next.apps.x = res.state;
+  return { state: next, deleted: res.deleted, deletedId: res.deletedId };
+}
+
+export function deletePlayerXReply(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteXReplyState(next.apps.x, payload);
+  next.apps.x = res.state;
+  return { state: next, deleted: res.deleted, removedCount: res.removedCount };
 }
 
 export function toggleDesktopAppState(chatState, { appId, installed } = {}) {
@@ -3771,6 +3991,13 @@ export function commentPlayerWeChatMoment(chatState, payload = {}) {
   const res = addWeChatMomentComment(next.apps.wechat, payload);
   next.apps.wechat = res.state;
   return { state: next, comment: res.comment, moment: res.moment };
+}
+
+export function deletePlayerWeChatComment(chatState, payload = {}) {
+  const next = normalizeChatState(chatState);
+  const res = deleteWeChatMomentComment(next.apps.wechat, payload);
+  next.apps.wechat = res.state;
+  return { state: next, deleted: res.deleted, deletedId: res.deletedId };
 }
 
 export function deletePlayerWeChatMoment(chatState, payload = {}) {

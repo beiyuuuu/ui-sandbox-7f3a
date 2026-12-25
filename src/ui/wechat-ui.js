@@ -764,6 +764,9 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (hasComments) {
       const commentsArea = makeEl(doc, 'div', 'st-cp-wx-comments-area');
       for (const c of moment.comments) {
+        const rowWrap = makeEl(doc, 'div', 'st-cp-wx-comment-row');
+        rowWrap.dataset.commentRowId = c.id;
+
         const row = makeEl(doc, 'button', 'st-cp-wx-comment-item');
         row.type = 'button';
         row.dataset.commentId = c.id;
@@ -789,7 +792,18 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
           openCommentComposer(moment, replyTarget);
         });
 
-        commentsArea.appendChild(row);
+        const delCmtBtn = makeEl(doc, 'button', 'st-cp-wx-comment-del', '删除');
+        delCmtBtn.type = 'button';
+        delCmtBtn.title = '删除这条评论';
+        delCmtBtn.setAttribute('aria-label', `删除 ${c.author} 的朋友圈评论`);
+        delCmtBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          emit('onDeleteWeChatComment', { momentId: moment.id, commentId: c.id });
+        });
+
+        rowWrap.appendChild(row);
+        rowWrap.appendChild(delCmtBtn);
+        commentsArea.appendChild(rowWrap);
       }
       box.appendChild(commentsArea);
     }
@@ -848,17 +862,16 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
         openEditDrawer(moment);
       });
       metaLeft.appendChild(editBtn);
-
-      const delBtn = makeEl(doc, 'button', 'st-cp-wx-meta-link st-cp-wx-meta-link--danger', '删除');
-      delBtn.type = 'button';
-      delBtn.setAttribute('aria-label', `删除动态 ${moment.id}`);
-      delBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        local.openMenuMomentId = '';
-        emit('onDeleteWeChatMoment', { momentId: moment.id });
-      });
-      metaLeft.appendChild(delBtn);
     }
+    const delBtn = makeEl(doc, 'button', 'st-cp-wx-meta-link st-cp-wx-meta-link--danger', '删除');
+    delBtn.type = 'button';
+    delBtn.setAttribute('aria-label', `删除朋友圈动态 ${moment.authorName}`);
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      local.openMenuMomentId = '';
+      emit('onDeleteWeChatMoment', { momentId: moment.id });
+    });
+    metaLeft.appendChild(delBtn);
     metaRow.appendChild(metaLeft);
 
     const metaRight = makeEl(doc, 'div', 'st-cp-wx-meta-right');
@@ -903,12 +916,33 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
       shareActionBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         local.openMenuMomentId = '';
+        const lines = [];
+        const origBody = splitWeChatTranslation(moment.text).original.trim();
+        if (origBody) lines.push(origBody);
+        if (Array.isArray(moment.images) && moment.images.length > 0) {
+          lines.push(`[配图：${moment.images.map((img, i) => img?.caption || `图片${i + 1}`).join('；')}]`);
+        }
+        if (moment.location) {
+          lines.push(`[定位：${moment.location}]`);
+        }
+        if (Array.isArray(moment.likes) && moment.likes.length > 0) {
+          lines.push(`[♡ 点赞：${moment.likes.join('、')}]`);
+        }
+        if (Array.isArray(moment.comments) && moment.comments.length > 0) {
+          lines.push('');
+          lines.push(`【评论区 (${moment.comments.length})】`);
+          for (const c of moment.comments) {
+            const cOrig = splitWeChatTranslation(c.content).original.trim();
+            if (!cOrig) continue;
+            lines.push(`• ${c.author}${c.target ? ` 回复 ${c.target}` : ''}：${cOrig}`);
+          }
+        }
         emit('onOpenShareToIMessage', {
           appId: 'wechat',
           appLabel: '朋友圈',
           itemId: moment.id,
           author: moment.authorName,
-          snippet: splitWeChatTranslation(moment.text).original || '分享了一条朋友圈动态',
+          snippet: lines.join('\n').trim() || '分享了一条朋友圈动态',
         });
         rerenderSelf();
       });

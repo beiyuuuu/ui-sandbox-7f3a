@@ -1183,3 +1183,37 @@
   color: var(--wx-accent, #07c160);
   font-weight: 600;
 }
+
+/* v0.5.7: WeChat Moments comment delete & OOC moment delete polish */
+#st-cyber-phone-root .st-cp-wx-comment-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-wx-comment-row > .st-cp-wx-comment-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-wx-comment-del {
+  flex: none;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wx-sub, #888888);
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.62;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-wx-comment-del:hover,
+#st-cyber-phone-root .st-cp-wx-comment-del:focus-visible {
+  opacity: 1;
+  color: #fa5151;
+  background: rgba(250, 81, 81, 0.1);
+}

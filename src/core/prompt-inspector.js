@@ -27,6 +27,7 @@ import {
 } from './notes-protocol.js';
 import {
   probeImageBackendStatus,
+  resolveActiveImagePlan,
   buildMediaTaggerContext,
   buildAvatarStudioContext,
   buildStandaloneMediaTaggerPrompt,
@@ -411,6 +412,7 @@ export function inspectActionPrompt({
       const firstPost = apps.weibo?.posts?.[0];
       const sampleCaption = firstMoment?.images?.[0]?.caption
         || '（示例预览：深夜车窗外的霓虹雨滴与副驾放着的一杯半糖芋泥奶茶）';
+      const activeSocial = resolveActiveImagePlan(camCfg, 'social');
       mediaTaggerContext = buildMediaTaggerContext({
         appId: firstMoment ? 'wechat' : 'weibo',
         chatState,
@@ -427,6 +429,7 @@ export function inspectActionPrompt({
         },
         imageStatus: imgStatus,
         channel: camCfg.channel || 'baibai',
+        selectedPlan: activeSocial.plan,
         userDirection: '',
       });
     } else if (isAvatarStudioAction) {

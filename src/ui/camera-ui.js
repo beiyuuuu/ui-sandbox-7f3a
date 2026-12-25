@@ -3,18 +3,29 @@
  *
  * 两大核心页签：
  *   1. `头像工坊`：真实网感人设 / 全员露脸肖像 双模式，一键批量生成未设头像角色（含实时进度与取消）、
- *      我的账号（主账号 / 微博匿名小号 / X 锁推小号）+ 通讯录全员单人生成 / 重Roll / 恢复默认。
- *   2. `生图设置`：柏宝绘主力通道 & 智绘姬备选通道实时探测、WebP省流/PNG无损落盘策略、
- *      画师串胶卷盒（直读本机柏宝绘画师串库 + 自定义 + 一键导入智绘姬画风 JSON）。
+ *      我的账号（主账号 / 微博匿名小号 / X 锁推小号）+ 通讯录全员单人生成 / 重Roll / 恢复默认，
+ *      并联动按聊天隔离的「人物外貌锚点本」（柏宝绘外貌 / 本卡已锁外貌 / 首拍自动建档 + 展开查看手改）。
+ *   2. `生图设置`：头像与配图双槽位「出图方案」路由（默认跟随本机柏宝绘，或选小手机自建 NAI 4.5 / V5
+ *      直连方案，支持直接引用本机柏宝绘画师串免重复抄写）、本机密钥保险箱隔离管理、落盘空间策略。
  *
- * 安全规范：100% 纯 DOM API 构建，所有图片 URL 经白名单校验。
+ * 安全规范：100% 纯 DOM API 构建，所有图片 URL 经白名单校验，API Key 仅存本机浏览器 localStorage。
  */
 
 import {
+  NAI_DIRECT_MODELS,
+  NAI_DIRECT_SAMPLERS,
+  NAI_DIRECT_NOISE_SCHEDULES,
   createDefaultCameraConfig,
+  createDefaultImagePlan,
   sanitizeCameraConfig,
-  parseChatu8StylePresetJson,
+  sanitizeNaiEndpointUrl,
   sanitizeGeneratedImageUrl,
+  resolvePlanArtistTerms,
+  findMatchingBaiBaiCharacter,
+  findChatAppearanceEntry,
+  normalizeAppearanceKey,
+  setNaiEndpointApiKey,
+  hasNaiEndpointApiKey,
 } from '../core/image-bridge.js';
 import {
   normalizeCustomAvatarKey,
@@ -23,6 +34,7 @@ import {
 } from '../core/storage.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const SHOW_CHATU8_UI = false;
 
 const ICON_SPECS = {
   back: [['path', { d: 'M15.5 19.5 8 12l7.5-7.5' }]],
@@ -43,17 +55,20 @@ const ICON_SPECS = {
     ['path', { d: 'M12 20h9' }],
     ['path', { d: 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z' }],
   ],
-  upload: [
-    ['path', { d: 'M12 15V4' }],
-    ['path', { d: 'm7.5 8.5 4.5-4.5 4.5 4.5' }],
-    ['path', { d: 'M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16' }],
-  ],
   plus: [['path', { d: 'M12 5v14M5 12h14' }]],
   trash: [
     ['path', { d: 'M4.5 7h15M9.8 11v5.8M14.2 11v5.8M6.5 7l.9 11.8a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7M9.2 7V4.6a1 1 0 0 1 1-1h3.6a1 1 0 0 1 1 1V7' }],
   ],
   check: [['path', { d: 'm5.5 12.5 4.2 4.2L18.5 7.8' }]],
   spinner: [['path', { d: 'M12 3.2a8.8 8.8 0 1 1-6.2 2.6' }]],
+  key: [
+    ['circle', { cx: '8.5', cy: '14.5', r: '4' }],
+    ['path', { d: 'm11.5 11.5 8-8M16.5 6.5l2 2M14 9l2 2' }],
+  ],
+  tag: [
+    ['path', { d: 'M4 12V6a2 2 0 0 1 2-2h6l8 8-6 6-8-8Z' }],
+    ['circle', { cx: '8.5', cy: '8.5', r: '1.2' }],
+  ],
   camera: [
     ['path', { d: 'M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-1.8a1.2 1.2 0 0 1 1-.5h2.6a1.2 1.2 0 0 1 1 .5L15.5 6h2A2.5 2.5 0 0 1 20 8.5v8.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17V8.5Z' }],
     ['circle', { cx: '12', cy: '12.5', r: '3.2' }],
@@ -92,32 +107,56 @@ function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9, extraClass = '')
   return svg;
 }
 
-function findBaiBaiCharMatch(names, baibaiChars) {
-  const list = Array.isArray(baibaiChars) ? baibaiChars : [];
-  const cands = (Array.isArray(names) ? names : [names])
-    .map((n) => String(n || '').trim().toLowerCase())
-    .filter(Boolean);
-  if (!list.length || !cands.length) return null;
-  for (const c of cands) {
-    const hit = list.find((item) => String(item?.name || '').trim().toLowerCase() === c);
-    if (hit) return hit;
-  }
-  for (const c of cands) {
-    const hit = list.find((item) => {
-      const n = String(item?.name || '').trim().toLowerCase();
-      return n && (n.includes(c) || c.includes(n));
-    });
-    if (hit) return hit;
-  }
-  return null;
+function getModelShortLabel(modelId) {
+  const hit = NAI_DIRECT_MODELS.find((m) => m.id === modelId);
+  return hit ? hit.shortLabel : String(modelId || 'NAI 4.5 Full');
 }
 
 function collectAvatarTargets(vm) {
   const chatState = isObj(vm?.chatState) ? vm.chatState : {};
   const apps = isObj(chatState.apps) ? chatState.apps : {};
+  const chatAppearances = isObj(chatState.appearances) ? chatState.appearances : {};
   const userName = String(vm?.userName || '玩家').trim() || '玩家';
   const charName = String(vm?.charName || '角色').trim() || '角色';
   const bbiChars = Array.isArray(vm?.imageStatus?.baibaiCharacters) ? vm.imageStatus.baibaiCharacters : [];
+
+  const resolveAppearanceStatus = ({ key, name, isSelf = false, isAlt = false }) => {
+    if (isAlt) {
+      return { supportsAppearance: false, source: 'alt', baibaiEntry: null, chatEntry: null, appearanceKey: '' };
+    }
+    const bbiEntry = findMatchingBaiBaiCharacter([name, isSelf ? userName : ''].filter(Boolean), bbiChars);
+    const chatHit = findChatAppearanceEntry(
+      chatAppearances,
+      [name, isSelf ? '__self__' : ''].filter(Boolean),
+      { isSelf, userName }
+    );
+    const appearanceKey = isSelf ? '__self__' : normalizeAppearanceKey(name || key);
+    if (bbiEntry) {
+      return {
+        supportsAppearance: true,
+        source: 'baibai',
+        baibaiEntry: bbiEntry,
+        chatEntry: chatHit?.entry || null,
+        appearanceKey,
+      };
+    }
+    if (chatHit?.entry) {
+      return {
+        supportsAppearance: true,
+        source: 'chat',
+        baibaiEntry: null,
+        chatEntry: chatHit.entry,
+        appearanceKey: chatHit.key || appearanceKey,
+      };
+    }
+    return {
+      supportsAppearance: true,
+      source: 'unregistered',
+      baibaiEntry: null,
+      chatEntry: null,
+      appearanceKey,
+    };
+  };
 
   const myAccounts = [
     {
@@ -127,7 +166,7 @@ function collectAvatarTargets(vm) {
       isSelf: true,
       altScope: '',
       meta: { name: userName, isSelf: true },
-      baibaiHit: Boolean(findBaiBaiCharMatch([userName], bbiChars)),
+      appearance: resolveAppearanceStatus({ key: '__self__', name: userName, isSelf: true }),
     },
     {
       key: '__weibo_alt__',
@@ -139,7 +178,7 @@ function collectAvatarTargets(vm) {
         name: apps.weibo?.accounts?.alt?.handle || '匿名吃瓜小号',
         bio: apps.weibo?.accounts?.alt?.bio || '',
       },
-      baibaiHit: false,
+      appearance: resolveAppearanceStatus({ key: '__weibo_alt__', name: '', isAlt: true }),
     },
     {
       key: '__x_priv__',
@@ -151,7 +190,7 @@ function collectAvatarTargets(vm) {
         name: apps.x?.accounts?.priv?.displayName || apps.x?.accounts?.priv?.handle || 'X 锁推小号',
         bio: apps.x?.accounts?.priv?.bio || '',
       },
-      baibaiHit: false,
+      appearance: resolveAppearanceStatus({ key: '__x_priv__', name: '', isAlt: true }),
     },
   ];
 
@@ -164,7 +203,7 @@ function collectAvatarTargets(vm) {
     people.push({
       ...entry,
       key: cleanKey,
-      baibaiHit: Boolean(findBaiBaiCharMatch([entry.name], bbiChars)),
+      appearance: resolveAppearanceStatus({ key: cleanKey, name: entry.name }),
     });
   };
 
@@ -229,14 +268,21 @@ export function createCameraSubApp(host = {}) {
   const local = {
     tab: 'studio', // 'studio' | 'settings'
     expandedDirections: new Set(),
+    expandedAppearances: new Set(),
     directions: {}, // targetKey -> string
+    appearanceDrafts: {}, // targetKey -> { tag, nl }
     previewZoom: null, // { url, name }
-    editorOpen: false,
-    editingPresetId: '',
-    draftName: '',
-    draftPrompt: '',
-    draftQuality: '',
-    draftNegative: '',
+    // Plan editor state
+    planEditorOpen: false,
+    editingPlanId: '',
+    planDraft: null,
+    // Endpoint editor state
+    epEditorOpen: false,
+    editingEpId: '',
+    epDraftName: '',
+    epDraftUrl: '',
+    // Per-endpoint temporary API key inputs (never stored in prefs/chatState)
+    keyInputs: {},
     lastScrollTop: 0,
   };
 
@@ -246,6 +292,15 @@ export function createCameraSubApp(host = {}) {
 
   function getDoc() {
     return (typeof host.getDoc === 'function' ? host.getDoc() : null) || globalThis.document;
+  }
+
+  function getStorage() {
+    if (typeof host.getStorage === 'function') return host.getStorage();
+    return globalThis.localStorage || null;
+  }
+
+  function notify(text, kind = 'info') {
+    if (typeof host.notifyIsland === 'function') host.notifyIsland(text, kind);
   }
 
   function rerender() {
@@ -260,29 +315,32 @@ export function createCameraSubApp(host = {}) {
     return fn(payload);
   }
 
-  function buildArtistOptions(cameraConfig, baibaiArtists) {
-    const opts = [
-      {
-        value: 'follow_plugin',
-        label: baibaiArtists?.activeArtistName
-          ? `跟随生图插件当前方案（推荐 · ${baibaiArtists.activeArtistName}）`
-          : '跟随生图插件当前方案（推荐 · 不重复叠词）',
-      },
-    ];
-    for (const a of (Array.isArray(baibaiArtists?.artistPresets) ? baibaiArtists.artistPresets : [])) {
-      const isActive = baibaiArtists.activeArtistId && a.id === baibaiArtists.activeArtistId;
-      opts.push({
-        value: `baibai:${a.id}`,
-        label: `[柏宝绘] ${a.name}${isActive ? ' ★当前方案' : ''}`,
-      });
-    }
-    for (const c of (Array.isArray(cameraConfig?.customArtistPresets) ? cameraConfig.customArtistPresets : [])) {
-      opts.push({
-        value: `custom:${c.id}`,
-        label: `[${c.source === 'chatu8' ? '智绘姬导入' : '自定义'}] ${c.name}`,
-      });
-    }
-    return opts;
+  function openNewPlanEditor(cameraConfig, bbiArtists) {
+    const firstArtist = Array.isArray(bbiArtists?.artistPresets) && bbiArtists.artistPresets[0]
+      ? bbiArtists.artistPresets[0]
+      : null;
+    local.planEditorOpen = true;
+    local.editingPlanId = '';
+    local.planDraft = {
+      ...createDefaultImagePlan({
+        name: `自建方案 ${(cameraConfig.plans || []).length + 1}`,
+        endpointId: cameraConfig.naiEndpoints?.[0]?.id || 'nai_official',
+        model: 'nai-diffusion-4-5-full',
+        artistMode: firstArtist ? 'baibai_ref' : 'custom',
+        baibaiArtistId: firstArtist ? firstArtist.id : '',
+        baibaiArtistSnapshot: firstArtist
+          ? { name: firstArtist.name, prompt: firstArtist.prompt, quality: firstArtist.quality, negative: firstArtist.negative }
+          : { name: '', prompt: '', quality: '', negative: '' },
+      }),
+    };
+    rerender();
+  }
+
+  function openEditPlanEditor(plan) {
+    local.planEditorOpen = true;
+    local.editingPlanId = plan.id;
+    local.planDraft = JSON.parse(JSON.stringify(plan));
+    rerender();
   }
 
   function buildStudioTab(doc, vm, cameraConfig) {
@@ -423,6 +481,8 @@ export function createCameraSubApp(host = {}) {
         const hasGlobalFallback = !hasChatSpecific && Boolean(globalAvatars[item.key]);
         const isGeneratingThis = activeTargetKey === item.key;
         const dirExpanded = local.expandedDirections.has(item.key);
+        const appExpanded = local.expandedAppearances.has(item.key);
+        const appInfo = item.appearance || { supportsAppearance: false };
 
         const row = makeEl(doc, 'div', `st-cp-cam-person${isGeneratingThis ? ' is-busy' : ''}`);
         const mainLine = makeEl(doc, 'div', 'st-cp-cam-person__main');
@@ -452,9 +512,18 @@ export function createCameraSubApp(host = {}) {
         const info = makeEl(doc, 'div', 'st-cp-cam-person__info');
         const nameLine = makeEl(doc, 'div', 'st-cp-cam-person__nameline');
         nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-person__name', item.name));
-        if (item.baibaiHit) {
-          nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--bbi', '外貌库已命中'));
+
+        // 3-tier appearance anchor badge
+        if (appInfo.supportsAppearance) {
+          if (appInfo.source === 'baibai') {
+            nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--bbi', '柏宝绘外貌'));
+          } else if (appInfo.source === 'chat') {
+            nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--locked', '本卡已锁外貌'));
+          } else {
+            nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--unreg', '首拍自动建档'));
+          }
         }
+
         if (hasChatSpecific) {
           nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', '本卡头像'));
         } else if (hasGlobalFallback) {
@@ -468,6 +537,30 @@ export function createCameraSubApp(host = {}) {
 
         // Action buttons
         const acts = makeEl(doc, 'div', 'st-cp-cam-person__acts');
+        if (appInfo.supportsAppearance) {
+          const appBtn = makeEl(
+            doc,
+            'button',
+            `st-cp-cam-chipbtn${appExpanded ? ' is-active' : ''}`,
+            '外貌 Tag'
+          );
+          appBtn.type = 'button';
+          appBtn.title = '查看或手动编辑该角色在本聊天的固定外貌锚点';
+          appBtn.addEventListener('click', () => {
+            if (local.expandedAppearances.has(item.key)) {
+              local.expandedAppearances.delete(item.key);
+            } else {
+              local.expandedAppearances.add(item.key);
+              local.appearanceDrafts[item.key] = {
+                tag: appInfo.chatEntry?.tag || '',
+                nl: appInfo.chatEntry?.nl || '',
+              };
+            }
+            rerender();
+          });
+          acts.appendChild(appBtn);
+        }
+
         const dirBtn = makeEl(
           doc,
           'button',
@@ -522,6 +615,93 @@ export function createCameraSubApp(host = {}) {
         mainLine.appendChild(acts);
         row.appendChild(mainLine);
 
+        // Expandable Appearance Anchor Editor
+        if (appInfo.supportsAppearance && appExpanded) {
+          const draft = local.appearanceDrafts[item.key] || {
+            tag: appInfo.chatEntry?.tag || '',
+            nl: appInfo.chatEntry?.nl || '',
+          };
+          local.appearanceDrafts[item.key] = draft;
+
+          const appDrawer = makeEl(doc, 'div', 'st-cp-cam-appbox');
+          if (appInfo.baibaiEntry) {
+            const bbiNote = makeEl(
+              doc,
+              'div',
+              'st-cp-cam-appbox__bbi',
+              `当前优先使用柏宝绘角色库外貌（${appInfo.baibaiEntry.name}）：${appInfo.baibaiEntry.tag || appInfo.baibaiEntry.nl || '已建档'}`
+            );
+            appDrawer.appendChild(bbiNote);
+          }
+
+          const tagLabel = makeEl(
+            doc,
+            'div',
+            'st-cp-cam-field__label',
+            appInfo.chatEntry
+              ? `本聊天外貌锚点（${appInfo.chatEntry.source === 'manual' ? '已手动锁定' : '首次自动建档'}）`
+              : '本聊天外貌锚点（未建档 · 可手填锁定，或留空由首拍自动生成）'
+          );
+          appDrawer.appendChild(tagLabel);
+
+          const tagArea = doc.createElement('textarea');
+          tagArea.rows = 2;
+          tagArea.className = 'st-cp-cam-input';
+          tagArea.placeholder = '英文固定基础外貌 Tag（如：1girl, long wavy dark brown hair, amber eyes, slim）';
+          tagArea.value = draft.tag;
+          tagArea.addEventListener('input', () => {
+            draft.tag = tagArea.value;
+          });
+          appDrawer.appendChild(tagArea);
+
+          const nlInput = doc.createElement('input');
+          nlInput.type = 'text';
+          nlInput.className = 'st-cp-cam-input';
+          nlInput.placeholder = '英文自然语言外貌描述（可选，适配 NAI 4.5 / V5）';
+          nlInput.value = draft.nl;
+          nlInput.addEventListener('input', () => {
+            draft.nl = nlInput.value;
+          });
+          appDrawer.appendChild(nlInput);
+
+          const appActs = makeEl(doc, 'div', 'st-cp-cam-editor__acts');
+          if (appInfo.chatEntry) {
+            const clearBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn st-cp-cam-chipbtn--danger', '清空锚点');
+            clearBtn.type = 'button';
+            clearBtn.addEventListener('click', () => {
+              local.appearanceDrafts[item.key] = { tag: '', nl: '' };
+              emit('onDeleteChatAppearance', {
+                key: appInfo.appearanceKey,
+                name: item.name,
+              });
+            });
+            appActs.appendChild(clearBtn);
+          }
+          const saveAppBtn = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--primary st-cp-cam-btn--sm', '保存锁定');
+          saveAppBtn.type = 'button';
+          saveAppBtn.addEventListener('click', () => {
+            const cleanTag = String(draft.tag || '').trim();
+            const cleanNl = String(draft.nl || '').trim();
+            if (!cleanTag && !cleanNl) {
+              emit('onDeleteChatAppearance', {
+                key: appInfo.appearanceKey,
+                name: item.name,
+              });
+              return;
+            }
+            emit('onUpsertChatAppearance', {
+              key: appInfo.appearanceKey,
+              name: item.name,
+              tag: cleanTag,
+              nl: cleanNl,
+              source: 'manual',
+            });
+          });
+          appActs.appendChild(saveAppBtn);
+          appDrawer.appendChild(appActs);
+          row.appendChild(appDrawer);
+        }
+
         if (dirExpanded) {
           const dirWrap = makeEl(doc, 'div', 'st-cp-cam-dirrow');
           const inp = doc.createElement('input');
@@ -549,63 +729,738 @@ export function createCameraSubApp(host = {}) {
     return wrap;
   }
 
+  function buildPlanRoutingOptions(cameraConfig) {
+    const opts = [
+      { value: 'follow_baibai', label: '跟随本机柏宝绘（默认）' },
+    ];
+    for (const plan of (Array.isArray(cameraConfig.plans) ? cameraConfig.plans : [])) {
+      opts.push({
+        value: plan.id,
+        label: `[自建方案] ${plan.name} (${getModelShortLabel(plan.model)})`,
+      });
+    }
+    return opts;
+  }
+
   function buildSettingsTab(doc, vm, cameraConfig) {
     const wrap = makeEl(doc, 'div', 'st-cp-cam-body');
     const status = isObj(vm?.imageStatus) ? vm.imageStatus : {};
     const bbi = isObj(status.baibai) ? status.baibai : {};
-    const c8 = isObj(status.chatu8) ? status.chatu8 : {};
     const bbiArtists = isObj(status.baibaiArtists) ? status.baibaiArtists : { artistPresets: [] };
+    const bbiArtistList = Array.isArray(bbiArtists.artistPresets) ? bbiArtists.artistPresets : [];
     const charCount = Number(status.baibaiCharacterCount) || 0;
+    const storage = getStorage();
 
-    // 1. Plugin Channel Selection
-    const chCard = makeEl(doc, 'section', 'st-cp-cam-card');
-    const chHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
-    chHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', '生图插件通道'));
+    // =========================================================================
+    // Card 1: 方案路由分配（头像 + 配图双槽位 + 柏宝绘实时状态条）
+    // =========================================================================
+    const routeCard = makeEl(doc, 'section', 'st-cp-cam-card');
+    const routeHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
+    routeHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', '出图方案路由'));
     const refreshBtn = makeEl(doc, 'button', 'st-cp-cam-mini-btn');
     refreshBtn.type = 'button';
     refreshBtn.appendChild(createSvgIcon(doc, 'refresh', 12, 2));
-    refreshBtn.appendChild(makeEl(doc, 'span', '', '刷新探测'));
+    refreshBtn.appendChild(makeEl(doc, 'span', '', '刷新读取柏宝绘'));
     refreshBtn.addEventListener('click', () => emit('onRefreshImageBackend'));
-    chHead.appendChild(refreshBtn);
-    chCard.appendChild(chHead);
+    routeHead.appendChild(refreshBtn);
+    routeCard.appendChild(routeHead);
 
-    const makeChannelRow = (id, title, online, detailText) => {
-      const active = cameraConfig.channel === id;
-      const btn = makeEl(doc, 'button', `st-cp-cam-channel${active ? ' is-selected' : ''}`);
-      btn.type = 'button';
-      btn.setAttribute('aria-pressed', String(active));
-      const left = makeEl(doc, 'div', 'st-cp-cam-channel__left');
-      const top = makeEl(doc, 'div', 'st-cp-cam-channel__top');
-      top.appendChild(makeEl(doc, 'span', `st-cp-cam-dot ${online ? 'is-on' : 'is-off'}`));
-      top.appendChild(makeEl(doc, 'span', 'st-cp-cam-channel__name', title));
-      left.appendChild(top);
-      left.appendChild(makeEl(doc, 'div', 'st-cp-cam-channel__detail', detailText));
-      btn.appendChild(left);
-      if (active) {
-        const ck = makeEl(doc, 'span', 'st-cp-cam-channel__check');
-        ck.appendChild(createSvgIcon(doc, 'check', 15, 2.3));
-        btn.appendChild(ck);
+    const planOpts = buildPlanRoutingOptions(cameraConfig);
+    const addPlanSlotSelect = (labelText, currentVal, fieldName) => {
+      const row = makeEl(doc, 'label', 'st-cp-cam-field');
+      row.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', labelText));
+      const sel = doc.createElement('select');
+      sel.className = 'st-cp-cam-select';
+      for (const opt of planOpts) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (opt.value === currentVal) o.selected = true;
+        sel.appendChild(o);
       }
-      btn.addEventListener('click', () => {
-        if (cameraConfig.channel !== id) {
-          emit('onUpdateCameraConfig', { channel: id });
-        }
+      sel.addEventListener('change', () => {
+        emit('onUpdateCameraConfig', { [fieldName]: sel.value });
       });
-      return btn;
+      row.appendChild(sel);
+      routeCard.appendChild(row);
     };
 
-    const bbiDetail = bbi.available
-      ? `已连接 · 后端 ${bbi.backend || 'NAI'}${bbi.model ? ` · ${bbi.model}` : ''} · 外貌库 ${charCount} 人`
-      : (bbi.reason || '未检测到柏宝绘 (ST-BaiBai-Image)');
-    const c8Detail = c8.configured
-      ? '已检测到智绘姬事件总线监听器（串行安全队列）'
-      : (c8.reason || '未检测到智绘姬 (st-chatu8)');
+    addPlanSlotSelect('头像生成方案', cameraConfig.avatarPlanId, 'avatarPlanId');
+    addPlanSlotSelect('配图显影方案', cameraConfig.socialPlanId, 'socialPlanId');
 
-    chCard.appendChild(makeChannelRow('baibai', '柏宝绘 (ST-BaiBai-Image · 主力推荐)', Boolean(bbi.available && bbi.configured !== false), bbiDetail));
-    chCard.appendChild(makeChannelRow('chatu8', '智绘姬 (st-chatu8 · 事件总线备选)', Boolean(c8.configured), c8Detail));
-    wrap.appendChild(chCard);
+    // Live BaiBai status bar
+    const bbiOnline = Boolean(bbi.available && bbi.configured !== false);
+    const bbiBar = makeEl(doc, 'div', `st-cp-cam-statusline${bbiOnline ? ' is-on' : ''}`);
+    const bbiTop = makeEl(doc, 'div', 'st-cp-cam-channel__top');
+    bbiTop.appendChild(makeEl(doc, 'span', `st-cp-cam-dot ${bbiOnline ? 'is-on' : 'is-off'}`));
+    bbiTop.appendChild(
+      makeEl(
+        doc,
+        'span',
+        'st-cp-cam-channel__name',
+        bbiOnline ? '本机柏宝绘已就绪' : '未检测到本机柏宝绘（可直接使用下方自建 NAI 方案）'
+      )
+    );
+    bbiBar.appendChild(bbiTop);
+    const bbiSubText = bbiOnline
+      ? [
+          `后端：${bbi.backend || 'NAI'}${bbi.model ? ` · ${bbi.model}` : ''}`,
+          bbiArtists.activeArtistName ? `当前画师串：${bbiArtists.activeArtistName}` : '',
+          `已读取外貌库 ${charCount} 人 · 柏宝绘画师串 ${bbiArtistList.length} 条`,
+        ].filter(Boolean).join(' ｜ ')
+      : (bbi.reason || '安装并启用 ST-BaiBai-Image 后，可默认跟随柏宝绘或直接引用柏宝绘画师串。');
+    bbiBar.appendChild(makeEl(doc, 'div', 'st-cp-cam-channel__detail', bbiSubText));
+    routeCard.appendChild(bbiBar);
 
-    // 2. Disk Compression Policy
+    if (SHOW_CHATU8_UI) {
+      // Intentionally disabled in v0.6.1 UI while retaining image-bridge.js backend code.
+    }
+
+    wrap.appendChild(routeCard);
+
+    // =========================================================================
+    // Card 2: 小手机自建出图方案库（直连 NAI 4.5 / V5，可直接引用柏宝绘画师串）
+    // =========================================================================
+    const planCard = makeEl(doc, 'section', 'st-cp-cam-card');
+    const planHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
+    planHead.appendChild(
+      makeEl(doc, 'span', 'st-cp-cam-card__title', `小手机自建出图方案 (${cameraConfig.plans.length})`)
+    );
+    const addPlanBtn = makeEl(doc, 'button', 'st-cp-cam-mini-btn st-cp-cam-mini-btn--accent');
+    addPlanBtn.type = 'button';
+    addPlanBtn.appendChild(createSvgIcon(doc, 'plus', 12, 2.2));
+    addPlanBtn.appendChild(makeEl(doc, 'span', '', '新建出图方案'));
+    addPlanBtn.addEventListener('click', () => openNewPlanEditor(cameraConfig, bbiArtists));
+    planHead.appendChild(addPlanBtn);
+    planCard.appendChild(planHead);
+
+    planCard.appendChild(
+      makeEl(
+        doc,
+        'p',
+        'st-cp-cam-hint',
+        '支持小手机直连 NovelAI 4.5 / V5（官方站或反代），并可直接引用本机柏宝绘画师串免重复抄写，为「头像」与「配图」分配不同画风方案。'
+      )
+    );
+
+    if (local.planEditorOpen && local.planDraft) {
+      const d = local.planDraft;
+      const isV5Medium = d.model === 'nai-diffusion-5-full-medium';
+      const form = makeEl(doc, 'div', 'st-cp-cam-editor');
+      form.appendChild(
+        makeEl(doc, 'div', 'st-cp-cam-editor__title', local.editingPlanId ? '编辑自建出图方案' : '新建自建出图方案')
+      );
+
+      // Plan Name
+      const nameField = makeEl(doc, 'label', 'st-cp-cam-field');
+      nameField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '方案名称'));
+      const nameInp = doc.createElement('input');
+      nameInp.type = 'text';
+      nameInp.className = 'st-cp-cam-input';
+      nameInp.placeholder = '如：头像精修 · NAI 5 / 朋友圈胶片 · NAI 4.5';
+      nameInp.value = d.name || '';
+      nameInp.addEventListener('input', () => { d.name = nameInp.value; });
+      nameField.appendChild(nameInp);
+      form.appendChild(nameField);
+
+      // Endpoint & Model 2-col row
+      const epModelGrid = makeEl(doc, 'div', 'st-cp-cam-grid2');
+      const epField = makeEl(doc, 'label', 'st-cp-cam-field');
+      epField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', 'NAI 接入点'));
+      const epSel = doc.createElement('select');
+      epSel.className = 'st-cp-cam-select';
+      for (const ep of cameraConfig.naiEndpoints) {
+        const o = doc.createElement('option');
+        o.value = ep.id;
+        o.textContent = ep.name;
+        if (ep.id === d.endpointId) o.selected = true;
+        epSel.appendChild(o);
+      }
+      epSel.addEventListener('change', () => { d.endpointId = epSel.value; });
+      epField.appendChild(epSel);
+      epModelGrid.appendChild(epField);
+
+      const modField = makeEl(doc, 'label', 'st-cp-cam-field');
+      modField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', 'NAI 模型'));
+      const modSel = doc.createElement('select');
+      modSel.className = 'st-cp-cam-select';
+      for (const m of NAI_DIRECT_MODELS) {
+        const o = doc.createElement('option');
+        o.value = m.id;
+        o.textContent = m.label;
+        if (m.id === d.model) o.selected = true;
+        modSel.appendChild(o);
+      }
+      modSel.addEventListener('change', () => {
+        d.model = modSel.value;
+        if (d.model === 'nai-diffusion-5-full-medium') {
+          d.steps = 14;
+          d.sampler = 'k_euler_ancestral';
+          d.cfgRescale = 0;
+        }
+        rerender();
+      });
+      modField.appendChild(modSel);
+      epModelGrid.appendChild(modField);
+      form.appendChild(epModelGrid);
+
+      if (isV5Medium) {
+        form.appendChild(
+          makeEl(
+            doc,
+            'p',
+            'st-cp-cam-hint st-cp-cam-hint--muted',
+            'V5 Full Medium 官方固定规则：自动锁定 14 步、k_euler_ancestral、CFG Rescale = 0 及官方 Heavy 负面词。'
+          )
+        );
+      }
+
+      // Artist Mode Selector
+      const artModeField = makeEl(doc, 'div', 'st-cp-cam-field');
+      artModeField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '画师串来源'));
+      const artSeg = makeEl(doc, 'div', 'st-cp-cam-seg st-cp-cam-seg--3');
+      [
+        ['baibai_ref', '引用柏宝绘画师串'],
+        ['custom', '自定义填写'],
+        ['none', '不加画师串'],
+      ].forEach(([mId, mLabel]) => {
+        const b = makeEl(
+          doc,
+          'button',
+          `st-cp-cam-seg__btn${d.artistMode === mId ? ' is-active' : ''}`,
+          mLabel
+        );
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          d.artistMode = mId;
+          rerender();
+        });
+        artSeg.appendChild(b);
+      });
+      artModeField.appendChild(artSeg);
+      form.appendChild(artModeField);
+
+      if (d.artistMode === 'baibai_ref') {
+        const refField = makeEl(doc, 'label', 'st-cp-cam-field');
+        refField.appendChild(
+          makeEl(doc, 'span', 'st-cp-cam-field__label', `直接选用本机柏宝绘画师串 (${bbiArtistList.length})`)
+        );
+        const refSel = doc.createElement('select');
+        refSel.className = 'st-cp-cam-select';
+        const blankOpt = doc.createElement('option');
+        blankOpt.value = '';
+        blankOpt.textContent = bbiArtistList.length > 0 ? '— 请选择柏宝绘画师串 —' : '（当前未读取到柏宝绘画师串，请先刷新或改用自定义）';
+        refSel.appendChild(blankOpt);
+        for (const ap of bbiArtistList) {
+          const o = doc.createElement('option');
+          o.value = ap.id;
+          o.textContent = ap.name;
+          if (ap.id === d.baibaiArtistId) o.selected = true;
+          refSel.appendChild(o);
+        }
+        refSel.addEventListener('change', () => {
+          d.baibaiArtistId = refSel.value;
+          const hit = bbiArtistList.find((a) => a.id === refSel.value);
+          if (hit) {
+            d.baibaiArtistSnapshot = {
+              name: hit.name,
+              prompt: hit.prompt,
+              quality: hit.quality || '',
+              negative: hit.negative || '',
+            };
+          }
+          rerender();
+        });
+        refField.appendChild(refSel);
+        form.appendChild(refField);
+
+        const resolvedPreview = resolvePlanArtistTerms(d, bbiArtists);
+        if (resolvedPreview.prompt) {
+          form.appendChild(
+            makeEl(
+              doc,
+              'div',
+              'st-cp-cam-preset__code',
+              `实时词串预览：${resolvedPreview.prompt.slice(0, 180)}`
+            )
+          );
+        }
+      } else if (d.artistMode === 'custom') {
+        if (cameraConfig.customArtistPresets.length > 0) {
+          const qfField = makeEl(doc, 'label', 'st-cp-cam-field');
+          qfField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '从已有自定义画师串一键填入（可选）'));
+          const qfSel = doc.createElement('select');
+          qfSel.className = 'st-cp-cam-select';
+          const qfBlank = doc.createElement('option');
+          qfBlank.value = '';
+          qfBlank.textContent = '— 选择已有词串填入下方 —';
+          qfSel.appendChild(qfBlank);
+          for (const cp of cameraConfig.customArtistPresets) {
+            const o = doc.createElement('option');
+            o.value = cp.id;
+            o.textContent = cp.name;
+            qfSel.appendChild(o);
+          }
+          qfSel.addEventListener('change', () => {
+            const hit = cameraConfig.customArtistPresets.find((x) => x.id === qfSel.value);
+            if (hit) {
+              d.customArtistPrompt = hit.prompt || '';
+              d.customQuality = hit.quality || '';
+              d.customNegative = hit.negative || '';
+              rerender();
+            }
+          });
+          qfField.appendChild(qfSel);
+          form.appendChild(qfField);
+        }
+
+        const cPrompt = doc.createElement('textarea');
+        cPrompt.rows = 2;
+        cPrompt.className = 'st-cp-cam-input';
+        cPrompt.placeholder = '自定义画师串正向 Prefix（英文逗号分隔）';
+        cPrompt.value = d.customArtistPrompt || '';
+        cPrompt.addEventListener('input', () => { d.customArtistPrompt = cPrompt.value; });
+        form.appendChild(cPrompt);
+
+        const cQual = doc.createElement('input');
+        cQual.type = 'text';
+        cQual.className = 'st-cp-cam-input';
+        cQual.placeholder = '自定义质量词（留空则自动使用当前 NAI 模型官方质量词）';
+        cQual.value = d.customQuality || '';
+        cQual.addEventListener('input', () => { d.customQuality = cQual.value; });
+        form.appendChild(cQual);
+
+        const cNeg = doc.createElement('input');
+        cNeg.type = 'text';
+        cNeg.className = 'st-cp-cam-input';
+        cNeg.placeholder = '补充负面词 Negative（可选，自动拼接官方 Heavy UC）';
+        cNeg.value = d.customNegative || '';
+        cNeg.addEventListener('input', () => { d.customNegative = cNeg.value; });
+        form.appendChild(cNeg);
+      }
+
+      // Sampler & Noise Schedule
+      const sampGrid = makeEl(doc, 'div', 'st-cp-cam-grid2');
+      const sampField = makeEl(doc, 'label', 'st-cp-cam-field');
+      sampField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '采样器 (Sampler)'));
+      const sampSel = doc.createElement('select');
+      sampSel.className = 'st-cp-cam-select';
+      sampSel.disabled = isV5Medium;
+      for (const s of NAI_DIRECT_SAMPLERS) {
+        const o = doc.createElement('option');
+        o.value = s;
+        o.textContent = s;
+        if (s === (isV5Medium ? 'k_euler_ancestral' : d.sampler)) o.selected = true;
+        sampSel.appendChild(o);
+      }
+      sampSel.addEventListener('change', () => { d.sampler = sampSel.value; });
+      sampField.appendChild(sampSel);
+      sampGrid.appendChild(sampField);
+
+      const noiseField = makeEl(doc, 'label', 'st-cp-cam-field');
+      noiseField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '噪声调度 (Noise)'));
+      const noiseSel = doc.createElement('select');
+      noiseSel.className = 'st-cp-cam-select';
+      for (const n of NAI_DIRECT_NOISE_SCHEDULES) {
+        const o = doc.createElement('option');
+        o.value = n;
+        o.textContent = n;
+        if (n === d.noiseSchedule) o.selected = true;
+        noiseSel.appendChild(o);
+      }
+      noiseSel.addEventListener('change', () => { d.noiseSchedule = noiseSel.value; });
+      noiseField.appendChild(noiseSel);
+      sampGrid.appendChild(noiseField);
+      form.appendChild(sampGrid);
+
+      // Steps / Scale / CFG Rescale
+      const numGrid = makeEl(doc, 'div', 'st-cp-cam-grid3');
+      const addNumInput = (labelText, val, min, max, step, disabled, onChange) => {
+        const f = makeEl(doc, 'label', 'st-cp-cam-field');
+        f.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', labelText));
+        const inp = doc.createElement('input');
+        inp.type = 'number';
+        inp.min = String(min);
+        inp.max = String(max);
+        inp.step = String(step);
+        inp.disabled = Boolean(disabled);
+        inp.className = 'st-cp-cam-input';
+        inp.value = String(val);
+        inp.addEventListener('input', () => onChange(inp.value));
+        f.appendChild(inp);
+        numGrid.appendChild(f);
+      };
+      addNumInput('步数 (1-50)', isV5Medium ? 14 : d.steps, 1, 50, 1, isV5Medium, (v) => { d.steps = Number(v); });
+      addNumInput('CFG Scale', d.scale, 1, 10, 0.5, false, (v) => { d.scale = Number(v); });
+      addNumInput('CFG Rescale', isV5Medium ? 0 : d.cfgRescale, 0, 1, 0.05, isV5Medium, (v) => { d.cfgRescale = Number(v); });
+      form.appendChild(numGrid);
+
+      // Variety Boost Toggle
+      const varRow = makeEl(doc, 'label', 'st-cp-cam-checkrow');
+      const varChk = doc.createElement('input');
+      varChk.type = 'checkbox';
+      varChk.checked = Boolean(d.varietyBoost);
+      varChk.addEventListener('change', () => { d.varietyBoost = varChk.checked; });
+      varRow.appendChild(varChk);
+      varRow.appendChild(makeEl(doc, 'span', '', '开启多样性增强 (Variety+ / skip_cfg_above_sigma)'));
+      form.appendChild(varRow);
+
+      // Three-aspect sizes
+      const sizeGrid = makeEl(doc, 'div', 'st-cp-cam-grid3');
+      const addSizeInput = (labelText, val, onChange) => {
+        const f = makeEl(doc, 'label', 'st-cp-cam-field');
+        f.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', labelText));
+        const inp = doc.createElement('input');
+        inp.type = 'text';
+        inp.className = 'st-cp-cam-input';
+        inp.value = val;
+        inp.addEventListener('input', () => onChange(inp.value));
+        f.appendChild(inp);
+        sizeGrid.appendChild(f);
+      };
+      addSizeInput('正方 1:1', d.squareSize || '1024x1024', (v) => { d.squareSize = v; });
+      addSizeInput('竖图', d.portraitSize || '832x1216', (v) => { d.portraitSize = v; });
+      addSizeInput('横图', d.landscapeSize || '1216x832', (v) => { d.landscapeSize = v; });
+      form.appendChild(sizeGrid);
+
+      const fActs = makeEl(doc, 'div', 'st-cp-cam-editor__acts');
+      const cancelBtn = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--ghost', '取消');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', () => {
+        local.planEditorOpen = false;
+        local.planDraft = null;
+        rerender();
+      });
+      const saveBtn = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--primary', '保存出图方案');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', () => {
+        const name = String(d.name || '').trim();
+        if (!name) {
+          notify('请填写方案名称', 'info');
+          return;
+        }
+        // Refresh BaiBai snapshot on save if referencing a live BaiBai artist
+        if (d.artistMode === 'baibai_ref' && d.baibaiArtistId) {
+          const hit = bbiArtistList.find((a) => a.id === d.baibaiArtistId);
+          if (hit) {
+            d.baibaiArtistSnapshot = {
+              name: hit.name,
+              prompt: hit.prompt,
+              quality: hit.quality || '',
+              negative: hit.negative || '',
+            };
+          }
+        }
+        const list = cameraConfig.plans.slice();
+        if (local.editingPlanId) {
+          const idx = list.findIndex((p) => p.id === local.editingPlanId);
+          if (idx >= 0) list[idx] = { ...d, id: local.editingPlanId, name };
+          else list.push({ ...d, name });
+        } else {
+          list.push({
+            ...d,
+            id: `cp_plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            name,
+          });
+        }
+        local.planEditorOpen = false;
+        local.planDraft = null;
+        emit('onUpdateCameraConfig', { plans: list });
+        notify(`已保存出图方案「${name}」`, 'success');
+      });
+      fActs.appendChild(cancelBtn);
+      fActs.appendChild(saveBtn);
+      form.appendChild(fActs);
+      planCard.appendChild(form);
+    }
+
+    if (cameraConfig.plans.length === 0) {
+      planCard.appendChild(
+        makeEl(
+          doc,
+          'p',
+          'st-cp-cam-empty',
+          '尚未创建自建出图方案。目前头像与配图均默认跟随本机柏宝绘；点击右上角「新建出图方案」即可配置 NAI 4.5 / V5 直连方案。'
+        )
+      );
+    } else {
+      const pList = makeEl(doc, 'div', 'st-cp-cam-presetlist');
+      for (const plan of cameraConfig.plans) {
+        const ep = cameraConfig.naiEndpoints.find((e) => e.id === plan.endpointId) || cameraConfig.naiEndpoints[0];
+        const epHasKey = hasNaiEndpointApiKey(ep?.id || 'nai_official', storage);
+        const artistInfo = resolvePlanArtistTerms(plan, bbiArtists);
+        const isAvActive = cameraConfig.avatarPlanId === plan.id;
+        const isSocActive = cameraConfig.socialPlanId === plan.id;
+
+        const itemEl = makeEl(doc, 'div', 'st-cp-cam-preset');
+        const top = makeEl(doc, 'div', 'st-cp-cam-preset__top');
+        top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', plan.name));
+        const badges = makeEl(doc, 'div', 'st-cp-cam-subtools');
+        badges.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', getModelShortLabel(plan.model)));
+        if (!epHasKey) {
+          badges.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--warn', '待填密钥'));
+        }
+        top.appendChild(badges);
+        itemEl.appendChild(top);
+
+        const artistLabel = plan.artistMode === 'baibai_ref'
+          ? `引用柏宝绘：${artistInfo.name}${artistInfo.usedSnapshot ? '（离线快照）' : ''}`
+          : (plan.artistMode === 'custom' ? '自定义画师串' : '不加画师串');
+        const paramMeta = plan.model === 'nai-diffusion-5-full-medium'
+          ? `14步自动锁定 · CFG ${plan.scale}`
+          : `${plan.steps}步 · CFG ${plan.scale} · ${plan.sampler}`;
+        itemEl.appendChild(
+          makeEl(
+            doc,
+            'div',
+            'st-cp-cam-channel__detail',
+            `接入点：${ep?.name || 'NovelAI 官方站'} ｜ ${artistLabel} ｜ ${paramMeta}`
+          )
+        );
+        if (artistInfo.prompt) {
+          itemEl.appendChild(makeEl(doc, 'div', 'st-cp-cam-preset__code', artistInfo.prompt.slice(0, 120)));
+        }
+
+        const acts = makeEl(doc, 'div', 'st-cp-cam-preset__acts');
+        const setAv = makeEl(
+          doc,
+          'button',
+          `st-cp-cam-chipbtn${isAvActive ? ' is-active' : ''}`,
+          isAvActive ? '✓ 当前头像方案' : '设为头像方案'
+        );
+        setAv.type = 'button';
+        setAv.addEventListener('click', () => {
+          emit('onUpdateCameraConfig', { avatarPlanId: isAvActive ? 'follow_baibai' : plan.id });
+        });
+
+        const setSoc = makeEl(
+          doc,
+          'button',
+          `st-cp-cam-chipbtn${isSocActive ? ' is-active' : ''}`,
+          isSocActive ? '✓ 当前配图方案' : '设为配图方案'
+        );
+        setSoc.type = 'button';
+        setSoc.addEventListener('click', () => {
+          emit('onUpdateCameraConfig', { socialPlanId: isSocActive ? 'follow_baibai' : plan.id });
+        });
+
+        const dupBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn', '复制');
+        dupBtn.type = 'button';
+        dupBtn.addEventListener('click', () => {
+          const clone = {
+            ...JSON.parse(JSON.stringify(plan)),
+            id: `cp_plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            name: `${plan.name} 副本`,
+          };
+          emit('onUpdateCameraConfig', { plans: [...cameraConfig.plans, clone] });
+          notify(`已复制方案「${clone.name}」`, 'success');
+        });
+
+        const editBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn', '编辑');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => openEditPlanEditor(plan));
+
+        const delBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn st-cp-cam-chipbtn--danger', '删除');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          const nextPlans = cameraConfig.plans.filter((x) => x.id !== plan.id);
+          const patch = { plans: nextPlans };
+          if (cameraConfig.avatarPlanId === plan.id) patch.avatarPlanId = 'follow_baibai';
+          if (cameraConfig.socialPlanId === plan.id) patch.socialPlanId = 'follow_baibai';
+          emit('onUpdateCameraConfig', patch);
+        });
+
+        acts.appendChild(setAv);
+        acts.appendChild(setSoc);
+        acts.appendChild(dupBtn);
+        acts.appendChild(editBtn);
+        acts.appendChild(delBtn);
+        itemEl.appendChild(acts);
+        pList.appendChild(itemEl);
+      }
+      planCard.appendChild(pList);
+    }
+    wrap.appendChild(planCard);
+
+    // =========================================================================
+    // Card 3: NAI 接入点与本机密钥保险箱
+    // =========================================================================
+    const epCard = makeEl(doc, 'section', 'st-cp-cam-card');
+    const epHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
+    epHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', 'NAI 接入点与本机密钥'));
+    const addEpBtn = makeEl(doc, 'button', 'st-cp-cam-mini-btn');
+    addEpBtn.type = 'button';
+    addEpBtn.appendChild(createSvgIcon(doc, 'plus', 12, 2));
+    addEpBtn.appendChild(makeEl(doc, 'span', '', '添加反代'));
+    addEpBtn.addEventListener('click', () => {
+      local.epEditorOpen = true;
+      local.editingEpId = '';
+      local.epDraftName = '';
+      local.epDraftUrl = '';
+      rerender();
+    });
+    epHead.appendChild(addEpBtn);
+    epCard.appendChild(epHead);
+
+    epCard.appendChild(
+      makeEl(
+        doc,
+        'div',
+        'st-cp-cam-notice',
+        '安全隔离：所有 API Key 仅保存在本机浏览器本地，永不写入酒馆设置、聊天存档、导出备份或提示词透视记录。'
+      )
+    );
+
+    if (local.epEditorOpen) {
+      const epForm = makeEl(doc, 'div', 'st-cp-cam-editor');
+      const nInp = doc.createElement('input');
+      nInp.type = 'text';
+      nInp.className = 'st-cp-cam-input';
+      nInp.placeholder = '接入点名称（如：自建反代站）';
+      nInp.value = local.epDraftName;
+      nInp.addEventListener('input', () => { local.epDraftName = nInp.value; });
+      epForm.appendChild(nInp);
+
+      const uInp = doc.createElement('input');
+      uInp.type = 'url';
+      uInp.className = 'st-cp-cam-input';
+      uInp.placeholder = '接口根地址（如：https://nai-proxy.example.com）';
+      uInp.value = local.epDraftUrl;
+      uInp.addEventListener('input', () => { local.epDraftUrl = uInp.value; });
+      epForm.appendChild(uInp);
+
+      const efActs = makeEl(doc, 'div', 'st-cp-cam-editor__acts');
+      const efCancel = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--ghost', '取消');
+      efCancel.type = 'button';
+      efCancel.addEventListener('click', () => {
+        local.epEditorOpen = false;
+        rerender();
+      });
+      const efSave = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--primary', '保存接入点');
+      efSave.type = 'button';
+      efSave.addEventListener('click', () => {
+        const cleanUrl = sanitizeNaiEndpointUrl(local.epDraftUrl);
+        if (!cleanUrl) {
+          notify('请输入合法的 https:// 或 http:// 接入点地址', 'error');
+          return;
+        }
+        const cleanName = String(local.epDraftName || '').trim() || '自定义 NAI 反代';
+        const list = cameraConfig.naiEndpoints.slice();
+        if (local.editingEpId) {
+          const idx = list.findIndex((e) => e.id === local.editingEpId);
+          if (idx >= 0) list[idx] = { ...list[idx], name: cleanName, url: cleanUrl };
+        } else {
+          list.push({
+            id: `nai_ep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            name: cleanName,
+            url: cleanUrl,
+            isOfficial: false,
+          });
+        }
+        local.epEditorOpen = false;
+        emit('onUpdateCameraConfig', { naiEndpoints: list });
+        notify(`已保存接入点「${cleanName}」`, 'success');
+      });
+      efActs.appendChild(efCancel);
+      efActs.appendChild(efSave);
+      epForm.appendChild(efActs);
+      epCard.appendChild(epForm);
+    }
+
+    const epList = makeEl(doc, 'div', 'st-cp-cam-presetlist');
+    for (const ep of cameraConfig.naiEndpoints) {
+      const hasKey = hasNaiEndpointApiKey(ep.id, storage);
+      const box = makeEl(doc, 'div', 'st-cp-cam-preset');
+      const top = makeEl(doc, 'div', 'st-cp-cam-preset__top');
+      top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', ep.name));
+      top.appendChild(
+        makeEl(
+          doc,
+          'span',
+          `st-cp-cam-tag ${hasKey ? 'st-cp-cam-tag--bbi' : 'st-cp-cam-tag--unreg'}`,
+          hasKey ? '已存本机密钥' : '未填密钥'
+        )
+      );
+      box.appendChild(top);
+      box.appendChild(makeEl(doc, 'div', 'st-cp-cam-preset__code', ep.url));
+
+      const keyRow = makeEl(doc, 'div', 'st-cp-cam-keyrow');
+      const keyInp = doc.createElement('input');
+      keyInp.type = 'password';
+      keyInp.autocomplete = 'off';
+      keyInp.className = 'st-cp-cam-input';
+      keyInp.placeholder = hasKey ? '••••••••（输入新密钥可覆盖保存）' : '粘贴 NovelAI API Key (pst-...)';
+      keyInp.value = local.keyInputs[ep.id] || '';
+      keyInp.addEventListener('input', () => {
+        local.keyInputs[ep.id] = keyInp.value;
+      });
+      keyRow.appendChild(keyInp);
+
+      const saveKeyBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn is-active', '保存密钥');
+      saveKeyBtn.type = 'button';
+      saveKeyBtn.addEventListener('click', () => {
+        const val = String(local.keyInputs[ep.id] || '').trim();
+        if (!val) {
+          notify('请先粘贴 API Key', 'info');
+          return;
+        }
+        const ok = setNaiEndpointApiKey(ep.id, val, storage);
+        local.keyInputs[ep.id] = '';
+        notify(
+          ok ? `「${ep.name}」密钥已保存在本机浏览器 · 永不随存档导出` : '本机浏览器存储不可用，密钥保存失败',
+          ok ? 'success' : 'error'
+        );
+        rerender();
+      });
+      keyRow.appendChild(saveKeyBtn);
+
+      if (hasKey) {
+        const clearKeyBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn st-cp-cam-chipbtn--danger', '清除');
+        clearKeyBtn.type = 'button';
+        clearKeyBtn.addEventListener('click', () => {
+          setNaiEndpointApiKey(ep.id, '', storage);
+          local.keyInputs[ep.id] = '';
+          notify(`已清除「${ep.name}」的本机密钥`, 'info');
+          rerender();
+        });
+        keyRow.appendChild(clearKeyBtn);
+      }
+      box.appendChild(keyRow);
+
+      if (!ep.isOfficial) {
+        const epActs = makeEl(doc, 'div', 'st-cp-cam-preset__acts');
+        const editEp = makeEl(doc, 'button', 'st-cp-cam-chipbtn', '编辑地址');
+        editEp.type = 'button';
+        editEp.addEventListener('click', () => {
+          local.epEditorOpen = true;
+          local.editingEpId = ep.id;
+          local.epDraftName = ep.name;
+          local.epDraftUrl = ep.url;
+          rerender();
+        });
+        const delEp = makeEl(doc, 'button', 'st-cp-cam-chipbtn st-cp-cam-chipbtn--danger', '删除接入点');
+        delEp.type = 'button';
+        delEp.addEventListener('click', () => {
+          setNaiEndpointApiKey(ep.id, '', storage);
+          const nextEps = cameraConfig.naiEndpoints.filter((x) => x.id !== ep.id);
+          const nextPlans = cameraConfig.plans.map((p) => (
+            p.endpointId === ep.id ? { ...p, endpointId: 'nai_official' } : p
+          ));
+          emit('onUpdateCameraConfig', { naiEndpoints: nextEps, plans: nextPlans });
+        });
+        epActs.appendChild(editEp);
+        epActs.appendChild(delEp);
+        box.appendChild(epActs);
+      }
+
+      epList.appendChild(box);
+    }
+    epCard.appendChild(epList);
+    wrap.appendChild(epCard);
+
+    // =========================================================================
+    // Card 4: 落盘空间策略
+    // =========================================================================
     const compCard = makeEl(doc, 'section', 'st-cp-cam-card');
     const compHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
     compHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', '落盘空间策略'));
@@ -638,294 +1493,12 @@ export function createCameraSubApp(host = {}) {
         'p',
         'st-cp-cam-hint',
         cameraConfig.compressionMode === 'original_png'
-          ? '以生图插件原始无损格式落盘至小手机目录，适合收藏原画，单张约 1.5~3 MB。'
-          : '默认推荐：保留清晰画质并压缩为 WebP（体积直降约 80%），相册删除可物理真删释放磁盘。'
+          ? '以原始无损 PNG 格式落盘至小手机目录，适合收藏原画，单张约 1.5~3 MB。'
+          : '默认推荐：保留清晰画质并压缩为 WebP（省约 80% 空间），相册删除可物理真删释放磁盘。'
       )
     );
     wrap.appendChild(compCard);
 
-    // 3. Artist Preset Film Box
-    const artCard = makeEl(doc, 'section', 'st-cp-cam-card');
-    const artHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
-    artHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', '画师串胶卷盒'));
-    artCard.appendChild(artHead);
-
-    const artistOptions = buildArtistOptions(cameraConfig, bbiArtists);
-    const addSelectRow = (label, currentValue, fieldName) => {
-      const row = makeEl(doc, 'label', 'st-cp-cam-field');
-      row.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', label));
-      const sel = doc.createElement('select');
-      sel.className = 'st-cp-cam-select';
-      for (const opt of artistOptions) {
-        const o = doc.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (opt.value === currentValue) o.selected = true;
-        sel.appendChild(o);
-      }
-      sel.addEventListener('change', () => {
-        emit('onUpdateCameraConfig', { [fieldName]: sel.value });
-      });
-      row.appendChild(sel);
-      artCard.appendChild(row);
-    };
-
-    addSelectRow('头像生成默认画师串', cameraConfig.avatarArtistId, 'avatarArtistId');
-    addSelectRow('帖子 / 私聊配图默认画师串', cameraConfig.socialArtistId, 'socialArtistId');
-
-    if (bbiArtists.activeArtistName) {
-      artCard.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'st-cp-cam-notice',
-          `柏宝绘当前方案正在使用画师串：${bbiArtists.activeArtistName}（若小手机选「跟随插件」或所选词串与之相同，均自动跳过重复拼接，零双倍叠词）`
-        )
-      );
-    }
-
-    // 3a. Local BaiBai Artist Library Read-Only List
-    const bbiSub = makeEl(doc, 'div', 'st-cp-cam-subhead');
-    bbiSub.appendChild(makeEl(doc, 'span', '', `本机柏宝绘画师串库 (${(bbiArtists.artistPresets || []).length})`));
-    const bbiReload = makeEl(doc, 'button', 'st-cp-cam-mini-btn', '↻ 刷新读取');
-    bbiReload.type = 'button';
-    bbiReload.addEventListener('click', () => emit('onRefreshImageBackend'));
-    bbiSub.appendChild(bbiReload);
-    artCard.appendChild(bbiSub);
-
-    const bbiList = Array.isArray(bbiArtists.artistPresets) ? bbiArtists.artistPresets : [];
-    if (bbiList.length === 0) {
-      artCard.appendChild(
-        makeEl(doc, 'p', 'st-cp-cam-empty', '未读取到本机柏宝绘画师串（确认已安装柏宝绘并至少保存一条画师串预设后点刷新）。')
-      );
-    } else {
-      const box = makeEl(doc, 'div', 'st-cp-cam-presetlist');
-      for (const ap of bbiList) {
-        const isActiveInBbi = bbiArtists.activeArtistId && ap.id === bbiArtists.activeArtistId;
-        const itemEl = makeEl(doc, 'div', 'st-cp-cam-preset');
-        const top = makeEl(doc, 'div', 'st-cp-cam-preset__top');
-        top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', ap.name));
-        if (isActiveInBbi) {
-          top.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--bbi', '当前方案使用中'));
-        }
-        itemEl.appendChild(top);
-        if (ap.prompt) {
-          itemEl.appendChild(makeEl(doc, 'div', 'st-cp-cam-preset__code', ap.prompt.slice(0, 140)));
-        }
-        const actions = makeEl(doc, 'div', 'st-cp-cam-preset__acts');
-        const useAv = makeEl(
-          doc,
-          'button',
-          `st-cp-cam-chipbtn${cameraConfig.avatarArtistId === `baibai:${ap.id}` ? ' is-active' : ''}`,
-          '设为头像'
-        );
-        useAv.type = 'button';
-        useAv.addEventListener('click', () => emit('onUpdateCameraConfig', { avatarArtistId: `baibai:${ap.id}` }));
-        const useSoc = makeEl(
-          doc,
-          'button',
-          `st-cp-cam-chipbtn${cameraConfig.socialArtistId === `baibai:${ap.id}` ? ' is-active' : ''}`,
-          '设为配图'
-        );
-        useSoc.type = 'button';
-        useSoc.addEventListener('click', () => emit('onUpdateCameraConfig', { socialArtistId: `baibai:${ap.id}` }));
-        actions.appendChild(useAv);
-        actions.appendChild(useSoc);
-        itemEl.appendChild(actions);
-        box.appendChild(itemEl);
-      }
-      artCard.appendChild(box);
-    }
-
-    // 3b. Custom & Imported Chatu8 Style Presets
-    const customSub = makeEl(doc, 'div', 'st-cp-cam-subhead');
-    customSub.appendChild(makeEl(doc, 'span', '', `自定义 / 导入智绘姬画师串 (${cameraConfig.customArtistPresets.length})`));
-    const customTools = makeEl(doc, 'div', 'st-cp-cam-subtools');
-
-    const importLabel = makeEl(doc, 'label', 'st-cp-cam-mini-btn');
-    importLabel.appendChild(createSvgIcon(doc, 'upload', 12, 2));
-    importLabel.appendChild(makeEl(doc, 'span', '', '导入 JSON'));
-    const fileInput = doc.createElement('input');
-    fileInput.type = 'file';
-    fileInput.accept = '.json,application/json';
-    fileInput.className = 'st-cp-cam-filehidden';
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files && fileInput.files[0];
-      fileInput.value = '';
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const res = parseChatu8StylePresetJson(text, file.name);
-        if (!res.ok) {
-          if (typeof host.notifyIsland === 'function') host.notifyIsland(res.error || '导入失败', 'error');
-          return;
-        }
-        const existing = cameraConfig.customArtistPresets.slice();
-        const existingIds = new Set(existing.map((x) => x.id));
-        let added = 0;
-        for (const p of res.presets) {
-          let pid = p.id;
-          while (existingIds.has(pid)) pid = `${pid}_${Math.random().toString(36).slice(2, 5)}`;
-          existingIds.add(pid);
-          existing.push({ ...p, id: pid });
-          added += 1;
-        }
-        emit('onUpdateCameraConfig', { customArtistPresets: existing });
-        if (typeof host.notifyIsland === 'function') {
-          host.notifyIsland(`已导入 ${added} 条画师串预设`, 'success');
-        }
-      } catch (err) {
-        if (typeof host.notifyIsland === 'function') {
-          host.notifyIsland(`读取文件失败：${err instanceof Error ? err.message : String(err)}`, 'error');
-        }
-      }
-    });
-    importLabel.appendChild(fileInput);
-    customTools.appendChild(importLabel);
-
-    const addBtn = makeEl(doc, 'button', 'st-cp-cam-mini-btn');
-    addBtn.type = 'button';
-    addBtn.appendChild(createSvgIcon(doc, 'plus', 12, 2));
-    addBtn.appendChild(makeEl(doc, 'span', '', '新建'));
-    addBtn.addEventListener('click', () => {
-      local.editorOpen = true;
-      local.editingPresetId = '';
-      local.draftName = '';
-      local.draftPrompt = '';
-      local.draftQuality = '';
-      local.draftNegative = '';
-      rerender();
-    });
-    customTools.appendChild(addBtn);
-    customSub.appendChild(customTools);
-    artCard.appendChild(customSub);
-
-    if (local.editorOpen) {
-      const form = makeEl(doc, 'div', 'st-cp-cam-editor');
-      const addInput = (placeholder, val, onChange, multiline = false) => {
-        const el = doc.createElement(multiline ? 'textarea' : 'input');
-        if (!multiline) el.type = 'text';
-        else el.rows = 2;
-        el.className = 'st-cp-cam-input';
-        el.placeholder = placeholder;
-        el.value = val;
-        el.addEventListener('input', () => onChange(el.value));
-        form.appendChild(el);
-      };
-      addInput('画师串名称（如：清透日系胶片）', local.draftName, (v) => { local.draftName = v; });
-      addInput('画师串正向 Prefix（英文逗号分隔）', local.draftPrompt, (v) => { local.draftPrompt = v; }, true);
-      addInput('质量词 Suffix（可选）', local.draftQuality, (v) => { local.draftQuality = v; });
-      addInput('负面词 Negative（可选）', local.draftNegative, (v) => { local.draftNegative = v; });
-
-      const fActs = makeEl(doc, 'div', 'st-cp-cam-editor__acts');
-      const cancelEdit = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--ghost', '取消');
-      cancelEdit.type = 'button';
-      cancelEdit.addEventListener('click', () => {
-        local.editorOpen = false;
-        rerender();
-      });
-      const saveEdit = makeEl(doc, 'button', 'st-cp-cam-btn st-cp-cam-btn--primary', '保存画师串');
-      saveEdit.type = 'button';
-      saveEdit.addEventListener('click', () => {
-        const name = local.draftName.trim();
-        const prompt = local.draftPrompt.trim();
-        if (!name && !prompt) {
-          if (typeof host.notifyIsland === 'function') host.notifyIsland('请填写画师串名称或提示词', 'info');
-          return;
-        }
-        const list = cameraConfig.customArtistPresets.slice();
-        if (local.editingPresetId) {
-          const idx = list.findIndex((x) => x.id === local.editingPresetId);
-          if (idx >= 0) {
-            list[idx] = {
-              ...list[idx],
-              name: name || list[idx].name,
-              prompt,
-              quality: local.draftQuality.trim(),
-              negative: local.draftNegative.trim(),
-            };
-          }
-        } else {
-          list.push({
-            id: `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-            name: name || '自定义画师串',
-            prompt,
-            quality: local.draftQuality.trim(),
-            negative: local.draftNegative.trim(),
-            source: 'custom',
-          });
-        }
-        local.editorOpen = false;
-        emit('onUpdateCameraConfig', { customArtistPresets: list });
-      });
-      fActs.appendChild(cancelEdit);
-      fActs.appendChild(saveEdit);
-      form.appendChild(fActs);
-      artCard.appendChild(form);
-    }
-
-    if (cameraConfig.customArtistPresets.length > 0) {
-      const cBox = makeEl(doc, 'div', 'st-cp-cam-presetlist');
-      for (const cp of cameraConfig.customArtistPresets) {
-        const itemEl = makeEl(doc, 'div', 'st-cp-cam-preset');
-        const top = makeEl(doc, 'div', 'st-cp-cam-preset__top');
-        top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', cp.name));
-        top.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag', cp.source === 'chatu8' ? '智绘姬' : '自定义'));
-        itemEl.appendChild(top);
-        if (cp.prompt) itemEl.appendChild(makeEl(doc, 'div', 'st-cp-cam-preset__code', cp.prompt.slice(0, 140)));
-
-        const actions = makeEl(doc, 'div', 'st-cp-cam-preset__acts');
-        const useAv = makeEl(
-          doc,
-          'button',
-          `st-cp-cam-chipbtn${cameraConfig.avatarArtistId === `custom:${cp.id}` ? ' is-active' : ''}`,
-          '设为头像'
-        );
-        useAv.type = 'button';
-        useAv.addEventListener('click', () => emit('onUpdateCameraConfig', { avatarArtistId: `custom:${cp.id}` }));
-
-        const useSoc = makeEl(
-          doc,
-          'button',
-          `st-cp-cam-chipbtn${cameraConfig.socialArtistId === `custom:${cp.id}` ? ' is-active' : ''}`,
-          '设为配图'
-        );
-        useSoc.type = 'button';
-        useSoc.addEventListener('click', () => emit('onUpdateCameraConfig', { socialArtistId: `custom:${cp.id}` }));
-
-        const editBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn', '编辑');
-        editBtn.type = 'button';
-        editBtn.addEventListener('click', () => {
-          local.editorOpen = true;
-          local.editingPresetId = cp.id;
-          local.draftName = cp.name;
-          local.draftPrompt = cp.prompt;
-          local.draftQuality = cp.quality || '';
-          local.draftNegative = cp.negative || '';
-          rerender();
-        });
-
-        const delBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn st-cp-cam-chipbtn--danger', '删除');
-        delBtn.type = 'button';
-        delBtn.addEventListener('click', () => {
-          const nextList = cameraConfig.customArtistPresets.filter((x) => x.id !== cp.id);
-          const patch = { customArtistPresets: nextList };
-          if (cameraConfig.avatarArtistId === `custom:${cp.id}`) patch.avatarArtistId = 'follow_plugin';
-          if (cameraConfig.socialArtistId === `custom:${cp.id}`) patch.socialArtistId = 'follow_plugin';
-          emit('onUpdateCameraConfig', patch);
-        });
-
-        actions.appendChild(useAv);
-        actions.appendChild(useSoc);
-        actions.appendChild(editBtn);
-        actions.appendChild(delBtn);
-        itemEl.appendChild(actions);
-        cBox.appendChild(itemEl);
-      }
-      artCard.appendChild(cBox);
-    }
-
-    wrap.appendChild(artCard);
     return wrap;
   }
 

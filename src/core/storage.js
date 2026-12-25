@@ -97,7 +97,14 @@ import {
   normalizePhotosState,
   sanitizeGeneratedImageUrl,
   toDisplayImageUrl,
+  normalizeAppearanceKey,
+  sanitizeChatAppearancesMap,
+  findChatAppearanceEntry,
+  findMatchingBaiBaiCharacter,
+  MAX_APPEARANCES_PER_CHAT,
 } from './image-bridge.js';
+
+export { normalizeAppearanceKey, sanitizeChatAppearancesMap, findChatAppearanceEntry };
 
 export const EXTENSION_SETTINGS_KEY = 'st_cyber_phone';
 export const CHAT_METADATA_KEY = 'cyber_phone';
@@ -861,6 +868,7 @@ export function createDefaultChatState() {
     processedFingerprints: [],
     desktop: createDefaultDesktopState(),
     avatars: {},
+    appearances: {},
     apps: {
       weibo: {
         activeAccount: 'main',
@@ -1056,6 +1064,7 @@ export function normalizeChatState(raw) {
     processedFingerprints: fingerprints,
     desktop: normalizeDesktopState(raw.desktop),
     avatars: sanitizeCustomAvatarsMap(raw.avatars),
+    appearances: sanitizeChatAppearancesMap(raw.appearances),
     apps: {
       weibo: {
         activeAccount: VALID_ACCOUNT_MODES.has(rawWeibo.activeAccount) ? rawWeibo.activeAccount : 'main',
@@ -4417,6 +4426,7 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
   fresh.apps.notes = createFreshNotesState();
   fresh.apps.photos = createFreshPhotosState();
   fresh.avatars = {};
+  fresh.appearances = {};
 
   return normalizeChatState(fresh);
 }
@@ -4451,6 +4461,156 @@ export function clearAllChatAvatars(chatState) {
   const next = normalizeChatState(chatState);
   next.avatars = {};
   return next;
+}
+
+/* -------------------------------------------------------------------------- *
+ * Chat-Scoped Appearance Anchor Book Mutators (v0.6.1)
+ * -------------------------------------------------------------------------- */
+
+export function upsertChatAppearance(
+  chatState,
+  { key = '', name = '', tag = '', nl = '', source = 'manual', updatedAt = Date.now() } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanKey = normalizeAppearanceKey(key || name);
+  if (!cleanKey) return next;
+
+  const cleanTag = clampString(tag, 1500, '');
+  const cleanNl = clampString(nl, 1500, '');
+  if (!cleanTag && !cleanNl) {
+    delete next.appearances[cleanKey];
+    return next;
+  }
+
+  const cleanName = clampString(name, 80, '')
+    || next.appearances[cleanKey]?.name
+    || (cleanKey === '__self__' ? '玩家' : cleanKey);
+  const cleanSource = source === 'auto' ? 'auto' : 'manual';
+  const ts = Number.isFinite(Number(updatedAt)) && Number(updatedAt) > 0
+    ? Math.round(Number(updatedAt))
+    : Date.now();
+
+  if (!next.appearances[cleanKey] && Object.keys(next.appearances).length >= MAX_APPEARANCES_PER_CHAT) {
+    // Evict oldest auto entry if at cap
+    const oldestAuto = Object.entries(next.appearances)
+      .filter(([, v]) => v && v.source === 'auto')
+      .sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))[0];
+    if (oldestAuto) {
+      delete next.appearances[oldestAuto[0]];
+    } else {
+      return next;
+    }
+  }
+
+  next.appearances[cleanKey] = {
+    name: cleanName,
+    tag: cleanTag,
+    nl: cleanNl,
+    source: cleanSource,
+    updatedAt: ts,
+  };
+  next.appearances = sanitizeChatAppearancesMap(next.appearances);
+  return next;
+}
+
+export function deleteChatAppearance(chatState, { key = '', name = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const keyCandidates = [normalizeAppearanceKey(key), normalizeAppearanceKey(name)].filter(Boolean);
+  for (const ck of keyCandidates) {
+    if (next.appearances[ck]) {
+      delete next.appearances[ck];
+    }
+  }
+  if (name) {
+    const targetNorm = normalizeAppearanceKey(name);
+    for (const [k, entry] of Object.entries(next.appearances)) {
+      if (entry && normalizeAppearanceKey(entry.name) === targetNorm) {
+        delete next.appearances[k];
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * Automatically locks character base appearances extracted from first-stage LLM output
+ * (`parsed.baseAppearances`, or first-time fallback from `parsed.characters` when `baseAppearances` is empty).
+ * Never overrides characters already present in BaiBai character library or manually locked (`source === 'manual'`).
+ */
+export function applyAutoAppearancesFromParsed(
+  chatState,
+  {
+    baseAppearances = [],
+    characters = [],
+    baibaiCharacters = [],
+    fallbackTargetKey = '',
+    fallbackTargetName = '',
+    userName = '',
+    now = Date.now(),
+  } = {}
+) {
+  let next = normalizeChatState(chatState);
+  const rawBase = Array.isArray(baseAppearances)
+    ? baseAppearances.filter((x) => isPlainObject(x) && (clampString(x.tag, 1500, '') || clampString(x.nl, 1500, '')))
+    : [];
+  const rawChars = Array.isArray(characters)
+    ? characters.filter((x) => isPlainObject(x) && (clampString(x.tag, 1500, '') || clampString(x.nl, 1500, '')))
+    : [];
+
+  const isFallbackFromChar = rawBase.length === 0;
+  const list = isFallbackFromChar ? rawChars : rawBase;
+  if (list.length === 0) {
+    return { state: next, savedNames: [], changed: false };
+  }
+
+  // Skip auto-locking for anonymous / private alt accounts
+  if (fallbackTargetKey === '__weibo_alt__' || fallbackTargetKey === '__x_priv__') {
+    return { state: next, savedNames: [], changed: false };
+  }
+
+  const userNorm = normalizeAppearanceKey(userName);
+  const savedNames = [];
+
+  for (const item of list) {
+    const resolvedName = clampString(item.name || fallbackTargetName || '', 80, '');
+    const tag = clampString(item.tag || '', 1500, '');
+    const nl = clampString(item.nl || '', 1500, '');
+    if (!resolvedName || (!tag && !nl)) continue;
+
+    const isSelfTarget = fallbackTargetKey === '__self__'
+      || (userNorm && normalizeAppearanceKey(resolvedName) === userNorm);
+
+    // 1. Skip if BaiBai character library already defines this character
+    const bbiHit = findMatchingBaiBaiCharacter(
+      [resolvedName, isSelfTarget ? userName : ''].filter(Boolean),
+      baibaiCharacters
+    );
+    if (bbiHit) continue;
+
+    // 2. Check existing chat appearance record
+    const existing = findChatAppearanceEntry(
+      next.appearances,
+      [resolvedName, isSelfTarget ? '__self__' : ''].filter(Boolean),
+      { isSelf: isSelfTarget, userName }
+    );
+    if (existing?.entry?.source === 'manual') continue;
+    if (isFallbackFromChar && existing) continue;
+
+    const storeKey = isSelfTarget ? '__self__' : normalizeAppearanceKey(resolvedName);
+    if (!storeKey) continue;
+
+    next = upsertChatAppearance(next, {
+      key: storeKey,
+      name: isSelfTarget ? (userName || resolvedName) : resolvedName,
+      tag,
+      nl,
+      source: 'auto',
+      updatedAt: now,
+    });
+    savedNames.push(isSelfTarget ? (userName || resolvedName) : resolvedName);
+  }
+
+  return { state: next, savedNames, changed: savedNames.length > 0 };
 }
 
 export function setWeiboPostGeneratedImage(chatState, { postId = '', mediaIndex = 0, url = '' } = {}) {

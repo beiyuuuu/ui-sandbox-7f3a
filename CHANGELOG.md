@@ -4,6 +4,21 @@
 
 ---
 
+## v0.6.1（2026-12-25）
+**小手机自建 NAI 4.5 / V5 直连出图方案 · 按聊天隔离人物外貌锚点本 · 生图设置界面瘦身**
+
+### 新增
+- **「出图方案」双槽位路由与自建 NAI 4.5 / V5 直连方案库**：将「头像生成」与「配图显影」升级为独立的出图方案选择（`avatarPlanId` / `socialPlanId`，默认 `follow_baibai` 跟随本机柏宝绘，或切换至任意小手机自建直连方案）。支持新建、编辑、复制、删除多套自建方案，涵盖 `nai-diffusion-5-full`、`nai-diffusion-5-full-medium`（自动锁定官方 14 步、`k_euler_ancestral`、`cfg_rescale = 0` 与官方 Heavy UC）、`nai-diffusion-5-curated`、`nai-diffusion-4-5-full`、`nai-diffusion-4-5-curated` 五款模型；方案支持 **直接引用本机柏宝绘画师串（`artistMode: 'baibai_ref'`）** 并自动保存离线快照，运行时优先从本机柏宝绘实时读取，免去重复抄写。
+- **NAI 接入点与本机密钥保险箱**：支持管理 NovelAI 官方站及自定义反向代理站点（`prefs.cameraConfig.naiEndpoints`）；所有 API Key 严格隔离存储于当前浏览器 `localStorage` 独立键 `st_cyber_phone_nai_keys_v1`，绝不写入 `prefs`、`chatState`、导出备份 `.json` 或提示词透视记录。
+- **零依赖 NovelAI V4.5 / V5 直连出图引擎（`generateViaDirectNaiPlan`）**：原生组装 `v4_prompt.caption.char_captions` 与 `characterPrompts` 多角色分栏与 `skip_cfg_above_sigma` 多样性增强，内置零依赖 ZIP（Store / Deflate）解包提取 PNG、按接入点串行防并发队列锁、429 `Retry-After` 退避重试与 `AbortSignal` 取消保护。
+- **按聊天隔离的「人物外貌锚点本 (`chatState.appearances`)」**：按「本机柏宝绘 `STBaiBaiImage.getCharacters()` > 本聊天 `chatState.appearances` > 未建档参考 + `base_appearance:` 建档提示」三级瀑布读取外貌；第一棒预设首次输出 `base_appearance:`（兼容 `lock_appearance:`，无则安全兜底 `char:`）时自动落库至当前聊天（不覆盖柏宝绘已有角色或玩家手动锁定条目），并在相机「头像工坊」人物卡片上展示来源徽标与「外貌 Tag」展开查看/手改/清空功能。
+
+### 修正
+- **界面隐去智绘姬入口（底层代码完整保留）**：在 `src/ui/camera-ui.js` 通过 `SHOW_CHATU8_UI = false` 隐藏智绘姬通道选项、状态条与「导入智绘姬 JSON」按钮，让「生图设置」聚焦于「本机柏宝绘 + 小手机自建 NAI 出图方案」，同时完整保留 `src/core/image-bridge.js` 中的 `chatu8` 底层桥接代码与单测。
+- **100% 锁死第一棒 11 个生图宏契约并加固密钥脱敏**：保持 `media_tagger` 与 `avatar_studio` 全部 11 个宏名不变，`{{cp_img_backend_hint}}` 动态适配直连 NAI 方案；`redactSensitiveText` 与 `redactSecretStrings` 新增拦截 `pst-...` NovelAI 持久密钥前缀。
+
+---
+
 ## v0.6.0（2026-12-25）
 **桌面「相机」全员头像工坊 · Dock「相册」真删盘 · 六大应用配图原地显影 · 双生图插件桥**
 

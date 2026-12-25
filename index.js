@@ -261,6 +261,9 @@ import {
   setChatAvatar,
   removeChatAvatar,
   clearAllChatAvatars,
+  upsertChatAppearance,
+  deleteChatAppearance,
+  applyAutoAppearancesFromParsed,
   setWeiboPostGeneratedImage,
   setWeChatMomentImageUrl,
   setXPostMediaUrl,
@@ -286,6 +289,7 @@ import {
 } from './src/core/prompt-inspector.js';
 import {
   sanitizeCameraConfig,
+  resolveActiveImagePlan,
   probeImageBackendStatus,
   generateImageViaBridge,
   compressGeneratedImageDataUrl,
@@ -5794,9 +5798,32 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onUpsertChatAppearance: ({ key = '', name = '', tag = '', nl = '', source = 'manual' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = upsertChatAppearance(runtimeState.chatState, {
+        key,
+        name,
+        tag,
+        nl,
+        source: source === 'auto' ? 'auto' : 'manual',
+      });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(`已锁定「${name || key}」在本聊天的固定外貌锚点`, 'success');
+      renderAll();
+    },
+
+    onDeleteChatAppearance: ({ key = '', name = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = deleteChatAppearance(runtimeState.chatState, { key, name });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(`已清空「${name || key}」在本聊天的外貌锚点`, 'info');
+      renderAll();
+    },
+
     onDevelopMedia: async (payload = {}) => {
       const context = getHostContext();
       const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+      const activeSocialPlan = resolveActiveImagePlan(camCfg, 'social');
       const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
       runtimeState.imageStatus = imageStatus;
       const chatKey = getChatKey(context);
@@ -5813,6 +5840,7 @@ function createUICallbacks() {
             nl: '',
             negative: String(payload.directNegative || '').trim(),
             characters: [],
+            baseAppearances: [],
           };
         } else {
           const mediaTaggerContext = buildMediaTaggerContext({
@@ -5837,6 +5865,7 @@ function createUICallbacks() {
             },
             imageStatus,
             channel: camCfg.channel,
+            selectedPlan: activeSocialPlan.plan,
             userDirection: payload.userDirection || '',
           });
 
@@ -5868,6 +5897,18 @@ function createUICallbacks() {
             return { ok: false, error: parsed.error || '写词失败：未能解析出 <cp_image_gen> 数据块' };
           }
           genSpec = parsed;
+
+          // Auto-lock newly generated base appearances into chatState.appearances
+          const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
+            baseAppearances: parsed.baseAppearances,
+            characters: parsed.characters,
+            baibaiCharacters: imageStatus.baibaiCharacters,
+            userName: getUserName(context),
+          });
+          if (autoApp.changed) {
+            runtimeState.chatState = autoApp.state;
+            saveChatState(context, runtimeState.chatState);
+          }
         }
 
         const imgRes = await generateImageViaBridge({
@@ -5878,6 +5919,7 @@ function createUICallbacks() {
           characters: genSpec.characters,
           size: genSpec.size,
           cameraConfig: camCfg,
+          selectedPlanId: camCfg.socialPlanId,
           selectedArtistId: camCfg.socialArtistId,
           globalObj: globalThis,
           context,
@@ -6082,6 +6124,20 @@ async function generateSingleAvatarFlow({
       return { ok: false, error: parsed.error || '未能解析出 <cp_avatar_gen> 头像提示词' };
     }
 
+    // Auto-lock newly generated base appearance into chatState.appearances
+    const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
+      baseAppearances: parsed.baseAppearances,
+      characters: parsed.characters,
+      baibaiCharacters: imageStatus.baibaiCharacters,
+      fallbackTargetKey: targetKey,
+      fallbackTargetName: targetName,
+      userName: getUserName(context),
+    });
+    if (autoApp.changed) {
+      runtimeState.chatState = autoApp.state;
+      saveChatState(context, runtimeState.chatState);
+    }
+
     const imgRes = await generateImageViaBridge({
       channel: camCfg.channel,
       prompt: parsed.prompt,
@@ -6090,6 +6146,7 @@ async function generateSingleAvatarFlow({
       characters: parsed.characters,
       size: 'square',
       cameraConfig: camCfg,
+      selectedPlanId: camCfg.avatarPlanId,
       selectedArtistId: camCfg.avatarArtistId,
       globalObj: globalThis,
       context,

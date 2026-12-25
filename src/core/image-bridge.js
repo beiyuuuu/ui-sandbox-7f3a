@@ -19,13 +19,65 @@ export const VALID_AVATAR_STYLE_MODES = new Set(['realistic_vibe', 'portrait_fac
 export const VALID_IMAGE_SIZES = new Set(['square', 'portrait', 'landscape']);
 export const MAX_CUSTOM_ARTIST_PRESETS = 50;
 export const MAX_PHOTOS_PER_CHAT = 300;
+export const MAX_NAI_ENDPOINTS = 20;
+export const MAX_IMAGE_PLANS = 30;
+export const MAX_APPEARANCES_PER_CHAT = 120;
 export const CHATU8_DEFAULT_TIMEOUT_MS = 120000;
+export const NAI_API_KEYS_STORAGE_KEY = 'st_cyber_phone_nai_keys_v1';
+
+export const NAI_DIRECT_MODELS = Object.freeze([
+  { id: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full', shortLabel: 'NAI 5 Full', isV5: true, isMedium: false },
+  { id: 'nai-diffusion-5-full-medium', label: 'NAI Diffusion V5 Full Medium (14步极速)', shortLabel: 'NAI 5 Medium', isV5: true, isMedium: true },
+  { id: 'nai-diffusion-5-curated', label: 'NAI Diffusion V5 Curated', shortLabel: 'NAI 5 Curated', isV5: true, isMedium: false },
+  { id: 'nai-diffusion-4-5-full', label: 'NAI Diffusion 4.5 Full', shortLabel: 'NAI 4.5 Full', isV5: false, isMedium: false },
+  { id: 'nai-diffusion-4-5-curated', label: 'NAI Diffusion 4.5 Curated', shortLabel: 'NAI 4.5 Curated', isV5: false, isMedium: false },
+]);
+export const VALID_NAI_DIRECT_MODELS = new Set(NAI_DIRECT_MODELS.map((m) => m.id));
+
+export const NAI_DIRECT_SAMPLERS = Object.freeze([
+  'k_euler_ancestral',
+  'k_euler',
+  'k_dpmpp_2s_ancestral',
+  'k_dpmpp_2m',
+  'k_dpmpp_2m_sde',
+  'k_dpmpp_sde',
+]);
+export const VALID_NAI_DIRECT_SAMPLERS = new Set(NAI_DIRECT_SAMPLERS);
+
+export const NAI_DIRECT_NOISE_SCHEDULES = Object.freeze([
+  'karras',
+  'native',
+  'exponential',
+  'polyexponential',
+]);
+export const VALID_NAI_DIRECT_NOISE_SCHEDULES = new Set(NAI_DIRECT_NOISE_SCHEDULES);
+export const VALID_PLAN_ARTIST_MODES = new Set(['baibai_ref', 'custom', 'none']);
+
+export const NAI_DEFAULT_QUALITY_TAGS = Object.freeze({
+  'nai-diffusion-5-full': 'very aesthetic, masterpiece, no text',
+  'nai-diffusion-5-full-medium': 'very aesthetic, masterpiece, no text',
+  'nai-diffusion-5-curated': 'very aesthetic, masterpiece, no text',
+  'nai-diffusion-4-5-full': 'location, very aesthetic, masterpiece, no text',
+  'nai-diffusion-4-5-curated': 'location, masterpiece, no text, -0.8::feet::, rating:general',
+});
+
+export const NAI_DEFAULT_UNDESIRED = Object.freeze({
+  'nai-diffusion-5-full': 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page',
+  'nai-diffusion-5-full-medium': 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page',
+  'nai-diffusion-5-curated': 'blurry, lowres, upscaled, artistic error, film grain, scan artifacts, bad anatomy, bad hands, worst quality, bad quality, jpeg artifacts, discordant color palette, retro style, poorly drawn, amateur drawing, bad proportions, bad perspective, multiple views, simple background, flat color, monochrome, sketch, unfinished, text, watermark, logo, signature',
+  'nai-diffusion-4-5-full': 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page',
+  'nai-diffusion-4-5-curated': 'blurry, lowres, upscaled, artistic error, film grain, scan artifacts, bad anatomy, bad hands, worst quality, bad quality, jpeg artifacts, discordant color palette, retro style, poorly drawn, amateur drawing, bad proportions, bad perspective, multiple views, simple background, flat color, monochrome, sketch, unfinished, text, watermark, logo, signature',
+});
+
+export const UNREGISTERED_APPEARANCE_HINT =
+  '[外貌建档状态：该角色尚未建立固定英文外貌锚点。请在本次输出的协议块中附带一行 base_appearance: 角色名 | 永久固定基础外貌英文Tag（性别、发型发色、瞳色、肤色、体型、标志五官特征，不含一次性动作） | 简短英文自然语言外貌，系统将自动为其锁定长相供后续生图复用]';
 
 const SAFE_LOCAL_USER_IMAGE_RE = /^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/;
 const SAFE_HTTP_IMAGE_RE = /^https?:\/\/[^\s"'<>\\()]+$/i;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
 
 let chatu8QueueTail = Promise.resolve();
+const naiEndpointQueueTails = new Map();
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -39,6 +91,7 @@ function clampString(value, maxLen = 200, fallback = '') {
 function redactSecretStrings(text) {
   return String(text || '')
     .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bpst-[A-Za-z0-9_\-]{12,}\b/g, 'pst-[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_\-]{10,}\b/g, 'sk-[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z\-_]{20,}\b/g, 'AIza[REDACTED]')
     .replace(/\b(api[_-]?key|secret[_-]?key|access[_-]?token|password)\s*[:=]\s*["']?[A-Za-z0-9._\-+/=]{8,}["']?/gi, '$1=[REDACTED]');
@@ -118,8 +171,204 @@ export function toDisplayImageUrl(rawPath) {
 }
 
 /* -------------------------------------------------------------------------- *
- * 1. Camera Config & Artist Preset Library (BaiBai Read-Only + Chatu8 Import)
+ * 1. Local NAI API Key Vault, Endpoints, Image Plans & Camera Config
  * -------------------------------------------------------------------------- */
+
+function readNaiKeyVaultMap(storage = globalThis.localStorage) {
+  if (!storage || typeof storage.getItem !== 'function') return {};
+  try {
+    const raw = storage.getItem(NAI_API_KEYS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const ck = clampString(k, 80, '');
+      const cv = typeof v === 'string' ? v.trim().slice(0, 512) : '';
+      if (ck && cv) out[ck] = cv;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getNaiEndpointApiKey(endpointId, storage = globalThis.localStorage) {
+  const id = clampString(String(endpointId || ''), 80, '');
+  if (!id) return '';
+  const map = readNaiKeyVaultMap(storage);
+  return map[id] || '';
+}
+
+export function setNaiEndpointApiKey(endpointId, apiKey, storage = globalThis.localStorage) {
+  const id = clampString(String(endpointId || ''), 80, '');
+  if (!id || !storage || typeof storage.setItem !== 'function') return false;
+  const map = readNaiKeyVaultMap(storage);
+  const cleanKey = typeof apiKey === 'string' ? apiKey.trim().slice(0, 512) : '';
+  if (cleanKey) {
+    map[id] = cleanKey;
+  } else {
+    delete map[id];
+  }
+  try {
+    storage.setItem(NAI_API_KEYS_STORAGE_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function hasNaiEndpointApiKey(endpointId, storage = globalThis.localStorage) {
+  return Boolean(getNaiEndpointApiKey(endpointId, storage));
+}
+
+export function sanitizeNaiEndpointUrl(rawUrl) {
+  const s = clampString(String(rawUrl || ''), 400, '').replace(/\/+$/, '');
+  if (!s || /[\x00-\x1f"'<>\\()]/.test(s)) return '';
+  try {
+    const u = new URL(s);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return '';
+    return s;
+  } catch {
+    return '';
+  }
+}
+
+export function createDefaultNaiEndpoints() {
+  return [
+    {
+      id: 'nai_official',
+      name: 'NovelAI 官方站',
+      url: 'https://image.novelai.net',
+      isOfficial: true,
+    },
+  ];
+}
+
+export function sanitizeNaiEndpoint(raw, fallbackIdx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const id = clampString(String(raw.id || ''), 80, '')
+    || `nai_ep_${Date.now().toString(36)}_${fallbackIdx}`;
+  if (id === 'nai_official') {
+    return {
+      id: 'nai_official',
+      name: clampString(redactSecretStrings(raw.name || 'NovelAI 官方站'), 60, 'NovelAI 官方站') || 'NovelAI 官方站',
+      url: sanitizeNaiEndpointUrl(raw.url) || 'https://image.novelai.net',
+      isOfficial: true,
+    };
+  }
+  const url = sanitizeNaiEndpointUrl(raw.url);
+  if (!url) return null;
+  const name = clampString(redactSecretStrings(raw.name || ''), 60, '') || `自定义反代 ${fallbackIdx + 1}`;
+  return {
+    id,
+    name,
+    url,
+    isOfficial: false,
+  };
+}
+
+function sanitizeNaiSizeString(rawSize, fallback = '1024x1024') {
+  const m = String(rawSize || '').trim().match(/^(\d{2,4})\s*[xX×*]\s*(\d{2,4})$/);
+  if (!m) return fallback;
+  const w = Math.min(2048, Math.max(64, Math.round(Number(m[1]) / 64) * 64));
+  const h = Math.min(2048, Math.max(64, Math.round(Number(m[2]) / 64) * 64));
+  return `${w}x${h}`;
+}
+
+export function parseNaiSizeString(sizeStr, fallback = '1024x1024') {
+  const clean = sanitizeNaiSizeString(sizeStr, fallback);
+  const [wStr, hStr] = clean.split('x');
+  return { width: Number(wStr) || 1024, height: Number(hStr) || 1024 };
+}
+
+function clampFloat(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function clampIntLocal(value, min, max, fallback) {
+  return Math.round(clampFloat(value, min, max, fallback));
+}
+
+function sanitizeBaiBaiArtistSnapshot(raw) {
+  if (!isPlainObject(raw)) {
+    return { name: '', prompt: '', quality: '', negative: '' };
+  }
+  return {
+    name: clampString(redactSecretStrings(raw.name || ''), 80, ''),
+    prompt: clampString(redactSecretStrings(raw.prompt || ''), 2000, ''),
+    quality: clampString(redactSecretStrings(raw.quality || ''), 1000, ''),
+    negative: clampString(redactSecretStrings(raw.negative || ''), 2000, ''),
+  };
+}
+
+export function createDefaultImagePlan(overrides = {}) {
+  const base = {
+    id: `cp_plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: '自建 NAI 方案',
+    endpointId: 'nai_official',
+    model: 'nai-diffusion-4-5-full',
+    artistMode: 'baibai_ref',
+    baibaiArtistId: '',
+    baibaiArtistSnapshot: { name: '', prompt: '', quality: '', negative: '' },
+    customArtistPrompt: '',
+    customQuality: '',
+    customNegative: '',
+    sampler: 'k_euler_ancestral',
+    noiseSchedule: 'karras',
+    steps: 28,
+    scale: 5.5,
+    cfgRescale: 0,
+    varietyBoost: false,
+    squareSize: '1024x1024',
+    portraitSize: '832x1216',
+    landscapeSize: '1216x832',
+  };
+  return sanitizeImagePlan({ ...base, ...(isPlainObject(overrides) ? overrides : {}) }, 0) || base;
+}
+
+export function sanitizeImagePlan(raw, fallbackIdx = 0, validEndpointIds = null) {
+  if (!isPlainObject(raw)) return null;
+  const rawId = clampString(String(raw.id || ''), 80, '');
+  const id = (rawId && rawId !== 'follow_baibai')
+    ? rawId
+    : `cp_plan_${Date.now().toString(36)}_${fallbackIdx}_${Math.random().toString(36).slice(2, 5)}`;
+  const name = clampString(redactSecretStrings(raw.name || ''), 80, '') || `自建方案 ${fallbackIdx + 1}`;
+  let endpointId = clampString(String(raw.endpointId || 'nai_official'), 80, 'nai_official') || 'nai_official';
+  if (validEndpointIds instanceof Set && validEndpointIds.size > 0 && !validEndpointIds.has(endpointId)) {
+    endpointId = 'nai_official';
+  }
+  const model = VALID_NAI_DIRECT_MODELS.has(raw.model) ? raw.model : 'nai-diffusion-4-5-full';
+  const artistMode = VALID_PLAN_ARTIST_MODES.has(raw.artistMode) ? raw.artistMode : 'baibai_ref';
+  const sampler = VALID_NAI_DIRECT_SAMPLERS.has(raw.sampler) ? raw.sampler : 'k_euler_ancestral';
+  const noiseSchedule = VALID_NAI_DIRECT_NOISE_SCHEDULES.has(raw.noiseSchedule) ? raw.noiseSchedule : 'karras';
+  const steps = clampIntLocal(raw.steps, 1, 50, 28);
+  const scale = Math.round(clampFloat(raw.scale, 1, 10, 5.5) * 10) / 10;
+  const cfgRescale = Math.round(clampFloat(raw.cfgRescale, 0, 1, 0) * 100) / 100;
+  return {
+    id,
+    name,
+    endpointId,
+    model,
+    artistMode,
+    baibaiArtistId: clampString(String(raw.baibaiArtistId || ''), 80, ''),
+    baibaiArtistSnapshot: sanitizeBaiBaiArtistSnapshot(raw.baibaiArtistSnapshot),
+    customArtistPrompt: clampString(redactSecretStrings(raw.customArtistPrompt || ''), 2000, ''),
+    customQuality: clampString(redactSecretStrings(raw.customQuality || ''), 1000, ''),
+    customNegative: clampString(redactSecretStrings(raw.customNegative || ''), 2000, ''),
+    sampler,
+    noiseSchedule,
+    steps,
+    scale,
+    cfgRescale,
+    varietyBoost: Boolean(raw.varietyBoost),
+    squareSize: sanitizeNaiSizeString(raw.squareSize, '1024x1024'),
+    portraitSize: sanitizeNaiSizeString(raw.portraitSize, '832x1216'),
+    landscapeSize: sanitizeNaiSizeString(raw.landscapeSize, '1216x832'),
+  };
+}
 
 export function sanitizeArtistPresetItem(raw, fallbackIdx = 0, defaultSource = 'custom') {
   if (!isPlainObject(raw)) return null;
@@ -152,6 +401,10 @@ export function createDefaultCameraConfig() {
     channel: 'baibai',
     compressionMode: 'webp_light',
     avatarStyleMode: 'realistic_vibe',
+    avatarPlanId: 'follow_baibai',
+    socialPlanId: 'follow_baibai',
+    naiEndpoints: createDefaultNaiEndpoints(),
+    plans: [],
     avatarArtistId: 'follow_plugin',
     socialArtistId: 'follow_plugin',
     customArtistPresets: [],
@@ -161,6 +414,34 @@ export function createDefaultCameraConfig() {
 export function sanitizeCameraConfig(raw) {
   const defaults = createDefaultCameraConfig();
   if (!isPlainObject(raw)) return defaults;
+
+  // 1. NAI Endpoints (always ensure official endpoint is first; zero API keys allowed here)
+  const rawEps = Array.isArray(raw.naiEndpoints) ? raw.naiEndpoints : [];
+  const endpoints = [];
+  const seenEpIds = new Set();
+  const rawOfficial = rawEps.find((e) => isPlainObject(e) && e.id === 'nai_official');
+  const officialEp = sanitizeNaiEndpoint(rawOfficial || defaults.naiEndpoints[0], 0);
+  endpoints.push(officialEp);
+  seenEpIds.add(officialEp.id);
+  for (let i = 0; i < rawEps.length && endpoints.length < MAX_NAI_ENDPOINTS; i += 1) {
+    const ep = sanitizeNaiEndpoint(rawEps[i], i);
+    if (!ep || seenEpIds.has(ep.id)) continue;
+    seenEpIds.add(ep.id);
+    endpoints.push(ep);
+  }
+
+  // 2. Self-built Image Plans
+  const rawPlans = Array.isArray(raw.plans) ? raw.plans : [];
+  const plans = [];
+  const seenPlanIds = new Set();
+  for (let i = 0; i < rawPlans.length && plans.length < MAX_IMAGE_PLANS; i += 1) {
+    const plan = sanitizeImagePlan(rawPlans[i], i, seenEpIds);
+    if (!plan || seenPlanIds.has(plan.id)) continue;
+    seenPlanIds.add(plan.id);
+    plans.push(plan);
+  }
+
+  // 3. Legacy custom artist presets (preserved for backwards compatibility & custom-mode quick fill)
   const rawList = Array.isArray(raw.customArtistPresets) ? raw.customArtistPresets : [];
   const customArtistPresets = [];
   const seenIds = new Set();
@@ -170,14 +451,159 @@ export function sanitizeCameraConfig(raw) {
     seenIds.add(item.id);
     customArtistPresets.push(item);
   }
+
+  const rawAvPlan = clampString(String(raw.avatarPlanId || 'follow_baibai'), 80, 'follow_baibai') || 'follow_baibai';
+  const rawSocPlan = clampString(String(raw.socialPlanId || 'follow_baibai'), 80, 'follow_baibai') || 'follow_baibai';
+  const avatarPlanId = (rawAvPlan === 'follow_baibai' || seenPlanIds.has(rawAvPlan)) ? rawAvPlan : 'follow_baibai';
+  const socialPlanId = (rawSocPlan === 'follow_baibai' || seenPlanIds.has(rawSocPlan)) ? rawSocPlan : 'follow_baibai';
+
   return {
     channel: VALID_IMAGE_CHANNELS.has(raw.channel) ? raw.channel : defaults.channel,
     compressionMode: VALID_COMPRESSION_MODES.has(raw.compressionMode) ? raw.compressionMode : defaults.compressionMode,
     avatarStyleMode: VALID_AVATAR_STYLE_MODES.has(raw.avatarStyleMode) ? raw.avatarStyleMode : defaults.avatarStyleMode,
+    avatarPlanId,
+    socialPlanId,
+    naiEndpoints: endpoints,
+    plans,
     avatarArtistId: clampString(raw.avatarArtistId, 100, 'follow_plugin') || 'follow_plugin',
     socialArtistId: clampString(raw.socialArtistId, 100, 'follow_plugin') || 'follow_plugin',
     customArtistPresets,
   };
+}
+
+export function resolveActiveImagePlan(cameraConfig, slot = 'social') {
+  const cfg = sanitizeCameraConfig(cameraConfig);
+  const planId = slot === 'avatar' ? cfg.avatarPlanId : cfg.socialPlanId;
+  if (!planId || planId === 'follow_baibai') {
+    return { mode: 'follow_baibai', planId: 'follow_baibai', plan: null, endpoint: null };
+  }
+  const plan = cfg.plans.find((p) => p.id === planId) || null;
+  if (!plan) {
+    return { mode: 'follow_baibai', planId: 'follow_baibai', plan: null, endpoint: null };
+  }
+  const endpoint = cfg.naiEndpoints.find((ep) => ep.id === plan.endpointId) || cfg.naiEndpoints[0] || createDefaultNaiEndpoints()[0];
+  return { mode: 'direct_nai', planId: plan.id, plan, endpoint };
+}
+
+export function resolvePlanArtistTerms(plan, baibaiArtistLib = null) {
+  if (!isPlainObject(plan) || plan.artistMode === 'none') {
+    return { name: '不加画师串', prompt: '', quality: '', negative: '', usedSnapshot: false, source: 'none' };
+  }
+  if (plan.artistMode === 'custom') {
+    return {
+      name: '自定义画师串',
+      prompt: String(plan.customArtistPrompt || '').trim(),
+      quality: String(plan.customQuality || '').trim(),
+      negative: String(plan.customNegative || '').trim(),
+      usedSnapshot: false,
+      source: 'custom',
+    };
+  }
+  // artistMode === 'baibai_ref': prefer live BaiBai artist preset by ID, fallback to saved snapshot
+  const liveList = Array.isArray(baibaiArtistLib?.artistPresets) ? baibaiArtistLib.artistPresets : [];
+  const refId = String(plan.baibaiArtistId || '').trim();
+  const liveHit = refId ? liveList.find((a) => a && a.id === refId) : null;
+  if (liveHit) {
+    return {
+      name: liveHit.name || '柏宝绘画师串',
+      prompt: String(liveHit.prompt || '').trim(),
+      quality: String(liveHit.quality || '').trim(),
+      negative: String(liveHit.negative || '').trim(),
+      usedSnapshot: false,
+      source: 'baibai_live',
+    };
+  }
+  const snap = isPlainObject(plan.baibaiArtistSnapshot) ? plan.baibaiArtistSnapshot : {};
+  return {
+    name: snap.name || (refId ? '柏宝绘画师串（快照）' : '未选画师串'),
+    prompt: String(snap.prompt || '').trim(),
+    quality: String(snap.quality || '').trim(),
+    negative: String(snap.negative || '').trim(),
+    usedSnapshot: Boolean(snap.prompt || snap.quality || snap.negative || snap.name),
+    source: 'baibai_snapshot',
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * 1b. Chat-Scoped Appearance Anchor Book Helpers
+ * -------------------------------------------------------------------------- */
+
+export function normalizeAppearanceKey(rawKey) {
+  let s = clampString(String(rawKey || ''), 100, '').replace(/\s+/g, ' ').toLowerCase();
+  if (!s) return '';
+  if (s === '__self__') return '__self__';
+  if (s === '__weibo_alt__' || s === '__x_priv__' || s === '__forum_self__' || s === '__live_self__') {
+    return '';
+  }
+  if (s.startsWith('name:') || s.startsWith('char:')) {
+    s = s.slice(s.indexOf(':') + 1).trim();
+  }
+  return s.slice(0, 80);
+}
+
+export function sanitizeChatAppearancesMap(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= MAX_APPEARANCES_PER_CHAT) break;
+    if (!isPlainObject(v)) continue;
+    const cleanKey = normalizeAppearanceKey(k || v.name || '');
+    if (!cleanKey) continue;
+    const tag = clampString(redactSecretStrings(v.tag || ''), 1500, '');
+    const nl = clampString(redactSecretStrings(v.nl || ''), 1500, '');
+    if (!tag && !nl) continue;
+    const name = clampString(redactSecretStrings(v.name || ''), 80, '') || (cleanKey === '__self__' ? '玩家' : cleanKey);
+    const source = v.source === 'auto' ? 'auto' : 'manual';
+    const updatedAt = Number.isFinite(Number(v.updatedAt)) && Number(v.updatedAt) > 0
+      ? Math.round(Number(v.updatedAt))
+      : 0;
+    out[cleanKey] = { name, tag, nl, source, updatedAt };
+    count += 1;
+  }
+  return out;
+}
+
+export function findChatAppearanceEntry(appearancesMap, nameCandidates = [], { isSelf = false, userName = '' } = {}) {
+  if (!isPlainObject(appearancesMap)) return null;
+  const cands = [];
+  const pushCand = (raw) => {
+    const ck = normalizeAppearanceKey(raw);
+    if (ck && !cands.includes(ck)) cands.push(ck);
+  };
+  if (isSelf) {
+    pushCand('__self__');
+    if (userName) pushCand(userName);
+  }
+  const rawList = Array.isArray(nameCandidates) ? nameCandidates : [nameCandidates];
+  const userNorm = userName ? normalizeAppearanceKey(userName) : '';
+  for (const item of rawList) {
+    const ck = normalizeAppearanceKey(item);
+    if (ck) {
+      pushCand(ck);
+      if (userNorm && ck === userNorm) pushCand('__self__');
+    }
+  }
+  if (cands.length === 0) return null;
+
+  // 1. Direct normalized key match
+  for (const ck of cands) {
+    const entry = appearancesMap[ck];
+    if (isPlainObject(entry) && (entry.tag || entry.nl)) {
+      return { key: ck, entry };
+    }
+  }
+  // 2. Match against stored entry.name
+  const entries = Object.entries(appearancesMap);
+  for (const ck of cands) {
+    if (ck === '__self__') continue;
+    for (const [k, entry] of entries) {
+      if (!isPlainObject(entry) || (!entry.tag && !entry.nl)) continue;
+      const en = normalizeAppearanceKey(entry.name || '');
+      if (en && en === ck) return { key: k, entry };
+    }
+  }
+  return null;
 }
 
 /**
@@ -555,8 +981,606 @@ function runChatu8Serialized(taskFn) {
   return next;
 }
 
+/* -------------------------------------------------------------------------- *
+ * 1c. Direct NovelAI V4.5 / V5 Generation Engine & Zero-Dep ZIP PNG Unpacker
+ * -------------------------------------------------------------------------- */
+
+function runNaiEndpointSerialized(endpointId, taskFn) {
+  const key = String(endpointId || 'nai_official');
+  const prev = naiEndpointQueueTails.get(key) || Promise.resolve();
+  const next = prev.then(taskFn, taskFn);
+  naiEndpointQueueTails.set(key, next.catch(() => {}));
+  return next;
+}
+
+export function normalizeNaiGenerateUrl(rawUrl) {
+  const clean = sanitizeNaiEndpointUrl(rawUrl) || 'https://image.novelai.net';
+  if (/\/ai\/generate-image$/i.test(clean)) return clean;
+  if (/\/ai$/i.test(clean)) return `${clean}/generate-image`;
+  return `${clean}/ai/generate-image`;
+}
+
+function trimPromptSegment(text) {
+  return String(text || '').trim().replace(/^,\s*|,\s*$/g, '').trim();
+}
+
+function dedupeJoinCommaParts(parts) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of parts) {
+    const seg = trimPromptSegment(raw);
+    if (!seg) continue;
+    const norm = normalizePromptCompare(seg);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(seg);
+  }
+  return out.join(', ');
+}
+
+export function buildDirectNaiRequestPayload({
+  plan = null,
+  prompt = '',
+  nl = '',
+  negative = '',
+  characters = [],
+  size = 'square',
+  seed = undefined,
+  baibaiArtistLib = null,
+} = {}) {
+  const safePlan = sanitizeImagePlan(plan || createDefaultImagePlan(), 0) || createDefaultImagePlan();
+  const model = VALID_NAI_DIRECT_MODELS.has(safePlan.model) ? safePlan.model : 'nai-diffusion-4-5-full';
+  const isV5Medium = model === 'nai-diffusion-5-full-medium';
+  const safeSizeKey = VALID_IMAGE_SIZES.has(size) ? size : 'square';
+  const rawSizeStr = safeSizeKey === 'portrait'
+    ? safePlan.portraitSize
+    : (safeSizeKey === 'landscape' ? safePlan.landscapeSize : safePlan.squareSize);
+  const defaultSizeStr = safeSizeKey === 'portrait'
+    ? '832x1216'
+    : (safeSizeKey === 'landscape' ? '1216x832' : '1024x1024');
+  const { width, height } = parseNaiSizeString(rawSizeStr, defaultSizeStr);
+
+  const artistTerms = resolvePlanArtistTerms(safePlan, baibaiArtistLib);
+  const defaultQuality = NAI_DEFAULT_QUALITY_TAGS[model] || NAI_DEFAULT_QUALITY_TAGS['nai-diffusion-4-5-full'];
+  const defaultUndesired = NAI_DEFAULT_UNDESIRED[model] || NAI_DEFAULT_UNDESIRED['nai-diffusion-4-5-full'];
+
+  const effectiveQuality = trimPromptSegment(artistTerms.quality) || defaultQuality;
+  const baseCaption = dedupeJoinCommaParts([
+    artistTerms.prompt,
+    prompt,
+    nl,
+    effectiveQuality,
+  ]);
+
+  const effectiveSteps = isV5Medium ? 14 : clampIntLocal(safePlan.steps, 1, 50, 28);
+  const effectiveSampler = isV5Medium ? 'k_euler_ancestral' : safePlan.sampler;
+  const effectiveCfgRescale = isV5Medium ? 0 : safePlan.cfgRescale;
+  const effectiveScale = safePlan.scale;
+  const effectiveNoiseSchedule = safePlan.noiseSchedule;
+
+  const finalNegative = isV5Medium
+    ? defaultUndesired
+    : dedupeJoinCommaParts([defaultUndesired, artistTerms.negative, negative]);
+
+  const cleanChars = (Array.isArray(characters) ? characters : [])
+    .filter((c) => isPlainObject(c) && (clampString(c.tag, 1200, '') || clampString(c.nl, 1200, '')))
+    .slice(0, 3)
+    .map((c) => ({
+      name: clampString(c.name, 80, ''),
+      tag: clampString(c.tag, 1200, ''),
+      nl: clampString(c.nl, 1200, ''),
+    }));
+
+  const charCaptions = cleanChars.map((c) => ({
+    char_caption: dedupeJoinCommaParts([c.tag, c.nl]),
+    centers: [{ x: 0.5, y: 0.5 }],
+  }));
+  const charNegCaptions = cleanChars.map(() => ({
+    char_caption: '',
+    centers: [{ x: 0.5, y: 0.5 }],
+  }));
+  const characterPrompts = cleanChars.map((c) => ({
+    prompt: dedupeJoinCommaParts([c.tag, c.nl]),
+    uc: '',
+    center: { x: 0.5, y: 0.5 },
+    enabled: true,
+  }));
+
+  const skipCfgAboveSigma = safePlan.varietyBoost
+    ? Math.round(58 * Math.sqrt((width * height) / 1011712) * 100) / 100
+    : null;
+
+  const effectiveSeed = (seed !== undefined && seed !== null && Number.isFinite(Number(seed)))
+    ? Math.max(0, Math.floor(Number(seed)))
+    : Math.floor(Math.random() * 4294967295);
+
+  const payload = {
+    input: baseCaption,
+    model,
+    action: 'generate',
+    parameters: {
+      params_version: 3,
+      width,
+      height,
+      scale: effectiveScale,
+      sampler: effectiveSampler,
+      steps: effectiveSteps,
+      n_samples: 1,
+      ucPreset: 0,
+      qualityToggle: false,
+      autoSmea: false,
+      dynamic_thresholding: false,
+      controlnet_strength: 1,
+      legacy: false,
+      add_original_image: true,
+      cfg_rescale: effectiveCfgRescale,
+      noise_schedule: effectiveNoiseSchedule,
+      legacy_v3_extend: false,
+      skip_cfg_above_sigma: skipCfgAboveSigma,
+      use_coords: false,
+      legacy_uc: false,
+      normalize_reference_strength_multiple: true,
+      inpaintImg2ImgStrength: 1,
+      seed: effectiveSeed,
+      characterPrompts,
+      v4_prompt: {
+        caption: {
+          base_caption: baseCaption,
+          char_captions: charCaptions,
+        },
+        use_coords: false,
+        use_order: true,
+      },
+      v4_negative_prompt: {
+        caption: {
+          base_caption: finalNegative,
+          char_captions: charNegCaptions,
+        },
+        legacy_uc: false,
+      },
+      negative_prompt: finalNegative,
+      deliberate_euler_ancestral_bug: false,
+      prefer_brownian: true,
+    },
+  };
+
+  return {
+    payload,
+    model,
+    width,
+    height,
+    seed: effectiveSeed,
+    baseCaption,
+    finalNegative,
+    artistTerms,
+    charactersApplied: cleanChars.length,
+    isV5Medium,
+  };
+}
+
+function uint8ArrayToBase64(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return '';
+  if (typeof globalThis.Buffer === 'function') {
+    return globalThis.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return globalThis.btoa(binary);
+}
+
+function detectImageBytesFormat(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 12) return '';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
+    return 'png';
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+    return 'jpeg';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'webp';
+  }
+  return '';
+}
+
+function readUint16LE(view, offset) {
+  return view.getUint16(offset, true);
+}
+
+function readUint32LE(view, offset) {
+  return view.getUint32(offset, true);
+}
+
+function decodeAsciiName(bytes, start, length) {
+  let out = '';
+  const end = Math.min(bytes.length, start + length);
+  for (let i = start; i < end; i += 1) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+async function inflateRawBytes(compSlice) {
+  if (typeof globalThis.DecompressionStream === 'function') {
+    const ds = new globalThis.DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    const writePromise = writer.write(compSlice).then(() => writer.close());
+    const reader = ds.readable.getReader();
+    const chunks = [];
+    let totalLen = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          totalLen += value.byteLength;
+        }
+      }
+      await writePromise;
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+    const merged = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const c of chunks) {
+      merged.set(c, pos);
+      pos += c.byteLength;
+    }
+    return merged;
+  }
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    const modName = 'node:' + 'zlib';
+    const zlib = await import(modName);
+    const out = zlib.inflateRawSync(compSlice);
+    return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+  }
+  throw new Error('当前运行环境不支持 Deflate 解压（缺少 DecompressionStream）');
+}
+
+function locateZipImageEntry(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const len = bytes.length;
+  const entries = [];
+
+  // 1. Try End of Central Directory (EOCD: 0x06054b50) for reliable compressed sizes (handles bit-3 streaming zips)
+  let eocdOffset = -1;
+  const minEocd = Math.max(0, len - 65557);
+  for (let i = len - 22; i >= minEocd; i -= 1) {
+    if (
+      bytes[i] === 0x50 && bytes[i + 1] === 0x4B
+      && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0 && eocdOffset + 22 <= len) {
+    const cdCount = readUint16LE(view, eocdOffset + 10);
+    const cdSize = readUint32LE(view, eocdOffset + 12);
+    const cdOffset = readUint32LE(view, eocdOffset + 16);
+    if (cdOffset + cdSize <= len) {
+      let ptr = cdOffset;
+      for (let idx = 0; idx < cdCount && ptr + 46 <= cdOffset + cdSize; idx += 1) {
+        if (readUint32LE(view, ptr) !== 0x02014b50) break;
+        const method = readUint16LE(view, ptr + 10);
+        const compSize = readUint32LE(view, ptr + 20);
+        const nameLen = readUint16LE(view, ptr + 28);
+        const extraLen = readUint16LE(view, ptr + 30);
+        const commentLen = readUint16LE(view, ptr + 32);
+        const localOffset = readUint32LE(view, ptr + 42);
+        const name = decodeAsciiName(bytes, ptr + 46, nameLen);
+        ptr += 46 + nameLen + extraLen + commentLen;
+        if (name.endsWith('/') || localOffset + 30 > len) continue;
+        if (readUint32LE(view, localOffset) !== 0x04034b50) continue;
+        const localNameLen = readUint16LE(view, localOffset + 26);
+        const localExtraLen = readUint16LE(view, localOffset + 28);
+        const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+        if (dataStart + compSize <= len) {
+          entries.push({ name, method, dataStart, compSize });
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: walk Local File Headers (0x04034b50) sequentially
+  if (entries.length === 0) {
+    let ptr = 0;
+    while (ptr + 30 <= len && readUint32LE(view, ptr) === 0x04034b50) {
+      const method = readUint16LE(view, ptr + 8);
+      const compSize = readUint32LE(view, ptr + 18);
+      const nameLen = readUint16LE(view, ptr + 26);
+      const extraLen = readUint16LE(view, ptr + 28);
+      const name = decodeAsciiName(bytes, ptr + 30, nameLen);
+      const dataStart = ptr + 30 + nameLen + extraLen;
+      if (dataStart + compSize > len || compSize === 0) break;
+      if (!name.endsWith('/')) {
+        entries.push({ name, method, dataStart, compSize });
+      }
+      ptr = dataStart + compSize;
+    }
+  }
+
+  if (entries.length === 0) return null;
+  const pngEntry = entries.find((e) => /\.png$/i.test(e.name));
+  return pngEntry || entries.find((e) => /\.(webp|jpe?g)$/i.test(e.name)) || entries[0];
+}
+
 /**
- * Invokes the selected image generation channel (BaiBai-Image or Chatu8).
+ * Extracts a PNG/JPEG/WebP DataURL from NovelAI `/ai/generate-image` response bytes.
+ * Supports:
+ *   - Direct PNG/JPEG/WebP binary
+ *   - ZIP archive containing PNG (both Store=0 and Deflate=8, zero npm deps)
+ *   - Reverse-proxy JSON response `{ dataUrl | image | imageData | url }`
+ */
+export async function extractPngDataUrlFromNaiBytes(rawInput, contentType = '') {
+  const bytes = rawInput instanceof Uint8Array
+    ? rawInput
+    : (rawInput instanceof ArrayBuffer ? new Uint8Array(rawInput) : new Uint8Array(0));
+  if (bytes.length === 0) {
+    throw new Error('NovelAI 返回了空的响应数据');
+  }
+
+  // 1. Direct raster image bytes
+  const directFmt = detectImageBytesFormat(bytes);
+  if (directFmt) {
+    const b64 = uint8ArrayToBase64(bytes);
+    return {
+      dataUrl: `data:image/${directFmt};base64,${b64}`,
+      format: directFmt === 'jpeg' ? 'jpg' : directFmt,
+    };
+  }
+
+  // 2. JSON proxy wrapper
+  const ctLower = String(contentType || '').toLowerCase();
+  if (ctLower.includes('application/json') || bytes[0] === 0x7B) {
+    const text = new TextDecoder('utf-8').decode(bytes);
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    if (isPlainObject(json)) {
+      const candidate = json.dataUrl
+        || json.image
+        || json.imageData
+        || json.url
+        || json.data?.[0]?.b64_json
+        || '';
+      const normalized = normalizeReturnedDataUrl(candidate, json.format || 'png');
+      if (normalized) {
+        const fmtMatch = normalized.match(/^data:image\/(png|jpeg|jpg|webp|gif);/i);
+        return {
+          dataUrl: normalized,
+          format: fmtMatch ? fmtMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'png',
+        };
+      }
+      if (json.message || json.error) {
+        throw new Error(redactSecretStrings(String(json.message || json.error)));
+      }
+    }
+  }
+
+  // 3. ZIP archive (PK\x03\x04)
+  if (bytes.length >= 30 && bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    const entry = locateZipImageEntry(bytes);
+    if (!entry) {
+      throw new Error('未能从 NovelAI 返回的 ZIP 压缩包中定位到图像条目');
+    }
+    const compSlice = bytes.subarray(entry.dataStart, entry.dataStart + entry.compSize);
+    let imageBytes;
+    if (entry.method === 0) {
+      imageBytes = compSlice;
+    } else if (entry.method === 8) {
+      imageBytes = await inflateRawBytes(compSlice);
+    } else {
+      throw new Error(`不支持的 ZIP 压缩方式（method=${entry.method}）`);
+    }
+    const fmt = detectImageBytesFormat(imageBytes) || 'png';
+    const b64 = uint8ArrayToBase64(imageBytes);
+    return {
+      dataUrl: `data:image/${fmt};base64,${b64}`,
+      format: fmt === 'jpeg' ? 'jpg' : fmt,
+    };
+  }
+
+  throw new Error('NovelAI 返回了无法识别的响应格式（非 ZIP / PNG / JSON）');
+}
+
+function sleepWithAbort(ms, signal) {
+  const delayMs = Math.max(0, Number(ms) || 0);
+  if (signal?.aborted) {
+    return Promise.reject(new Error('生图请求已取消'));
+  }
+  if (delayMs === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('生图请求已取消'));
+    };
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, delayMs);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function parseRetryAfterMs(headerVal, fallbackMs) {
+  if (!headerVal) return fallbackMs;
+  const s = String(headerVal).trim();
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return Math.min(30000, Math.max(200, Math.round(Number(s) * 1000)));
+  }
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) {
+    return Math.min(30000, Math.max(200, ts - Date.now()));
+  }
+  return fallbackMs;
+}
+
+/**
+ * Direct NovelAI V4.5 / V5 image generation engine executed by Cyber Phone itself.
+ * Includes per-endpoint serial concurrency lock, 429 Retry-After backoff, AbortSignal,
+ * official V5 Medium 14-step rule lock, and zero-dependency ZIP PNG unpacking.
+ */
+export async function generateViaDirectNaiPlan({
+  plan = null,
+  endpoint = null,
+  apiKey = '',
+  prompt = '',
+  nl = '',
+  negative = '',
+  characters = [],
+  size = 'square',
+  seed = undefined,
+  baibaiArtistLib = null,
+  storage = globalThis.localStorage,
+  fetchImpl = globalThis.fetch,
+  signal = undefined,
+  onProgress = undefined,
+  maxRetries = 3,
+  retryBaseDelayMs = 1500,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('当前环境缺少 fetch 接口，无法直连 NovelAI');
+  }
+  const safePlan = sanitizeImagePlan(plan || createDefaultImagePlan(), 0) || createDefaultImagePlan();
+  const safeEndpoint = sanitizeNaiEndpoint(endpoint || createDefaultNaiEndpoints()[0], 0) || createDefaultNaiEndpoints()[0];
+  const resolvedKey = String(apiKey || getNaiEndpointApiKey(safeEndpoint.id, storage) || '').trim();
+  if (!resolvedKey) {
+    throw new Error(`未配置接入点「${safeEndpoint.name}」的 NovelAI API Key，请先在「相机 → 生图设置 → 接入点与密钥」中填写。`);
+  }
+
+  const targetUrl = normalizeNaiGenerateUrl(safeEndpoint.url);
+  const built = buildDirectNaiRequestPayload({
+    plan: safePlan,
+    prompt,
+    nl,
+    negative,
+    characters,
+    size,
+    seed,
+    baibaiArtistLib,
+  });
+
+  return runNaiEndpointSerialized(safeEndpoint.id, async () => {
+    if (signal?.aborted) {
+      throw new Error('生图请求已取消');
+    }
+
+    const totalAttempts = Math.max(1, Math.min(5, (Number(maxRetries) || 0) + 1));
+    for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+      if (signal?.aborted) {
+        throw new Error('生图请求已取消');
+      }
+      if (typeof onProgress === 'function') {
+        try {
+          onProgress({
+            stage: 'nai_direct',
+            attempt: attempt + 1,
+            message: attempt > 0
+              ? `触发限流重试（第 ${attempt + 1}/${totalAttempts} 次）…`
+              : `正在直连 ${safeEndpoint.name} (${built.model}) 生图…`,
+          });
+        } catch { /* ignore */ }
+      }
+
+      let resp;
+      try {
+        resp = await fetchImpl(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${resolvedKey}`,
+            'Accept': 'application/x-zip-compressed, application/zip, image/png, application/json, */*',
+          },
+          body: JSON.stringify(built.payload),
+          signal,
+        });
+      } catch (err) {
+        if (signal?.aborted || err?.name === 'AbortError') {
+          throw new Error('生图请求已取消');
+        }
+        throw new Error(`直连 ${safeEndpoint.name} 请求失败：${redactSecretStrings(err instanceof Error ? err.message : String(err))}`);
+      }
+
+      if (resp.status === 429 && attempt < totalAttempts - 1) {
+        const retryHdr = resp.headers && typeof resp.headers.get === 'function'
+          ? resp.headers.get('retry-after')
+          : '';
+        const waitMs = parseRetryAfterMs(retryHdr, retryBaseDelayMs * (attempt + 1));
+        await sleepWithAbort(waitMs, signal);
+        continue;
+      }
+
+      if (!resp.ok) {
+        let errDetail = '';
+        try {
+          const rawErr = await resp.text();
+          errDetail = redactSecretStrings(rawErr).slice(0, 240);
+        } catch {
+          errDetail = '';
+        }
+        if (resp.status === 401) {
+          throw new Error(`NovelAI API Key 无效或已过期 (HTTP 401)${errDetail ? `：${errDetail}` : ''}`);
+        }
+        if (resp.status === 402) {
+          throw new Error(`NovelAI Anlas 余额不足或订阅受限 (HTTP 402)${errDetail ? `：${errDetail}` : ''}`);
+        }
+        if (resp.status === 429) {
+          throw new Error(`NovelAI 请求过于频繁 (HTTP 429)，请稍后再试`);
+        }
+        throw new Error(`NovelAI 直连生图失败 (HTTP ${resp.status})${errDetail ? `：${errDetail}` : ''}`);
+      }
+
+      const buf = await resp.arrayBuffer();
+      const ct = resp.headers && typeof resp.headers.get === 'function'
+        ? (resp.headers.get('content-type') || '')
+        : '';
+      const unpacked = await extractPngDataUrlFromNaiBytes(new Uint8Array(buf), ct);
+
+      const artistLabel = safePlan.artistMode === 'none'
+        ? `${safePlan.name}（无画师串）`
+        : `${safePlan.name} · ${built.artistTerms.name}`;
+
+      return {
+        dataUrl: unpacked.dataUrl,
+        format: unpacked.format || 'png',
+        seed: built.seed,
+        backend: `direct_nai (${built.model})`,
+        model: built.model,
+        planId: safePlan.id,
+        planName: safePlan.name,
+        charactersApplied: built.charactersApplied,
+        finalPrompt: built.baseCaption,
+        finalNl: String(nl || '').trim(),
+        finalNegative: built.finalNegative,
+        artistName: artistLabel,
+        artistSkippedDuplicate: false,
+      };
+    }
+    throw new Error('NovelAI 直连生图失败（已达最大重试次数）');
+  });
+}
+
+/**
+ * Invokes the selected image generation channel (Self-built Direct NAI Plan, BaiBai-Image, or Chatu8).
  * Always passes `save: false` to BaiBai so Cyber Phone controls compression and disk path for clean Photos deletion.
  */
 export async function generateImageViaBridge({
@@ -568,13 +1592,44 @@ export async function generateImageViaBridge({
   size = 'square',
   seed = undefined,
   cameraConfig = null,
+  selectedPlanId = '',
   selectedArtistId = 'follow_plugin',
   globalObj = globalThis,
   context = null,
+  storage = globalThis.localStorage,
+  fetchImpl = globalThis.fetch,
   signal = undefined,
   onProgress = undefined,
   timeoutMs = CHATU8_DEFAULT_TIMEOUT_MS,
 } = {}) {
+  const baibaiArtistLib = readBaiBaiArtistLibrary(context);
+
+  // 0. If a self-built direct NAI plan is explicitly selected, execute direct NAI engine
+  if (selectedPlanId && selectedPlanId !== 'follow_baibai' && cameraConfig) {
+    const safeCfg = sanitizeCameraConfig(cameraConfig);
+    const directPlan = safeCfg.plans.find((p) => p.id === selectedPlanId) || null;
+    if (directPlan) {
+      const endpoint = safeCfg.naiEndpoints.find((e) => e.id === directPlan.endpointId)
+        || safeCfg.naiEndpoints[0]
+        || createDefaultNaiEndpoints()[0];
+      return generateViaDirectNaiPlan({
+        plan: directPlan,
+        endpoint,
+        prompt,
+        nl,
+        negative,
+        characters,
+        size,
+        seed,
+        baibaiArtistLib,
+        storage,
+        fetchImpl,
+        signal,
+        onProgress,
+      });
+    }
+  }
+
   const effectiveChannel = VALID_IMAGE_CHANNELS.has(channel) ? channel : 'baibai';
   const safeSize = VALID_IMAGE_SIZES.has(size) ? size : 'square';
   const cleanChars = (Array.isArray(characters) ? characters : [])
@@ -586,7 +1641,6 @@ export async function generateImageViaBridge({
       nl: clampString(c.nl, 1200, ''),
     }));
 
-  const baibaiArtistLib = readBaiBaiArtistLibrary(context);
   const composed = composeArtistPromptFields({
     prompt,
     negative,
@@ -974,6 +2028,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
       nl: '',
       negative: '',
       characters: [],
+      baseAppearances: [],
       rawBlock: '',
       error: '模型输出为空，未提取到生图提示词',
     };
@@ -1007,6 +2062,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
   let nl = '';
   let negative = '';
   const characters = [];
+  const baseAppearances = [];
 
   const lines = body.split('\n');
   let activeKey = '';
@@ -1016,7 +2072,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
     const line = rawLine.replace(/^\s*(?:[-*•·▪▸►>]|\d+[.)、])\s+/, '').trim();
     if (!line) continue;
 
-    const kvMatch = line.match(/^(size|aspect|ratio|prompt|base_prompt|positive|tags|nl|natural_language|caption_en|description|negative|negative_prompt|uc|undesired|char|character)\s*[:：]\s*(.*)$/i);
+    const kvMatch = line.match(/^(size|aspect|ratio|prompt|base_prompt|positive|tags|nl|natural_language|caption_en|description|negative|negative_prompt|uc|undesired|char|character|base_appearance|lock_appearance)\s*[:：]\s*(.*)$/i);
     if (kvMatch) {
       const key = kvMatch[1].toLowerCase();
       const val = kvMatch[2].trim();
@@ -1049,6 +2105,20 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
             characters.push({ name: '', tag: clampString(cols[0], 1200, ''), nl: '' });
           }
         }
+      } else if (key === 'base_appearance' || key === 'lock_appearance') {
+        activeKey = '';
+        if (val && baseAppearances.length < 5) {
+          const cols = val.split(/[|｜]/).map((c) => c.trim());
+          if (cols.length >= 2) {
+            baseAppearances.push({
+              name: clampString(cols[0], 80, ''),
+              tag: clampString(cols[1], 1500, ''),
+              nl: clampString(cols.slice(2).join(' | '), 1500, ''),
+            });
+          } else if (cols[0]) {
+            baseAppearances.push({ name: '', tag: clampString(cols[0], 1500, ''), nl: '' });
+          }
+        }
       }
       continue;
     }
@@ -1076,6 +2146,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
       nl: '',
       negative: '',
       characters: [],
+      baseAppearances,
       rawBlock: body,
       error: '未能从模型回复中解析出有效的 prompt 或 nl 字段',
     };
@@ -1089,6 +2160,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
     nl,
     negative,
     characters,
+    baseAppearances,
     rawBlock: body,
     error: null,
   };
@@ -1131,7 +2203,7 @@ const SCENE_KIND_LABELS = Object.freeze({
   imessage: 'iMessage 私聊图片消息',
 });
 
-function findMatchingBaiBaiCharacter(nameCandidates, baibaiCharacters) {
+export function findMatchingBaiBaiCharacter(nameCandidates, baibaiCharacters) {
   const list = Array.isArray(baibaiCharacters) ? baibaiCharacters : [];
   if (list.length === 0) return null;
   const cleaned = (Array.isArray(nameCandidates) ? nameCandidates : [nameCandidates])
@@ -1178,71 +2250,113 @@ function collectCandidateAppearancesText({
   userPersona = '',
   context = null,
   baibaiCharacters = [],
+  chatAppearances = null,
+  dirContacts = [],
   baibaiMemoryText = '',
 }) {
   const lines = [];
   const seen = new Set();
+  let hasUnregistered = false;
   const addLine = (key, text) => {
-    const k = String(key || '').trim().toLowerCase();
+    const k = normalizeAppearanceKey(key);
     if (!k || seen.has(k) || !text) return;
     seen.add(k);
     lines.push(text);
   };
 
   const bbiList = Array.isArray(baibaiCharacters) ? baibaiCharacters : [];
+  const appMap = isPlainObject(chatAppearances) ? chatAppearances : {};
+  const contactsList = Array.isArray(dirContacts) ? dirContacts : [];
   const hay = String(scanText || '').toLowerCase();
-
-  // 1. Prioritize exact/mentioned characters in STBaiBaiImage.getCharacters()
   const priorityNames = new Set(
-    namesToCheck.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean)
+    namesToCheck.map((n) => normalizeAppearanceKey(n)).filter(Boolean)
   );
+  const userNorm = normalizeAppearanceKey(userName);
+
+  // Tier 1: BaiBai STBaiBaiImage.getCharacters()
   for (const ch of bbiList) {
     const cn = String(ch?.name || '').trim();
     if (!cn) continue;
-    const low = cn.toLowerCase();
-    if (priorityNames.has(low) || (hay && hay.includes(low))) {
-      const parts = [`- ${cn}（柏宝绘固定外貌库命中）`];
+    const norm = normalizeAppearanceKey(cn);
+    if (priorityNames.has(norm) || (hay && hay.includes(cn.toLowerCase()))) {
+      const parts = [`- ${cn} [固定外貌已锁定（来源：柏宝绘角色库）]`];
       if (ch.tag) parts.push(`  Tag: ${ch.tag}`);
       if (ch.nl) parts.push(`  NL: ${ch.nl}`);
       if (!ch.tag && !ch.nl && ch.desc) parts.push(`  描述: ${ch.desc}`);
       addLine(cn, parts.join('\n'));
+      if (userNorm && norm === userNorm) seen.add('__self__');
     }
   }
 
-  // 2. Fallback for main character {{char}} from character card description
-  if (charName && !seen.has(charName.toLowerCase())) {
-    const charLow = charName.toLowerCase();
-    if (priorityNames.has(charLow) || (hay && hay.includes(charLow))) {
+  // Tier 2: Chat-scoped chatState.appearances
+  for (const [k, entry] of Object.entries(appMap)) {
+    if (!isPlainObject(entry) || (!entry.tag && !entry.nl)) continue;
+    const displayName = entry.name || (k === '__self__' ? (userName || '玩家') : k);
+    const norm = k === '__self__' ? (userNorm || '__self__') : normalizeAppearanceKey(displayName);
+    if (seen.has(norm) || (k === '__self__' && seen.has('__self__'))) continue;
+    const mentioned = priorityNames.has(norm)
+      || (k === '__self__' && userNorm && priorityNames.has(userNorm))
+      || (hay && displayName && hay.includes(displayName.toLowerCase()));
+    if (!mentioned) continue;
+    const parts = [`- ${displayName} [固定外貌已锁定（来源：本聊天外貌锚点本）]`];
+    if (entry.tag) parts.push(`  Tag: ${entry.tag}`);
+    if (entry.nl) parts.push(`  NL: ${entry.nl}`);
+    addLine(displayName, parts.join('\n'));
+    if (k === '__self__') seen.add('__self__');
+  }
+
+  // Tier 3: Unregistered characters — provide available reference + auto-lock instruction
+  const unregisteredNames = [];
+  const pushUnreg = (displayName, refText) => {
+    const norm = normalizeAppearanceKey(displayName);
+    if (!norm || seen.has(norm)) return;
+    hasUnregistered = true;
+    unregisteredNames.push(displayName);
+    const bits = [`- ${displayName}（尚未建立固定外貌锚点）`];
+    if (refText) bits.push(`  可用参考：${refText}`);
+    addLine(displayName, bits.join('\n'));
+  };
+
+  if (charName && !seen.has(normalizeAppearanceKey(charName))) {
+    const charNorm = normalizeAppearanceKey(charName);
+    if (priorityNames.has(charNorm) || (hay && hay.includes(charName.toLowerCase()))) {
       const desc = getHostCharDescription(context);
-      if (desc) {
-        addLine(charName, `- ${charName}（角色卡设定摘要）：${desc.slice(0, 600)}`);
-      }
+      pushUnreg(charName, desc ? desc.slice(0, 600) : '暂无角色卡外貌文字，请结合人设与上下文设定');
     }
   }
 
-  // 3. Fallback for player {{user}} from persona
-  if (userName && !seen.has(userName.toLowerCase())) {
-    const userLow = userName.toLowerCase();
-    if (priorityNames.has(userLow) || (hay && hay.includes(userLow))) {
+  if (userName && !seen.has(userNorm) && !seen.has('__self__')) {
+    if (priorityNames.has(userNorm) || (hay && hay.includes(userName.toLowerCase()))) {
       const cleanPersona = clampString(userPersona, 600, '');
-      if (cleanPersona) {
-        addLine(userName, `- ${userName}（玩家人设摘要）：${cleanPersona}`);
-      }
+      pushUnreg(userName, cleanPersona || '暂无玩家人设外貌文字，请结合上下文设定');
     }
   }
 
-  // 4. Optional BaiBai memory supplement if still sparse
-  if (lines.length === 0 && baibaiMemoryText) {
-    lines.push(`（柏宝绘外貌库未命中指定人物，以下为柏宝书状态摘要供参考）\n${String(baibaiMemoryText).slice(0, 500)}`);
+  for (const rawName of namesToCheck) {
+    const cleanName = String(rawName || '').trim();
+    const norm = normalizeAppearanceKey(cleanName);
+    if (!cleanName || !norm || seen.has(norm)) continue;
+    const dir = contactsList.find((c) => normalizeAppearanceKey(c?.name) === norm) || null;
+    pushUnreg(cleanName, dir ? formatDirectoryContactLine(dir) : '');
   }
 
-  if (lines.length === 0) {
-    return '（未命中固定外貌库，请按发帖人身份、文本线索与合理日常审美自然刻画人物外貌，切勿套用模板脸）';
+  if (baibaiMemoryText && (lines.length === 0 || hasUnregistered)) {
+    lines.push(`（柏宝书人物状态参考）\n${String(baibaiMemoryText).slice(0, 500)}`);
   }
+
+  if (hasUnregistered || lines.length === 0) {
+    lines.push(UNREGISTERED_APPEARANCE_HINT);
+  }
+
   return lines.join('\n');
 }
 
-export function buildBackendHintText(imageStatus, channel = 'baibai') {
+export function buildBackendHintText(imageStatus, channel = 'baibai', { selectedPlan = null } = {}) {
+  if (isPlainObject(selectedPlan)) {
+    const model = selectedPlan.model || 'nai-diffusion-4-5-full';
+    const isMedium = model === 'nai-diffusion-5-full-medium';
+    return `当前生图通道：小手机直连 NovelAI (${model}，方案「${selectedPlan.name || '自建方案'}」)，原生支持多角色 char: 分栏与 nl: 英文自然语言${isMedium ? '（V5 Medium 14步模式会自动锁定官方负面词）' : ''}。当画面有 1～3 位明确出镜人物时，请使用 char: 角色名 | 外貌与动作Tag | 英文自然语言 分栏描述，同时在 prompt 写出整体构图、光影、镜头视角与场景，并输出 nl: 英文自然语言句。`;
+  }
   if (channel === 'chatu8') {
     return '当前生图通道：智绘姬 (st-chatu8，单串提示词引擎)。请将画面主体与所有出镜人物外貌自然整合进 prompt 字段，不要拆分 char: 行（即使写出也会自动合并进 prompt）。';
   }
@@ -1268,6 +2382,7 @@ export function buildMediaTaggerContext({
   target = {},
   imageStatus = null,
   channel = 'baibai',
+  selectedPlan = null,
   baibaiMemoryText = '',
   userDirection = '',
 } = {}) {
@@ -1382,6 +2497,8 @@ export function buildMediaTaggerContext({
     userPersona,
     context,
     baibaiCharacters: imageStatus?.baibaiCharacters || [],
+    chatAppearances: chatState?.appearances || {},
+    dirContacts,
     baibaiMemoryText,
   });
 
@@ -1391,7 +2508,7 @@ export function buildMediaTaggerContext({
     targetCaption,
     sourceContext,
     candidateAppearances,
-    backendHint: buildBackendHintText(imageStatus, channel),
+    backendHint: buildBackendHintText(imageStatus, channel, { selectedPlan }),
     userDirection: clampString(userDirection, 500, ''),
   };
 }
@@ -1409,6 +2526,7 @@ export function buildAvatarStudioContext({
   userPersona = '',
   styleMode = 'realistic_vibe',
   imageStatus = null,
+  baibaiMemoryText = '',
   userDirection = '',
 } = {}) {
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
@@ -1456,29 +2574,46 @@ export function buildAvatarStudioContext({
     ...extraLines,
   ].join('\n');
 
-  // Resolve appearance anchor
+  // 3-tier waterfall appearance anchor resolution
   let appearance = '';
+  const nameCandidates = [displayName, isSelf ? userName : '', isMainChar ? charName : ''].filter(Boolean);
   const bbiMatch = (!isWeiboAlt && !isXPriv)
-    ? findMatchingBaiBaiCharacter([displayName, isSelf ? userName : '', isMainChar ? charName : ''], imageStatus?.baibaiCharacters)
+    ? findMatchingBaiBaiCharacter(nameCandidates, imageStatus?.baibaiCharacters)
+    : null;
+  const chatAppMatch = (!isWeiboAlt && !isXPriv && !bbiMatch)
+    ? findChatAppearanceEntry(chatState?.appearances, nameCandidates, { isSelf, userName })
     : null;
 
   if (bbiMatch) {
-    const bits = [`【命中柏宝绘角色外貌库：${bbiMatch.name}】`];
+    const bits = [`【命中柏宝绘角色外貌库：${bbiMatch.name}】[固定外貌已锁定（来源：柏宝绘角色库）]`];
     if (bbiMatch.tag) bits.push(`Tag: ${bbiMatch.tag}`);
     if (bbiMatch.nl) bits.push(`NL: ${bbiMatch.nl}`);
     if (!bbiMatch.tag && !bbiMatch.nl && bbiMatch.desc) bits.push(`描述: ${bbiMatch.desc}`);
     appearance = bits.join('\n');
-  } else if (isSelf && userPersona) {
-    appearance = `【玩家人设外貌参考】\n${clampString(userPersona, 800, '')}`;
-  } else if (isMainChar) {
-    const desc = getHostCharDescription(context);
-    appearance = desc
-      ? `【主角色卡外貌参考】\n${desc.slice(0, 800)}`
-      : '（主角色暂无独立外貌库条目，请结合上方角色档案与人设自由设计高辨识度外貌）';
+  } else if (chatAppMatch) {
+    const bits = [`【本聊天外貌锚点本：${chatAppMatch.entry.name}】[固定外貌已锁定（来源：本聊天外貌锚点本）]`];
+    if (chatAppMatch.entry.tag) bits.push(`Tag: ${chatAppMatch.entry.tag}`);
+    if (chatAppMatch.entry.nl) bits.push(`NL: ${chatAppMatch.entry.nl}`);
+    appearance = bits.join('\n');
   } else if (isWeiboAlt || isXPriv) {
     appearance = '（匿名/私密小号，无需套用真人外貌，请围绕小号网名与简介气质设计贴合的网感代餐头像）';
   } else {
-    appearance = '（该配角暂无固定外貌库条目，请完全依据人物年龄、职业、性格与社会身份自由设计合理且不撞脸的头像视觉）';
+    const refBits = [];
+    if (isSelf && userPersona) {
+      refBits.push(`【玩家人设外貌参考】\n${clampString(userPersona, 800, '')}`);
+    } else if (isMainChar) {
+      const desc = getHostCharDescription(context);
+      if (desc) refBits.push(`【主角色卡外貌参考】\n${desc.slice(0, 800)}`);
+    } else {
+      const dirContacts = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
+      const dirHit = dirContacts.find((c) => normalizeAppearanceKey(c?.name) === normalizeAppearanceKey(displayName));
+      if (dirHit) refBits.push(`【通讯录名片参考】\n${formatDirectoryContactLine(dirHit)}`);
+    }
+    if (baibaiMemoryText) {
+      refBits.push(`【柏宝书人物状态参考】\n${String(baibaiMemoryText).slice(0, 400)}`);
+    }
+    refBits.push(UNREGISTERED_APPEARANCE_HINT);
+    appearance = refBits.join('\n\n');
   }
 
   const styleModeText = styleMode === 'portrait_face'

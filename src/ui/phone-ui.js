@@ -22,6 +22,7 @@ import { NATIVE_APP_ICONS } from './app-icons.js';
 import {
   sanitizeCameraConfig,
   normalizePhotosState,
+  sanitizeChatAppearancesMap,
   extractWeiboMediaSegments,
   sanitizeGeneratedImageUrl,
   toDisplayImageUrl,
@@ -564,6 +565,7 @@ export function createCyberPhoneUI(callbacks) {
         }
         return outMap;
       })(),
+      appearances: sanitizeChatAppearancesMap(cs.appearances),
       imageStatus: isObj(r.imageStatus) ? r.imageStatus : null,
       cameraTask: isObj(r.cameraTask) ? r.cameraTask : null,
       notesDeltaReport,
@@ -3528,6 +3530,7 @@ export function createCyberPhoneUI(callbacks) {
       cameraTask: vm.cameraTask,
       chatState: {
         avatars: vm.avatars,
+        appearances: vm.appearances,
         apps: {
           weibo: vm.weibo,
           wechat: vm.wechat,
@@ -3548,6 +3551,8 @@ export function createCyberPhoneUI(callbacks) {
       onCancelBatchAvatars: () => safeCamCall('onCancelBatchAvatars'),
       onResetChatAvatar: (payload) => safeCamCall('onResetChatAvatar', payload),
       onResetAllChatAvatars: () => safeCamCall('onResetAllChatAvatars'),
+      onUpsertChatAppearance: (payload) => safeCamCall('onUpsertChatAppearance', payload),
+      onDeleteChatAppearance: (payload) => safeCamCall('onDeleteChatAppearance', payload),
     };
     return cameraSubApp.render(camVm, camCallbacks);
   }
@@ -9312,7 +9317,7 @@ export function createCyberPhoneUI(callbacks) {
 
     const systemCatalog = [
       ['notes', '备忘录', '跨应用增量纪要与防天眼主线同步'],
-      ['camera', '相机', '全员头像工坊、画师串胶卷盒与生图设置'],
+      ['camera', '相机', '全员头像工坊、外貌锚点本、自建 NAI 出图方案与生图设置'],
       ['wallet', '钱包', '社交刷帖与 AI 助手双算力路由中心'],
       ['messages', '信息（Dock）', '双语私聊、多条暂存与 FaceTime'],
       ['contacts', '通讯录（Dock）', '剧情自动建档、拼音索引与一键私聊'],

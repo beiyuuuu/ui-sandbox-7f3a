@@ -812,17 +812,7 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
           openCommentComposer(moment, replyTarget);
         });
 
-        const delCmtBtn = makeEl(doc, 'button', 'st-cp-wx-comment-del', '删除');
-        delCmtBtn.type = 'button';
-        delCmtBtn.title = '删除这条评论';
-        delCmtBtn.setAttribute('aria-label', `删除 ${c.author} 的朋友圈评论`);
-        delCmtBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          emit('onDeleteWeChatComment', { momentId: moment.id, commentId: c.id });
-        });
-
         rowWrap.appendChild(row);
-        rowWrap.appendChild(delCmtBtn);
         commentsArea.appendChild(rowWrap);
       }
       box.appendChild(commentsArea);

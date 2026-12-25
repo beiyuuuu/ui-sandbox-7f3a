@@ -6,8 +6,8 @@
 @import url('./src/ui/contacts.css');
 @import url('./src/ui/ai.css');
 @import url('./src/ui/notes.css');
-@import url('./src/ui/camera.css?v=0.6.8');
-@import url('./src/ui/photos.css?v=0.6.8');
+@import url('./src/ui/camera.css?v=0.6.9');
+@import url('./src/ui/photos.css?v=0.6.9');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -7714,25 +7714,30 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 #st-cyber-phone-root .st-cp-ml-overlay {
   position: absolute;
   inset: 0;
-  z-index: 60;
-  background: rgba(10, 10, 14, 0.94);
+  z-index: 120;
+  background: rgba(10, 10, 14, 0.97);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
   color: #f5f5f7;
   display: flex;
   flex-direction: column;
-  padding: 10px 12px 14px;
-  gap: 8px;
+  padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+  gap: 10px;
 }
 
 #st-cyber-phone-root .st-cp-ml-top {
   flex: 0 0 auto;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 #st-cyber-phone-root .st-cp-ml-title {
-  font-size: 13px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 13.5px;
   font-weight: 700;
   color: #f5f5f7;
   overflow: hidden;
@@ -7741,15 +7746,25 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-ml-close {
-  width: 30px;
-  height: 30px;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 0;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
-  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   line-height: 1;
   cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-ml-close svg.st-cp-icon {
+  width: 16px;
+  height: 16px;
 }
 
 #st-cyber-phone-root .st-cp-ml-stage {
@@ -7759,7 +7774,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   overflow: hidden;
 }
 
@@ -7774,7 +7789,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   width: 100%;
   padding: 20px 16px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(28, 28, 34, 0.96);
   border: 1px dashed rgba(255, 255, 255, 0.22);
   display: flex;
   flex-direction: column;
@@ -7794,55 +7809,66 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-ml-loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   font-size: 12px;
   font-weight: 600;
-  padding: 5px 12px;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(255, 214, 10, 0.18);
+  background: rgba(54, 46, 12, 0.95);
+  border: 0.5px solid rgba(255, 214, 10, 0.35);
   color: #ffd60a;
 }
 
 #st-cyber-phone-root .st-cp-ml-error {
   font-size: 12px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(255, 69, 58, 0.2);
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(68, 20, 18, 0.95);
+  border: 0.5px solid rgba(255, 69, 58, 0.38);
   color: #ff9c97;
   width: 100%;
 }
 
 #st-cyber-phone-root .st-cp-ml-caption {
   flex: 0 0 auto;
-  font-size: 12px;
-  line-height: 1.45;
-  color: #c7c7cc;
-  max-height: 56px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #d1d1d6;
+  max-height: 58px;
   overflow-y: auto;
 }
 
 #st-cyber-phone-root .st-cp-ml-redraw {
   flex: 0 0 auto;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(28, 28, 34, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
-  padding: 9px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 #st-cyber-phone-root .st-cp-ml-redraw__tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 5px;
+  gap: 6px;
 }
 
 #st-cyber-phone-root .st-cp-ml-rtab {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   border: 0;
   border-radius: 8px;
   padding: 5px 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #aeaeb2;
+  background: rgba(255, 255, 255, 0.09);
+  color: #c7c7cc;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -7856,18 +7882,24 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 #st-cyber-phone-root .st-cp-ml-redraw__body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 #st-cyber-phone-root .st-cp-ml-input,
 #st-cyber-phone-root .st-cp-ml-textarea {
+  --cp-inp-bg: rgba(0, 0, 0, 0.55);
+  --cp-inp-border: 1px solid rgba(255, 255, 255, 0.22);
+  --cp-inp-radius: 9px;
+  --cp-inp-fg: #ffffff;
+  --cp-inp-ph: rgba(235, 235, 245, 0.45);
   width: 100%;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 8px;
-  padding: 7px 9px;
-  background: rgba(0, 0, 0, 0.45);
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.55);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 12.5px;
   font-family: inherit;
 }
 
@@ -7878,12 +7910,18 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-ml-szbtn {
   flex: 1 1 auto;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 4px 6px;
-  background: transparent;
+  background: rgba(255, 255, 255, 0.04);
   color: #c7c7cc;
   font-size: 11.5px;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -7894,9 +7932,14 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-ml-submit {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   border: 0;
   border-radius: 9px;
-  padding: 7px 10px;
+  padding: 7px 12px;
   background: #ffd60a;
   color: #1c1917;
   font-size: 12.5px;
@@ -7908,20 +7951,26 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 #st-cyber-phone-root .st-cp-ml-btn {
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-align: center;
+  line-height: 1.15;
   border: 0;
-  border-radius: 10px;
-  padding: 8px 11px;
-  font-size: 12.5px;
+  border-radius: 11px;
+  padding: 8px 13px;
+  font-size: 13px;
   font-weight: 700;
   cursor: pointer;
 }
 
 #st-cyber-phone-root .st-cp-ml-btn:disabled {
-  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -7931,20 +7980,33 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   color: #1c1917;
 }
 
+#st-cyber-phone-root .st-cp-ml-btn--primary:disabled {
+  background: #b59812;
+  color: #1c1917;
+}
+
 #st-cyber-phone-root .st-cp-ml-btn--ghost {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
 }
 
+#st-cyber-phone-root .st-cp-ml-btn--ghost:disabled,
+#st-cyber-phone-root .st-cp-ml-btn--nav:disabled {
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.36);
+}
+
 #st-cyber-phone-root .st-cp-ml-btn--ghost.is-active {
-  background: rgba(10, 132, 255, 0.35);
+  background: rgba(10, 132, 255, 0.38);
   color: #ffffff;
 }
 
 #st-cyber-phone-root .st-cp-ml-btn--nav {
-  width: 34px;
-  padding: 8px 0;
-  background: rgba(255, 255, 255, 0.14);
+  flex: 0 0 38px;
+  width: 38px;
+  padding: 0;
+  font-size: 18px;
+  background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
 }
 

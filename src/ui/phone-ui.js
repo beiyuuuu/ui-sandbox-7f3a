@@ -4091,7 +4091,7 @@ export function createCyberPhoneUI(callbacks) {
         class: 'st-cp-ml-close',
         'aria-label': '关闭配图预览',
         onclick: () => { ui.mediaLightbox = null; paint(true); },
-      }, '×')),
+      }, icon('close'))),
     h('div', { class: 'st-cp-ml-stage', onclick: (e) => e.stopPropagation() },
       liveUrl
         ? h('img', { class: 'st-cp-ml-img', src: liveUrl, alt: curItem.caption })

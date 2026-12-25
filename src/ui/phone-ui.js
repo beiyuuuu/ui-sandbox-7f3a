@@ -3964,6 +3964,7 @@ export function createCyberPhoneUI(callbacks) {
       directNegative: '',
       directSize: 'portrait',
       busy: false,
+      activeMode: '', // '' | 'reroll' | 'rewrite' | 'direct'
       progressText: '',
       error: '',
     };
@@ -3976,7 +3977,7 @@ export function createCyberPhoneUI(callbacks) {
     paint(true);
   }
 
-  async function triggerMediaDevelop({ useDirectTag = false } = {}) {
+  async function triggerMediaDevelop({ useDirectTag = false, rerollImageOnly = false } = {}) {
     const lb = ui.mediaLightbox;
     if (!lb || lb.busy) return;
     const curItem = lb.items[lb.index] || lb.items[0];
@@ -3985,9 +3986,17 @@ export function createCyberPhoneUI(callbacks) {
       notifyIsland('请先输入英文生图 Tag 再直出', 'info');
       return;
     }
+    const isRerollOnly = Boolean(rerollImageOnly) && !useDirectTag;
     lb.busy = true;
     lb.error = '';
-    lb.progressText = useDirectTag ? '正在直连生图插件绘制…' : '正在按预设生成生图词并绘制…';
+    lb.activeMode = useDirectTag ? 'direct' : (isRerollOnly ? 'reroll' : 'rewrite');
+    if (useDirectTag) {
+      lb.progressText = '正在按手改 Tag 直连绘制…';
+    } else if (isRerollOnly) {
+      lb.progressText = '正在用原提示词重Roll新图（不消耗 LLM）…';
+    } else {
+      lb.progressText = '正在按预设重写生图词并绘制…';
+    }
     paint(true);
     try {
       const res = await emit('onDevelopMedia', {
@@ -4005,7 +4014,9 @@ export function createCyberPhoneUI(callbacks) {
         mediaIndex: curItem.mediaIndex,
         totalMediaCount: lb.totalMediaCount,
         caption: curItem.caption,
-        userDirection: useDirectTag ? '' : lb.userDirection.trim(),
+        currentUrl: resolveLiveMediaUrl(lb, curItem.mediaIndex) || curItem.url,
+        rerollImageOnly: isRerollOnly,
+        userDirection: (useDirectTag || isRerollOnly) ? '' : lb.userDirection.trim(),
         directPrompt: useDirectTag ? lb.directPrompt.trim() : '',
         directNegative: useDirectTag ? lb.directNegative.trim() : '',
         directSize: useDirectTag ? lb.directSize : '',
@@ -4028,6 +4039,7 @@ export function createCyberPhoneUI(callbacks) {
     } finally {
       if (ui.mediaLightbox === lb) {
         lb.busy = false;
+        lb.activeMode = '';
         lb.progressText = '';
         paint(true);
       }
@@ -4085,8 +4097,8 @@ export function createCyberPhoneUI(callbacks) {
               type: 'button',
               class: 'st-cp-ml-submit',
               disabled: lb.busy ? true : null,
-              onclick: () => triggerMediaDevelop({ useDirectTag: false }),
-            }, lb.busy ? '显影中…' : '✨ 按此要求重写并出图'))
+              onclick: () => triggerMediaDevelop({ useDirectTag: false, rerollImageOnly: false }),
+            }, lb.busy ? '重写中…' : '✨ 按此要求重写并出图'))
           : h('div', { class: 'st-cp-ml-redraw__body' },
             h('textarea', {
               class: 'st-cp-ml-textarea',
@@ -4106,7 +4118,7 @@ export function createCyberPhoneUI(callbacks) {
               type: 'button',
               class: 'st-cp-ml-submit',
               disabled: lb.busy ? true : null,
-              onclick: () => triggerMediaDevelop({ useDirectTag: true }),
+              onclick: () => triggerMediaDevelop({ useDirectTag: true, rerollImageOnly: false }),
             }, lb.busy ? '绘制中…' : '⚡ 按此 Tag 直出')))
       : null;
 
@@ -4143,26 +4155,51 @@ export function createCyberPhoneUI(callbacks) {
         ? h('button', {
           type: 'button',
           class: 'st-cp-ml-btn st-cp-ml-btn--nav',
+          'aria-label': '上一张',
           disabled: lb.index <= 0 || lb.busy ? true : null,
           onclick: () => switchIdx(lb.index - 1),
         }, '‹')
         : null,
-      h('button', {
-        type: 'button',
-        class: 'st-cp-ml-btn st-cp-ml-btn--primary',
-        disabled: lb.busy ? true : null,
-        onclick: () => triggerMediaDevelop({ useDirectTag: false }),
-      }, lb.busy ? '显影中…' : (liveUrl ? '↻ 重Roll' : '✨ 显影生图')),
+      liveUrl
+        ? h('button', {
+          type: 'button',
+          class: 'st-cp-ml-btn st-cp-ml-btn--primary',
+          'data-ml-act': 'reroll',
+          title: '保持当前提示词不变，仅换随机种子重新画图（省 LLM）',
+          disabled: lb.busy ? true : null,
+          onclick: () => triggerMediaDevelop({ useDirectTag: false, rerollImageOnly: true }),
+        }, lb.busy ? (lb.activeMode === 'reroll' ? '重Roll中…' : '生成中…') : '↻ 重Roll图')
+        : h('button', {
+          type: 'button',
+          class: 'st-cp-ml-btn st-cp-ml-btn--primary',
+          'data-ml-act': 'develop',
+          title: '调用写词预设生成构图提示词并显影生图',
+          disabled: lb.busy ? true : null,
+          onclick: () => triggerMediaDevelop({ useDirectTag: false, rerollImageOnly: false }),
+        }, lb.busy ? '生成中…' : '✨ 显影生图'),
+      liveUrl
+        ? h('button', {
+          type: 'button',
+          class: 'st-cp-ml-btn st-cp-ml-btn--secondary',
+          'data-ml-act': 'rewrite',
+          title: '重新调用写词预设生成新构图提示词并出图',
+          disabled: lb.busy ? true : null,
+          onclick: () => triggerMediaDevelop({ useDirectTag: false, rerollImageOnly: false }),
+        }, lb.busy && lb.activeMode === 'rewrite' ? '重写中…' : '✍️ 重写词')
+        : null,
       h('button', {
         type: 'button',
         class: `st-cp-ml-btn st-cp-ml-btn--ghost${lb.redrawOpen ? ' is-active' : ''}`,
+        'data-ml-act': 'edit',
+        title: '补充中文画面要求或手改英文 Tag',
         disabled: lb.busy ? true : null,
         onclick: () => { lb.redrawOpen = !lb.redrawOpen; paint(true); },
-      }, '✏️ 改词重绘'),
+      }, '✏️ 改词'),
       lb.items.length > 1
         ? h('button', {
           type: 'button',
           class: 'st-cp-ml-btn st-cp-ml-btn--nav',
+          'aria-label': '下一张',
           disabled: lb.index >= lb.items.length - 1 || lb.busy ? true : null,
           onclick: () => switchIdx(lb.index + 1),
         }, '›')

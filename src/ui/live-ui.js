@@ -1915,6 +1915,27 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     moreMenu.appendChild(makeEl(doc, 'div', 'st-cp-live-menu-sep'));
 
+    const menuRerollFrameBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-live-menu-btn',
+      '↻ 重Roll当前画面（仅刷图）'
+    );
+    menuRerollFrameBtn.type = 'button';
+    menuRerollFrameBtn.setAttribute('role', 'menuitem');
+    menuRerollFrameBtn.dataset.act = 'reroll_live_frame';
+    menuRerollFrameBtn.title = '保持当前提示词不变，仅换随机种子重新画图（省 LLM）';
+    menuRerollFrameBtn.hidden = true;
+    menuRerollFrameBtn.addEventListener('click', () => {
+      closeMoreMenu();
+      const { activeRoom } = resolveActiveRoomContext(lastState, lastRawLive);
+      emit('onGenerateLiveFrame', {
+        roomId: activeRoom?.id || lastState?.activeRoomId || '',
+        rerollImageOnly: true,
+      });
+    });
+    moreMenu.appendChild(menuRerollFrameBtn);
+
     const menuGenFrameBtn = makeEl(doc, 'button', 'st-cp-live-menu-btn', '立即生成当前画面');
     menuGenFrameBtn.type = 'button';
     menuGenFrameBtn.setAttribute('role', 'menuitem');
@@ -1924,6 +1945,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       const { activeRoom } = resolveActiveRoomContext(lastState, lastRawLive);
       emit('onGenerateLiveFrame', {
         roomId: activeRoom?.id || lastState?.activeRoomId || '',
+        rerollImageOnly: false,
       });
     });
     moreMenu.appendChild(menuGenFrameBtn);
@@ -2399,6 +2421,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       moreBtn,
       moreMenu,
       menuImgToggleBtn,
+      menuRerollFrameBtn,
       menuGenFrameBtn,
       menuLightboxBtn,
       menuPlanBtn,
@@ -2514,6 +2537,10 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refs.continueChipLabel.textContent = '续写画面';
       refs.menuImgToggleBtn.classList.remove('is-on');
       refs.menuImgToggleBtn.setAttribute('aria-checked', 'false');
+      refs.menuRerollFrameBtn.hidden = true;
+      refs.menuRerollFrameBtn.disabled = false;
+      refs.menuGenFrameBtn.textContent = '立即生成当前画面';
+      refs.menuGenFrameBtn.disabled = false;
       refs.menuLightboxBtn.hidden = true;
       refs.menuClearSep.hidden = true;
       refs.menuClearFrameBtn.hidden = true;
@@ -2670,8 +2697,14 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     refs.continueChip.disabled = isGenerating;
 
     const sceneCount = Array.isArray(live.scenes) ? live.scenes.length : 0;
-    refs.menuGenFrameBtn.disabled = isGenerating || liveFrameGenerating || sceneCount === 0;
-    refs.menuGenFrameBtn.textContent = hasFrame ? '重新生成当前画面' : '立即生成当前画面';
+    const frameBusy = isGenerating || liveFrameGenerating;
+    refs.menuRerollFrameBtn.hidden = !hasFrame;
+    refs.menuRerollFrameBtn.disabled = frameBusy;
+    refs.menuGenFrameBtn.disabled = frameBusy || (!hasFrame && sceneCount === 0);
+    refs.menuGenFrameBtn.textContent = hasFrame ? '✍️ 重写提示词并重绘' : '立即生成当前画面';
+    refs.menuGenFrameBtn.title = hasFrame
+      ? '重新调用写词预设生成新构图提示词并重绘画面'
+      : '根据当前直播场景生成 9:16 画面';
     refs.menuLightboxBtn.hidden = !hasFrame;
     refs.menuClearSep.hidden = !hasFrame;
     refs.menuClearFrameBtn.hidden = !hasFrame;

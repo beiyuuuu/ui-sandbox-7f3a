@@ -914,8 +914,11 @@ export function composeArtistPromptFields({
     && chosenPromptNorm === activePluginPromptNorm
   );
 
+  const basePromptNorm = normalizePromptCompare(basePrompt);
+  const baseNegNorm = normalizePromptCompare(baseNegative);
+
   const promptParts = [];
-  if (chosen.prompt && !isDuplicateOfActivePlugin) {
+  if (chosen.prompt && !isDuplicateOfActivePlugin && !(chosenPromptNorm && basePromptNorm.includes(chosenPromptNorm))) {
     promptParts.push(chosen.prompt.replace(/,\s*$/, '').trim());
   }
   if (basePrompt) {
@@ -923,14 +926,17 @@ export function composeArtistPromptFields({
   }
   if (chosen.quality && !isDuplicateOfActivePlugin) {
     const qClean = chosen.quality.replace(/^,\s*|,\s*$/g, '').trim();
-    if (qClean && !normalizePromptCompare(basePrompt).includes(normalizePromptCompare(qClean))) {
+    if (qClean && !basePromptNorm.includes(normalizePromptCompare(qClean))) {
       promptParts.push(qClean);
     }
   }
 
   const negParts = [];
   if (chosen.negative && !isDuplicateOfActivePlugin) {
-    negParts.push(chosen.negative.replace(/^,\s*|,\s*$/g, '').trim());
+    const cn = chosen.negative.replace(/^,\s*|,\s*$/g, '').trim();
+    if (cn && !baseNegNorm.includes(normalizePromptCompare(cn))) {
+      negParts.push(cn);
+    }
   }
   if (baseNegative) {
     const bn = baseNegative.replace(/^,\s*|,\s*$/g, '').trim();
@@ -1059,11 +1065,15 @@ export function buildDirectNaiRequestPayload({
   const defaultUndesired = NAI_DEFAULT_UNDESIRED[model] || NAI_DEFAULT_UNDESIRED['nai-diffusion-4-5-full'];
 
   const effectiveQuality = trimPromptSegment(artistTerms.quality) || defaultQuality;
+  const promptNorm = normalizePromptCompare(prompt);
+  const artistPromptNorm = normalizePromptCompare(artistTerms.prompt);
+  const nlNorm = normalizePromptCompare(nl);
+  const qualityNorm = normalizePromptCompare(effectiveQuality);
   const baseCaption = dedupeJoinCommaParts([
-    artistTerms.prompt,
+    artistPromptNorm && promptNorm.includes(artistPromptNorm) ? '' : artistTerms.prompt,
     prompt,
-    nl,
-    effectiveQuality,
+    nlNorm && promptNorm.includes(nlNorm) ? '' : nl,
+    qualityNorm && promptNorm.includes(qualityNorm) ? '' : effectiveQuality,
   ]);
 
   const effectiveSteps = isV5Medium ? 14 : clampIntLocal(safePlan.steps, 1, 50, 28);
@@ -1072,9 +1082,16 @@ export function buildDirectNaiRequestPayload({
   const effectiveScale = safePlan.scale;
   const effectiveNoiseSchedule = safePlan.noiseSchedule;
 
+  const negNorm = normalizePromptCompare(negative);
+  const defaultUcNorm = normalizePromptCompare(defaultUndesired);
+  const artistNegNorm = normalizePromptCompare(artistTerms.negative);
   const finalNegative = isV5Medium
     ? defaultUndesired
-    : dedupeJoinCommaParts([defaultUndesired, artistTerms.negative, negative]);
+    : dedupeJoinCommaParts([
+        defaultUcNorm && negNorm.includes(defaultUcNorm) ? '' : defaultUndesired,
+        artistNegNorm && negNorm.includes(artistNegNorm) ? '' : artistTerms.negative,
+        negative,
+      ]);
 
   const cleanChars = (Array.isArray(characters) ? characters : [])
     .filter((c) => isPlainObject(c) && (clampString(c.tag, 1200, '') || clampString(c.nl, 1200, '')))
@@ -3125,8 +3142,10 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     title: clampString(raw.title, 120, ''),
     caption: clampString(raw.caption, 800, ''),
     prompt: clampString(raw.prompt, 4000, ''),
+    rawPrompt: clampString(raw.rawPrompt, 4000, ''),
     nl: clampString(raw.nl, 2000, ''),
     negative: clampString(raw.negative, 2000, ''),
+    rawNegative: clampString(raw.rawNegative, 2000, ''),
     characters,
     artistName: clampString(raw.artistName, 100, ''),
     seed,
@@ -3483,4 +3502,146 @@ export function togglePhotoRecordsFavorite(chatState, photoIds = [], forceFavori
   });
   next.apps.photos = photos;
   return { state: next, changedCount, favorite: targetVal };
+}
+
+function escapeRegexLiteral(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildFlexibleCommaPhraseRegex(phrase, anchor = 'end') {
+  const parts = String(phrase || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(escapeRegexLiteral);
+  if (parts.length === 0) return null;
+  const body = parts.join('\\s*,\\s*');
+  return anchor === 'start'
+    ? new RegExp(`^\\s*,?\\s*${body}(?:\\s*,\\s*|$)`, 'i')
+    : new RegExp(`(?:^|,\\s*)${body}\\s*,?\\s*$`, 'i');
+}
+
+function stripTrailingDefaultQualityTags(rawPrompt) {
+  let text = String(rawPrompt || '').trim();
+  if (!text) return '';
+  const suffixes = [...new Set(Object.values(NAI_DEFAULT_QUALITY_TAGS).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  const regexList = suffixes.map((s) => buildFlexibleCommaPhraseRegex(s, 'end')).filter(Boolean);
+  let changed = true;
+  while (changed && text) {
+    changed = false;
+    for (const re of regexList) {
+      if (re.test(text)) {
+        text = text.replace(re, '').replace(/^[\s,]+|[\s,]+$/g, '').trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return text;
+}
+
+function stripLeadingDefaultUndesired(rawNegative) {
+  let text = String(rawNegative || '').trim();
+  if (!text) return '';
+  const prefixes = [...new Set(Object.values(NAI_DEFAULT_UNDESIRED).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  const regexList = prefixes.map((p) => buildFlexibleCommaPhraseRegex(p, 'start')).filter(Boolean);
+  let changed = true;
+  while (changed && text) {
+    changed = false;
+    for (const re of regexList) {
+      if (re.test(text)) {
+        text = text.replace(re, '').replace(/^[\s,]+|[\s,]+$/g, '').trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return text;
+}
+
+/**
+ * Resolves a clean Stage-2 image generation spec directly from stored Photos history
+ * so `rerollImageOnly: true` ("重Roll图") skips Stage-1 LLM 100% without double-stacking artist/quality tags.
+ */
+export function findRerollSpecForTarget(
+  chatState,
+  {
+    kind = 'social',
+    appId = '',
+    postId = '',
+    commentId = '',
+    messageId = '',
+    mediaIndex = 0,
+    avatarTargetKey = '',
+    currentUrl = '',
+  } = {}
+) {
+  const photos = normalizePhotosState(chatState?.apps?.photos);
+  const items = photos.items;
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  const hasPrompt = (it) => Boolean(it && (String(it.rawPrompt || '').trim() || String(it.prompt || '').trim()));
+  let hit = null;
+
+  // 1) First match by currentUrl
+  const normCurrentUrl = toDisplayImageUrl(currentUrl || '');
+  if (normCurrentUrl) {
+    hit = items.find((it) => hasPrompt(it) && toDisplayImageUrl(it.url) === normCurrentUrl) || null;
+  }
+
+  // 2) Otherwise, if kind === 'avatar' and avatarTargetKey
+  const cleanAvatarKey = clampString(String(avatarTargetKey || ''), 100, '');
+  if (!hit && kind === 'avatar' && cleanAvatarKey) {
+    hit = items.find((it) => hasPrompt(it) && it.kind === 'avatar' && it.avatarTargetKey === cleanAvatarKey) || null;
+  }
+
+  // 3) Otherwise, for social / imessage / live
+  const cleanAppId = clampString(String(appId || ''), 40, '');
+  const targetPostId = String(messageId || postId || '').trim();
+  const targetCommentId = String(commentId || '').trim();
+  const targetMediaIndex = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  if (!hit && kind !== 'avatar' && cleanAppId && targetPostId) {
+    hit = items.find((it) => (
+      hasPrompt(it)
+      && it.sourceApp === cleanAppId
+      && it.sourcePostId === targetPostId
+      && String(it.sourceCommentId || '') === targetCommentId
+      && Number(it.mediaIndex || 0) === targetMediaIndex
+    )) || null;
+  }
+
+  if (!hit) return null;
+
+  const hasRawPrompt = Boolean(String(hit.rawPrompt || '').trim());
+  const prompt = hasRawPrompt
+    ? String(hit.rawPrompt).trim()
+    : stripTrailingDefaultQualityTags(hit.prompt || '');
+  if (!prompt) return null;
+
+  const hasRawNegative = Boolean(String(hit.rawNegative || '').trim());
+  const negative = hasRawNegative
+    ? String(hit.rawNegative).trim()
+    : (hasRawPrompt ? '' : stripLeadingDefaultUndesired(hit.negative || ''));
+
+  const defaultSize = kind === 'avatar' ? 'square' : 'portrait';
+  const size = VALID_IMAGE_SIZES.has(hit.size) ? hit.size : defaultSize;
+  const characters = Array.isArray(hit.characters)
+    ? hit.characters.map((c) => ({
+        name: clampString(c?.name, 80, ''),
+        tag: clampString(c?.tag, 1200, ''),
+        nl: clampString(c?.nl, 1200, ''),
+      }))
+    : [];
+
+  return {
+    ok: true,
+    photoId: hit.id,
+    prompt,
+    nl: String(hit.nl || '').trim(),
+    negative,
+    characters,
+    size,
+  };
 }

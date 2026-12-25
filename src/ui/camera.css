@@ -474,6 +474,13 @@
   border: 0.5px solid var(--cam-sep);
 }
 
+#st-cyber-phone-root .st-cp-cam-btn--reroll {
+  flex: 0 0 auto;
+  background: var(--cam-blue-soft);
+  color: var(--cam-blue);
+  font-weight: 700;
+}
+
 #st-cyber-phone-root .st-cp-cam-btn--danger {
   flex: 0 0 auto;
   background: var(--cam-danger);
@@ -673,13 +680,14 @@
 #st-cyber-phone-root .st-cp-cam-person__main {
   display: flex;
   align-items: center;
-  gap: 11px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 #st-cyber-phone-root .st-cp-cam-avatar {
   flex: 0 0 auto;
-  width: 50px;
-  height: 50px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   border: 1.5px solid var(--cam-sep);
   background: var(--cam-card2);
@@ -714,9 +722,9 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-person__infobtn {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 46px;
+  flex: 1 1 62px;
+  min-width: 62px;
+  min-height: 44px;
   border: 0;
   padding: 2px 0;
   background: transparent;
@@ -823,27 +831,43 @@
   color: var(--cam-accent-ink);
 }
 
-/* Comfortable Action Pair (`微调` + `拍摄/重拍`) */
+/* Action Zone (`微调` + `拍摄` OR `微调` + `↻ 重Roll图` + `✍️ 重写词`) */
 #st-cyber-phone-root .st-cp-cam-person__acts {
   flex: 0 0 auto;
+  margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__acts.is-triple {
+  gap: 4px;
 }
 
 #st-cyber-phone-root .st-cp-cam-tunebtn {
-  min-height: 36px;
-  padding: 0 11px;
+  min-height: 34px;
+  padding: 0 10px;
   border: 0.5px solid var(--cam-sep);
   border-radius: 999px;
   background: var(--cam-card2);
   color: var(--cam-text2);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-tunebtn {
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-tunebtn svg {
+  display: none;
 }
 
 #st-cyber-phone-root .st-cp-cam-tunebtn.has-custom {
@@ -858,19 +882,28 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-shootbtn {
-  min-height: 36px;
-  min-width: 72px;
-  padding: 0 13px;
+  min-height: 34px;
+  min-width: 68px;
+  padding: 0 12px;
   border: 0;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 700;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   cursor: pointer;
   transition: filter 0.12s ease, opacity 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-shootbtn {
+  min-height: 32px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 11.5px;
+  gap: 3px;
 }
 
 #st-cyber-phone-root .st-cp-cam-shootbtn:active:not(:disabled) {
@@ -890,6 +923,12 @@
 #st-cyber-phone-root .st-cp-cam-shootbtn.is-reroll {
   background: var(--cam-blue-soft);
   color: var(--cam-blue);
+}
+
+#st-cyber-phone-root .st-cp-cam-shootbtn.is-rewrite {
+  background: var(--cam-accent-soft);
+  color: var(--cam-accent-ink);
+  border: 0.5px solid rgba(245, 158, 11, 0.28);
 }
 
 /* ---------- Unified Tuning Drawer (`拍摄偏好` | `固定外貌锚点`) ---------- */
@@ -953,6 +992,12 @@
   background: var(--cam-accent-soft);
   color: var(--cam-accent-ink);
   font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-cam-drawer__note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--cam-text3);
 }
 
 #st-cyber-phone-root .st-cp-cam-drawer__foot {
@@ -1431,18 +1476,31 @@
   min-height: 36px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
-  padding: 6px 16px;
+  padding: 6px 14px;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 #st-cyber-phone-root .st-cp-cam-zoom__btn.is-primary {
   border-color: transparent;
   background: #ffd60a;
   color: #18181b;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom__btn.is-secondary {
+  border-color: rgba(94, 176, 255, 0.48);
+  background: rgba(10, 132, 255, 0.26);
+  color: #d6ebff;
   font-weight: 700;
 }
 

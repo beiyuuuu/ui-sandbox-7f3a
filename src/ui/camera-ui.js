@@ -325,7 +325,8 @@ export function createCameraSubApp(host = {}) {
     drawerSubTab: {}, // targetKey -> 'direction' | 'appearance'
     directions: {}, // targetKey -> string
     appearanceDrafts: {}, // targetKey -> { tag, nl }
-    previewZoom: null, // { url, name, targetKey, meta }
+    previewZoom: null, // { url, name, targetKey, meta, canRerollAvatar }
+    activeGenMode: '', // '' | 'reroll' | 'rewrite'
     // Two-tap armed safety confirmations: actionKey -> expiry timestamp
     armedAction: '',
     armedUntil: 0,
@@ -465,6 +466,12 @@ export function createCameraSubApp(host = {}) {
     const wrap = makeEl(doc, 'div', 'st-cp-cam-body');
     const chatAvatars = isObj(vm?.chatState?.avatars) ? vm.chatState.avatars : {};
     const globalAvatars = isObj(vm?.prefs?.customAvatars) ? vm.prefs.customAvatars : {};
+    const photosItems = normalizePhotosState(vm?.chatState?.apps?.photos).items;
+    const avatarPhotoTargetKeys = new Set(
+      photosItems
+        .map((p) => String(p?.avatarTargetKey || '').trim())
+        .filter(Boolean)
+    );
     const task = isObj(vm?.cameraTask) ? vm.cameraTask : {};
     const batchRunning = Boolean(task.batchRunning);
     const activeTargetKey = String(task.activeTargetKey || '');
@@ -751,6 +758,8 @@ export function createCameraSubApp(host = {}) {
           })
         );
         const hasChatSpecific = Boolean(chatUrl);
+        const hasAvatarPhotoRecord = avatarPhotoTargetKeys.has(item.key);
+        const canRerollAvatar = hasChatSpecific;
         const hasGlobalFallback = !hasChatSpecific && Boolean(globalAvatars[item.key]);
         const isGeneratingThis = activeTargetKey === item.key;
         const isDrawerOpen = local.openDrawers.has(item.key);
@@ -767,7 +776,7 @@ export function createCameraSubApp(host = {}) {
 
         const mainLine = makeEl(doc, 'div', 'st-cp-cam-person__main');
 
-        // 1. 52x52 Portrait Ring Avatar Button
+        // 1. Portrait Ring Avatar Button
         const thumbBtn = makeEl(
           doc,
           'button',
@@ -788,6 +797,7 @@ export function createCameraSubApp(host = {}) {
               targetKey: item.key,
               meta: item.meta,
               hasChatSpecific,
+              canRerollAvatar: hasChatSpecific || hasAvatarPhotoRecord,
             };
             rerender();
           });
@@ -807,14 +817,15 @@ export function createCameraSubApp(host = {}) {
 
         const nameLine = makeEl(doc, 'div', 'st-cp-cam-person__nameline');
         nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-person__name', item.name));
-        if (hasChatSpecific) {
-          nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', '本卡已拍'));
-        } else if (hasGlobalFallback) {
+        if (!hasChatSpecific && hasGlobalFallback) {
           nameLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag', '全局默认'));
         }
         infoBtn.appendChild(nameLine);
 
         const metaLine = makeEl(doc, 'div', 'st-cp-cam-person__metaline');
+        if (hasChatSpecific) {
+          metaLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', '本卡已拍'));
+        }
         if (appInfo.supportsAppearance) {
           const dotCls = appInfo.source === 'baibai'
             ? 'is-bbi'
@@ -831,8 +842,12 @@ export function createCameraSubApp(host = {}) {
         infoBtn.appendChild(metaLine);
         mainLine.appendChild(infoBtn);
 
-        // 3. Spacious Two-Button Right Action Zone (>= 36px height!)
-        const acts = makeEl(doc, 'div', 'st-cp-cam-person__acts');
+        // 3. Right Action Zone (`微调` + `拍摄` OR `微调` + `↻ 重Roll图` + `✍️ 重写词`)
+        const acts = makeEl(
+          doc,
+          'div',
+          `st-cp-cam-person__acts${canRerollAvatar ? ' is-triple' : ''}`
+        );
 
         const tuneBtn = makeEl(
           doc,
@@ -848,30 +863,77 @@ export function createCameraSubApp(host = {}) {
         tuneBtn.addEventListener('click', () => togglePersonDrawer(item));
         acts.appendChild(tuneBtn);
 
-        const shootBtn = makeEl(
-          doc,
-          'button',
-          `st-cp-cam-shootbtn ${hasChatSpecific ? 'is-reroll' : 'is-fresh'}`
-        );
-        shootBtn.type = 'button';
-        shootBtn.disabled = busyAny;
-        shootBtn.setAttribute('data-cam-shoot', item.key);
-        if (isGeneratingThis) {
-          shootBtn.appendChild(createSvgIcon(doc, 'spinner', 14, 2.1, 'st-cp-cam-spin'));
-          shootBtn.appendChild(makeEl(doc, 'span', '', '显影中'));
-        } else {
-          shootBtn.appendChild(createSvgIcon(doc, hasChatSpecific ? 'refresh' : 'sparkles', 14, 2.1));
-          shootBtn.appendChild(makeEl(doc, 'span', '', hasChatSpecific ? '重拍' : '拍摄'));
-        }
-        shootBtn.addEventListener('click', () => {
-          emit('onGenerateAvatar', {
-            targetKey: item.key,
-            targetMeta: item.meta,
-            userDirection: local.directions[item.key] || '',
-            styleMode: cameraConfig.avatarStyleMode,
+        if (canRerollAvatar) {
+          const rerollBtn = makeEl(doc, 'button', 'st-cp-cam-shootbtn is-reroll');
+          rerollBtn.type = 'button';
+          rerollBtn.disabled = busyAny;
+          rerollBtn.title = '保持当前提示词不变，仅重新出图（不消耗 LLM）';
+          rerollBtn.setAttribute('data-cam-reroll', item.key);
+          if (isGeneratingThis && local.activeGenMode === 'reroll') {
+            rerollBtn.appendChild(createSvgIcon(doc, 'spinner', 12, 2.1, 'st-cp-cam-spin'));
+            rerollBtn.appendChild(makeEl(doc, 'span', '', '重Roll'));
+          } else {
+            rerollBtn.appendChild(makeEl(doc, 'span', '', '↻ 重Roll图'));
+          }
+          rerollBtn.addEventListener('click', () => {
+            local.activeGenMode = 'reroll';
+            emit('onGenerateAvatar', {
+              targetKey: item.key,
+              targetMeta: item.meta,
+              userDirection: local.directions[item.key] || '',
+              styleMode: cameraConfig.avatarStyleMode,
+              rerollImageOnly: true,
+            });
           });
-        });
-        acts.appendChild(shootBtn);
+          acts.appendChild(rerollBtn);
+
+          const rewriteBtn = makeEl(doc, 'button', 'st-cp-cam-shootbtn is-rewrite');
+          rewriteBtn.type = 'button';
+          rewriteBtn.disabled = busyAny;
+          rewriteBtn.title = '重新调用头像预设重写提示词并重拍';
+          rewriteBtn.setAttribute('data-cam-shoot', item.key);
+          if (isGeneratingThis && local.activeGenMode !== 'reroll') {
+            rewriteBtn.appendChild(createSvgIcon(doc, 'spinner', 12, 2.1, 'st-cp-cam-spin'));
+            rewriteBtn.appendChild(makeEl(doc, 'span', '', '重写中'));
+          } else {
+            rewriteBtn.appendChild(makeEl(doc, 'span', '', '✍️ 重写词'));
+          }
+          rewriteBtn.addEventListener('click', () => {
+            local.activeGenMode = 'rewrite';
+            emit('onGenerateAvatar', {
+              targetKey: item.key,
+              targetMeta: item.meta,
+              userDirection: local.directions[item.key] || '',
+              styleMode: cameraConfig.avatarStyleMode,
+              rerollImageOnly: false,
+            });
+          });
+          acts.appendChild(rewriteBtn);
+        } else {
+          const shootBtn = makeEl(doc, 'button', 'st-cp-cam-shootbtn is-fresh');
+          shootBtn.type = 'button';
+          shootBtn.disabled = busyAny;
+          shootBtn.title = '调用头像预设生成提示词并拍摄头像';
+          shootBtn.setAttribute('data-cam-shoot', item.key);
+          if (isGeneratingThis) {
+            shootBtn.appendChild(createSvgIcon(doc, 'spinner', 14, 2.1, 'st-cp-cam-spin'));
+            shootBtn.appendChild(makeEl(doc, 'span', '', '显影中'));
+          } else {
+            shootBtn.appendChild(createSvgIcon(doc, 'sparkles', 14, 2.1));
+            shootBtn.appendChild(makeEl(doc, 'span', '', '拍摄'));
+          }
+          shootBtn.addEventListener('click', () => {
+            local.activeGenMode = 'rewrite';
+            emit('onGenerateAvatar', {
+              targetKey: item.key,
+              targetMeta: item.meta,
+              userDirection: local.directions[item.key] || '',
+              styleMode: cameraConfig.avatarStyleMode,
+              rerollImageOnly: false,
+            });
+          });
+          acts.appendChild(shootBtn);
+        }
 
         mainLine.appendChild(acts);
         row.appendChild(mainLine);
@@ -965,6 +1027,19 @@ export function createCameraSubApp(host = {}) {
             }
             dirBox.appendChild(vibeRow);
 
+            dirBox.appendChild(
+              makeEl(
+                doc,
+                'div',
+                'st-cp-cam-drawer__note',
+                canRerollAvatar
+                  ? (hasCustomDir
+                      ? '已填拍摄偏好：点击「✍️ 重写词」将按此要求调用头像预设重写提示词并重拍；「↻ 重Roll图」仅沿用原词刷图。'
+                      : '补充偏好后点「✍️ 重写词」可按新要求重写构图；仅换随机种子刷图请点「↻ 重Roll图」（省 LLM）。')
+                  : '填写或点选上方偏好后，点击拍摄将交由头像预设生成专属构图提示词。'
+              )
+            );
+
             const dirFoot = makeEl(doc, 'div', 'st-cp-cam-drawer__foot');
             if (hasChatSpecific) {
               const resetKey = `reset_av:${item.key}`;
@@ -984,20 +1059,50 @@ export function createCameraSubApp(host = {}) {
               dirFoot.appendChild(resetBtn);
             }
 
+            if (canRerollAvatar) {
+              const drawerRerollBtn = makeEl(
+                doc,
+                'button',
+                'st-cp-cam-btn st-cp-cam-btn--reroll st-cp-cam-btn--sm',
+                '↻ 重Roll图'
+              );
+              drawerRerollBtn.type = 'button';
+              drawerRerollBtn.disabled = busyAny;
+              drawerRerollBtn.title = '保持当前提示词不变，仅重新出图（不消耗 LLM）';
+              drawerRerollBtn.addEventListener('click', () => {
+                local.activeGenMode = 'reroll';
+                emit('onGenerateAvatar', {
+                  targetKey: item.key,
+                  targetMeta: item.meta,
+                  userDirection: local.directions[item.key] || '',
+                  styleMode: cameraConfig.avatarStyleMode,
+                  rerollImageOnly: true,
+                });
+              });
+              dirFoot.appendChild(drawerRerollBtn);
+            }
+
             const shootNowBtn = makeEl(
               doc,
               'button',
               'st-cp-cam-btn st-cp-cam-btn--primary st-cp-cam-btn--sm',
-              hasCustomDir ? '按此偏好立即拍摄' : (hasChatSpecific ? '立即重拍一张' : '立即拍摄头像')
+              canRerollAvatar
+                ? (hasCustomDir ? '✍️ 按偏好重写词' : '✍️ 重写提示词')
+                : (hasCustomDir ? '✨ 按此偏好立即拍摄' : '✨ 立即拍摄头像')
             );
             shootNowBtn.type = 'button';
             shootNowBtn.disabled = busyAny;
+            shootNowBtn.title = canRerollAvatar
+              ? '重新调用头像预设重写提示词并重拍'
+              : '调用头像预设生成提示词并拍摄头像';
             shootNowBtn.addEventListener('click', () => {
+              local.activeGenMode = 'rewrite';
               emit('onGenerateAvatar', {
                 targetKey: item.key,
                 targetMeta: item.meta,
                 userDirection: local.directions[item.key] || '',
                 styleMode: cameraConfig.avatarStyleMode,
+                rerollImageOnly: false,
               });
             });
             dirFoot.appendChild(shootNowBtn);
@@ -2239,9 +2344,11 @@ export function createCameraSubApp(host = {}) {
     const epSheet = buildEndpointEditorSheet(doc, cameraConfig);
     if (epSheet) container.appendChild(epSheet);
 
-    // 5. Portrait Zoom Lightbox with Quick Reroll & Photos Jump
+    // 5. Portrait Zoom Lightbox with Explicit Reroll vs Prompt-Rewrite & Photos Jump
     if (local.previewZoom && sanitizeGeneratedImageUrl(local.previewZoom.url)) {
       const pz = local.previewZoom;
+      const zoomTask = isObj(vm?.cameraTask) ? vm.cameraTask : {};
+      const zoomBusy = Boolean(vm?.isGenerating || zoomTask.batchRunning || zoomTask.activeTargetKey);
       const ov = makeEl(doc, 'div', 'st-cp-cam-zoom');
       ov.setAttribute('role', 'dialog');
       ov.setAttribute('aria-label', `${pz.name} 头像大图`);
@@ -2263,19 +2370,43 @@ export function createCameraSubApp(host = {}) {
       zActs.addEventListener('click', (e) => e.stopPropagation());
 
       if (pz.targetKey) {
-        const zReroll = makeEl(doc, 'button', 'st-cp-cam-zoom__btn is-primary', '重拍一张');
+        const zReroll = makeEl(doc, 'button', 'st-cp-cam-zoom__btn is-primary', '↻ 重Roll图');
         zReroll.type = 'button';
+        zReroll.disabled = zoomBusy;
+        zReroll.title = '保持当前提示词不变，仅重新出图（不消耗 LLM）';
+        zReroll.setAttribute('data-cam-zoom-act', 'reroll');
         zReroll.addEventListener('click', () => {
           local.previewZoom = null;
+          local.activeGenMode = 'reroll';
           emit('onGenerateAvatar', {
             targetKey: pz.targetKey,
             targetMeta: pz.meta || { name: pz.name },
             userDirection: local.directions[pz.targetKey] || '',
             styleMode: cameraConfig.avatarStyleMode,
+            rerollImageOnly: true,
           });
           rerender();
         });
         zActs.appendChild(zReroll);
+
+        const zRewrite = makeEl(doc, 'button', 'st-cp-cam-zoom__btn is-secondary', '✍️ 重写提示词');
+        zRewrite.type = 'button';
+        zRewrite.disabled = zoomBusy;
+        zRewrite.title = '重新调用头像预设重写提示词并重拍';
+        zRewrite.setAttribute('data-cam-zoom-act', 'rewrite');
+        zRewrite.addEventListener('click', () => {
+          local.previewZoom = null;
+          local.activeGenMode = 'rewrite';
+          emit('onGenerateAvatar', {
+            targetKey: pz.targetKey,
+            targetMeta: pz.meta || { name: pz.name },
+            userDirection: local.directions[pz.targetKey] || '',
+            styleMode: cameraConfig.avatarStyleMode,
+            rerollImageOnly: false,
+          });
+          rerender();
+        });
+        zActs.appendChild(zRewrite);
       }
 
       const zPhotos = makeEl(doc, 'button', 'st-cp-cam-zoom__btn', '在相册查看');

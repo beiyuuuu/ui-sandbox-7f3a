@@ -311,6 +311,7 @@ import {
   removePhotoRecords,
   reapplyPhotoRecord,
   togglePhotoRecordsFavorite,
+  findRerollSpecForTarget,
 } from './src/core/image-bridge.js';
 
 const EXTENSION_ID = 'st_cyber_phone';
@@ -2172,6 +2173,7 @@ async function generateLiveFrameForCurrentScene({
   roomId = '',
   userDirection = '',
   inlineRawText = '',
+  rerollImageOnly = false,
 } = {}) {
   const context = getHostContext();
   const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
@@ -2196,7 +2198,27 @@ async function generateLiveFrameForCurrentScene({
   const selectedArtistId = camCfg.liveArtistId || camCfg.socialArtistId || 'follow_plugin';
 
   let genSpec = null;
-  if (typeof inlineRawText === 'string' && inlineRawText.trim()) {
+  let usedCachedSpec = false;
+
+  if (Boolean(rerollImageOnly)) {
+    const cachedSpec = findRerollSpecForTarget(runtimeState.chatState, {
+      kind: 'social',
+      appId: 'live',
+      postId: targetRoomId || 'live_room',
+      currentUrl: roomObj?.frameUrl || lv.frameUrl || '',
+    });
+    if (cachedSpec) {
+      genSpec = {
+        ...cachedSpec,
+        baseAppearances: [],
+      };
+      usedCachedSpec = true;
+    } else {
+      notifyIsland('未找到该直播画面的缓存提示词，已自动为你走预设生成新词并出图', 'info');
+    }
+  }
+
+  if (!genSpec && typeof inlineRawText === 'string' && inlineRawText.trim()) {
     const inlineParsed = parseImageGenPromptOutput(inlineRawText, {
       defaultTagType: 'image',
       defaultSize: 'portrait',
@@ -2262,15 +2284,17 @@ async function generateLiveFrameForCurrentScene({
     genSpec = parsed;
   }
 
-  const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
-    baseAppearances: genSpec.baseAppearances,
-    characters: genSpec.characters,
-    baibaiCharacters: imageStatus.baibaiCharacters,
-    userName: getUserName(context),
-  });
-  if (autoApp.changed) {
-    runtimeState.chatState = autoApp.state;
-    saveChatState(context, runtimeState.chatState);
+  if (!usedCachedSpec) {
+    const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
+      baseAppearances: genSpec.baseAppearances,
+      characters: genSpec.characters,
+      baibaiCharacters: imageStatus.baibaiCharacters,
+      userName: getUserName(context),
+    });
+    if (autoApp.changed) {
+      runtimeState.chatState = autoApp.state;
+      saveChatState(context, runtimeState.chatState);
+    }
   }
 
   const imgRes = await generateImageViaBridge({
@@ -2280,6 +2304,7 @@ async function generateLiveFrameForCurrentScene({
     negative: genSpec.negative,
     characters: genSpec.characters,
     size: genSpec.size || 'portrait',
+    seed: undefined,
     cameraConfig: camCfg,
     selectedPlanId: camCfg.livePlanId,
     selectedArtistId,
@@ -2319,8 +2344,10 @@ async function generateLiveFrameForCurrentScene({
     title: streamerName || 'TikTok 直播',
     caption,
     prompt: imgRes.finalPrompt,
-    nl: imgRes.finalNl,
+    rawPrompt: genSpec.prompt,
+    nl: genSpec.nl || imgRes.finalNl,
     negative: imgRes.finalNegative,
+    rawNegative: genSpec.negative,
     characters: genSpec.characters || [],
     artistName: imgRes.artistName || '',
     seed: imgRes.seed,
@@ -2337,8 +2364,11 @@ async function generateLiveFrameForCurrentScene({
     ok: true,
     url: uploaded.url,
     prompt: imgRes.finalPrompt,
+    rawPrompt: genSpec.prompt,
     negative: imgRes.finalNegative,
+    rawNegative: genSpec.negative,
     size: genSpec.size || 'portrait',
+    usedCachedSpec,
   };
 }
 
@@ -5121,22 +5151,29 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onGenerateLiveFrame: async ({ roomId = '', userDirection = '' } = {}) => {
+    onGenerateLiveFrame: async ({ roomId = '', userDirection = '', rerollImageOnly = false } = {}) => {
       if (runtimeState.isGenerating || runtimeState.liveFrameGenerating) {
         notifyIsland('后台正在生成中，请稍候', 'info');
         return { ok: false, error: '后台正在生成中，请稍候' };
       }
+      const isRerollOnly = Boolean(rerollImageOnly);
       runtimeState.liveFrameGenerating = true;
-      runtimeState.generatingLabel = '正在渲染当前直播画面…';
+      runtimeState.generatingLabel = isRerollOnly ? '正在用原提示词重Roll直播画面…' : '正在渲染当前直播画面…';
       renderAll();
       try {
         const res = await generateLiveFrameForCurrentScene({
           roomId: roomId || runtimeState.chatState.apps.live?.activeRoomId || '',
           userDirection,
           inlineRawText: '',
+          rerollImageOnly: isRerollOnly,
         });
         if (res.ok) {
-          notifyIsland('直播实时画面已显影，并存入本聊天相册', 'success');
+          notifyIsland(
+            isRerollOnly && res.usedCachedSpec
+              ? '已用原提示词重Roll直播新画面，并存入相册'
+              : '直播实时画面已显影，并存入本聊天相册',
+            'success'
+          );
         } else {
           const msg = res.error || '生成直播画面失败';
           setStatusBanner(msg, 'error', 5500);
@@ -6183,19 +6220,22 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onGenerateAvatar: async ({ targetKey = '__self__', targetMeta = {}, userDirection = '', styleMode = '' } = {}) => {
+    onGenerateAvatar: async ({ targetKey = '__self__', targetMeta = {}, userDirection = '', styleMode = '', rerollImageOnly = false } = {}) => {
       const context = getHostContext();
       const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
       const effectiveStyle = styleMode || camCfg.avatarStyleMode || 'realistic_vibe';
       const cleanKey = normalizeCustomAvatarKey(targetKey);
       if (!cleanKey) return { ok: false, error: '无效的头像目标' };
 
+      const isRerollOnly = Boolean(rerollImageOnly);
       const targetName = String(targetMeta?.name || cleanKey).trim();
       const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       runtimeState.cameraTask.activeTargetKey = cleanKey;
       runtimeState.cameraTask.abortController = abortCtrl;
       runtimeState.isGenerating = true;
-      runtimeState.generatingLabel = `正在为「${targetName}」生成头像…`;
+      runtimeState.generatingLabel = isRerollOnly
+        ? `正在用原提示词重Roll「${targetName}」头像…`
+        : `正在为「${targetName}」生成头像…`;
       renderAll();
 
       try {
@@ -6205,10 +6245,16 @@ function createUICallbacks() {
           targetMeta,
           userDirection,
           styleMode: effectiveStyle,
+          rerollImageOnly: isRerollOnly,
           signal: abortCtrl?.signal,
         });
         if (res.ok) {
-          notifyIsland(`「${targetName}」头像已显影并应用到本聊天`, 'success');
+          notifyIsland(
+            isRerollOnly && res.usedCachedSpec
+              ? `已用原提示词重Roll新头像（${targetName}）`
+              : `「${targetName}」头像已显影并应用到本聊天`,
+            'success'
+          );
         } else if (res.error) {
           notifyIsland(res.error, 'error');
         }
@@ -6342,9 +6388,14 @@ function createUICallbacks() {
         : camCfg.socialArtistId;
       const mediaIndex = Math.max(0, Number(payload.mediaIndex) || 0);
       const caption = String(payload.caption || '').trim() || '手机日常配图';
+      const rerollImageOnly = Boolean(payload.rerollImageOnly);
+      const resolvedPostId = payload.postId
+        || (appId === 'live' ? (runtimeState.chatState.apps.live?.activeRoomId || 'live_room') : '');
 
       try {
         let genSpec = null;
+        let usedCachedSpec = false;
+
         if (payload.directPrompt && String(payload.directPrompt).trim()) {
           genSpec = {
             size: payload.directSize || 'portrait',
@@ -6354,7 +6405,28 @@ function createUICallbacks() {
             characters: [],
             baseAppearances: [],
           };
-        } else {
+        } else if (rerollImageOnly) {
+          const cachedSpec = findRerollSpecForTarget(runtimeState.chatState, {
+            kind: appId === 'imessage' ? 'imessage' : 'social',
+            appId,
+            postId: resolvedPostId,
+            commentId: payload.commentId || '',
+            messageId: payload.messageId || '',
+            mediaIndex,
+            currentUrl: payload.currentUrl || '',
+          });
+          if (cachedSpec) {
+            genSpec = {
+              ...cachedSpec,
+              baseAppearances: [],
+            };
+            usedCachedSpec = true;
+          } else {
+            notifyIsland('未找到该图的缓存提示词，已自动为你走预设生成新词并出图', 'info');
+          }
+        }
+
+        if (!genSpec) {
           const mediaTaggerContext = buildMediaTaggerContext({
             appId,
             chatState: runtimeState.chatState,
@@ -6363,7 +6435,7 @@ function createUICallbacks() {
             userName: getUserName(context),
             userPersona: getUserPersona(context),
             target: {
-              postId: payload.postId,
+              postId: resolvedPostId,
               commentId: payload.commentId || '',
               isStory: Boolean(payload.isStory),
               messageId: payload.messageId,
@@ -6434,6 +6506,7 @@ function createUICallbacks() {
           negative: genSpec.negative,
           characters: genSpec.characters,
           size: genSpec.size,
+          seed: undefined,
           cameraConfig: camCfg,
           selectedPlanId: selectedMediaPlanId,
           selectedArtistId: selectedMediaArtistId,
@@ -6509,7 +6582,7 @@ function createUICallbacks() {
           originChatKey: chatKey,
           kind: appId === 'imessage' ? 'imessage' : 'social',
           sourceApp: appId,
-          sourcePostId: payload.messageId || payload.postId || '',
+          sourcePostId: payload.messageId || resolvedPostId || '',
           sourceCommentId: payload.commentId || '',
           sourceContactId: payload.contactId || '',
           sourceContactName: payload.contactName || '',
@@ -6517,8 +6590,10 @@ function createUICallbacks() {
           title: payload.authorName || appId,
           caption,
           prompt: imgRes.finalPrompt,
-          nl: imgRes.finalNl,
+          rawPrompt: genSpec.prompt,
+          nl: genSpec.nl || imgRes.finalNl,
           negative: imgRes.finalNegative,
+          rawNegative: genSpec.negative,
           characters: genSpec.characters || [],
           artistName: imgRes.artistName || '',
           seed: imgRes.seed,
@@ -6530,15 +6605,23 @@ function createUICallbacks() {
         });
         runtimeState.chatState = appended.state;
         saveChatState(context, runtimeState.chatState);
-        notifyIsland('配图显影完成，已存入本聊天相册', 'success');
+        notifyIsland(
+          rerollImageOnly && usedCachedSpec
+            ? '已用原提示词重Roll新图，并存入相册'
+            : '配图显影完成，已存入本聊天相册',
+          'success'
+        );
         renderAll();
 
         return {
           ok: true,
           url: uploaded.url,
           prompt: imgRes.finalPrompt,
+          rawPrompt: genSpec.prompt,
           negative: imgRes.finalNegative,
+          rawNegative: genSpec.negative,
           size: genSpec.size,
+          usedCachedSpec,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -6610,6 +6693,7 @@ async function generateSingleAvatarFlow({
   targetMeta = {},
   userDirection = '',
   styleMode = 'realistic_vibe',
+  rerollImageOnly = false,
   signal = undefined,
 }) {
   const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
@@ -6619,75 +6703,101 @@ async function generateSingleAvatarFlow({
   const targetName = String(targetMeta?.name || targetKey).trim();
 
   try {
-    const activeAvatarPlan = resolveActiveImagePlan(camCfg, 'avatar');
-    const avatarStudioContext = buildAvatarStudioContext({
-      targetKey,
-      targetMeta,
-      chatState: runtimeState.chatState,
-      context,
-      charName: getCharName(context),
-      userName: getUserName(context),
-      userPersona: getUserPersona(context),
-      styleMode,
-      imageStatus,
-      channel: camCfg.channel,
-      selectedPlan: activeAvatarPlan.plan,
-      selectedArtistId: camCfg.avatarArtistId,
-      cameraConfig: camCfg,
-      userDirection,
-    });
-    const ctxPack = await prepareAppPromptContext('avatar_studio', context, {
-      includeContactsByDefault: false,
-      avatarStudioContext,
-    });
-    const basePrompts = buildStandaloneAvatarStudioPrompt({
-      targetName,
-      styleMode,
-      userDirection,
-    });
-    const presetApplied = ctxPack.finalizePrompts(basePrompts);
-    recordPromptTrace({
-      appId: 'avatar_studio',
-      label: `头像工坊 · ${targetName}`,
-      routeSummary: describePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
-      orderedPrompts: presetApplied.orderedPrompts,
-    });
+    let usedSpec = null;
+    let usedCachedSpec = false;
 
-    const rawOut = await runBackgroundGeneration({
-      orderedPrompts: presetApplied.orderedPrompts,
-      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
-      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
-      context,
-      tavernHelper: globalThis.TavernHelper,
-    });
-    if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
-
-    const parsed = parseImageGenPromptOutput(rawOut, { defaultTagType: 'avatar', defaultSize: 'square' });
-    if (!parsed.ok) {
-      return { ok: false, error: parsed.error || '未能解析出 <cp_avatar_gen> 头像提示词' };
+    if (Boolean(rerollImageOnly)) {
+      const cachedSpec = findRerollSpecForTarget(runtimeState.chatState, {
+        kind: 'avatar',
+        avatarTargetKey: targetKey,
+        currentUrl: runtimeState.chatState.avatars?.[targetKey] || '',
+      });
+      if (cachedSpec) {
+        usedSpec = {
+          ...cachedSpec,
+          size: 'square',
+          baseAppearances: [],
+        };
+        usedCachedSpec = true;
+      } else {
+        notifyIsland('未找到该头像的原提示词记录，已自动走预设重写并拍摄', 'info');
+      }
     }
 
-    // Auto-lock newly generated base appearance into chatState.appearances
-    const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
-      baseAppearances: parsed.baseAppearances,
-      characters: parsed.characters,
-      baibaiCharacters: imageStatus.baibaiCharacters,
-      fallbackTargetKey: targetKey,
-      fallbackTargetName: targetName,
-      userName: getUserName(context),
-    });
-    if (autoApp.changed) {
-      runtimeState.chatState = autoApp.state;
-      saveChatState(context, runtimeState.chatState);
+    if (!usedSpec) {
+      const activeAvatarPlan = resolveActiveImagePlan(camCfg, 'avatar');
+      const avatarStudioContext = buildAvatarStudioContext({
+        targetKey,
+        targetMeta,
+        chatState: runtimeState.chatState,
+        context,
+        charName: getCharName(context),
+        userName: getUserName(context),
+        userPersona: getUserPersona(context),
+        styleMode,
+        imageStatus,
+        channel: camCfg.channel,
+        selectedPlan: activeAvatarPlan.plan,
+        selectedArtistId: camCfg.avatarArtistId,
+        cameraConfig: camCfg,
+        userDirection,
+      });
+      const ctxPack = await prepareAppPromptContext('avatar_studio', context, {
+        includeContactsByDefault: false,
+        avatarStudioContext,
+      });
+      const basePrompts = buildStandaloneAvatarStudioPrompt({
+        targetName,
+        styleMode,
+        userDirection,
+      });
+      const presetApplied = ctxPack.finalizePrompts(basePrompts);
+      recordPromptTrace({
+        appId: 'avatar_studio',
+        label: `头像工坊 · ${targetName}`,
+        routeSummary: describePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
+        orderedPrompts: presetApplied.orderedPrompts,
+      });
+
+      const rawOut = await runBackgroundGeneration({
+        orderedPrompts: presetApplied.orderedPrompts,
+        apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
+        sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
+        context,
+        tavernHelper: globalThis.TavernHelper,
+      });
+      if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
+
+      const parsed = parseImageGenPromptOutput(rawOut, { defaultTagType: 'avatar', defaultSize: 'square' });
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error || '未能解析出 <cp_avatar_gen> 头像提示词' };
+      }
+
+      // Auto-lock newly generated base appearance into chatState.appearances
+      const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
+        baseAppearances: parsed.baseAppearances,
+        characters: parsed.characters,
+        baibaiCharacters: imageStatus.baibaiCharacters,
+        fallbackTargetKey: targetKey,
+        fallbackTargetName: targetName,
+        userName: getUserName(context),
+      });
+      if (autoApp.changed) {
+        runtimeState.chatState = autoApp.state;
+        saveChatState(context, runtimeState.chatState);
+      }
+
+      usedSpec = parsed;
     }
 
     const imgRes = await generateImageViaBridge({
       channel: camCfg.channel,
-      prompt: parsed.prompt,
-      nl: parsed.nl,
-      negative: parsed.negative,
-      characters: parsed.characters,
+      prompt: usedSpec.prompt,
+      nl: usedSpec.nl,
+      negative: usedSpec.negative,
+      characters: usedSpec.characters,
       size: 'square',
+      seed: undefined,
       cameraConfig: camCfg,
       selectedPlanId: camCfg.avatarPlanId,
       selectedArtistId: camCfg.avatarArtistId,
@@ -6723,9 +6833,11 @@ async function generateSingleAvatarFlow({
       title: targetName,
       caption: `${targetName} · ${styleMode === 'portrait_face' ? '露脸肖像头像' : '真实网感头像'}`,
       prompt: imgRes.finalPrompt,
-      nl: imgRes.finalNl,
+      rawPrompt: usedSpec.prompt,
+      nl: usedSpec.nl || imgRes.finalNl,
       negative: imgRes.finalNegative,
-      characters: parsed.characters || [],
+      rawNegative: usedSpec.negative,
+      characters: usedSpec.characters || [],
       artistName: imgRes.artistName || '',
       seed: imgRes.seed,
       backend: imgRes.backend,
@@ -6737,7 +6849,7 @@ async function generateSingleAvatarFlow({
     runtimeState.chatState = appended.state;
     saveChatState(context, runtimeState.chatState);
     renderAll();
-    return { ok: true, url: uploaded.url };
+    return { ok: true, url: uploaded.url, usedCachedSpec };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

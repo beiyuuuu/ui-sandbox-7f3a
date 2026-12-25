@@ -1248,10 +1248,11 @@ export function buildWeiboMemorySummary(weiboState, userName = '玩家') {
 
   const lines = [];
   const mainHandle = mainAcc.handle || userName || '待推导大号';
+  const altHandle = altAcc.handle || '吃瓜不吐籽儿_99';
   const mainTitle = mainAcc.verifyLabel ? `（${mainAcc.verifyLabel}）` : '';
   const deltaText = mainAcc.followerDeltaText ? `，近期涨掉粉 ${mainAcc.followerDeltaText}` : '';
   lines.push(
-    `- 玩家微博大号：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 999999999, 0)}${deltaText}；小号：@${altAcc.handle || '吃瓜不吐籽儿_99'}`
+    `- 玩家微博大号（main，公开实名/本人账号）：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 999999999, 0)}${deltaText}；匿名吃瓜小号（alt，陌生路人马甲，角色与外界绝对不知皮下是玩家）：@${altHandle}`
   );
 
   if (hotSearches.length > 0) {
@@ -1276,13 +1277,18 @@ export function buildWeiboMemorySummary(weiboState, userName = '玩家') {
   const playerActivities = [];
   for (const post of posts) {
     if (post.isPlayerPost) {
-      const modeTag = post.accountMode === 'alt' ? '用匿名小号发博' : '用大号发博';
+      const modeTag = post.accountMode === 'alt'
+        ? `用匿名小号(@${post.authorName || altHandle}，外人不知皮下是玩家)发博`
+        : `用实名大号(@${post.authorName || mainHandle})发博`;
       playerActivities.push(`${modeTag}：「${clampString(post.content, 48)}」`);
     }
     if (Array.isArray(post.comments)) {
       for (const comment of post.comments) {
         if (comment.isPlayerReply) {
-          playerActivities.push(`在@${post.authorName}微博下评论：「${clampString(comment.content, 40)}」`);
+          const cModeTag = comment.accountMode === 'alt'
+            ? `用匿名小号(@${comment.authorName || altHandle}，外人不知皮下是玩家)`
+            : `用实名大号(@${comment.authorName || mainHandle})`;
+          playerActivities.push(`${cModeTag}在@${post.authorName}微博下评论：「${clampString(comment.content, 40)}」`);
         }
       }
     }
@@ -1337,7 +1343,9 @@ export function buildTurnExtensionPrompt({
   ].join('\n');
 }
 
-function collectPendingWeiboActivities(posts) {
+function collectPendingWeiboActivities(posts, weiboState = null, userName = '玩家') {
+  const mainHandle = clampString(weiboState?.accounts?.main?.handle || userName, 40, userName);
+  const altHandle = clampString(weiboState?.accounts?.alt?.handle || '吃瓜不吐籽儿_99', 40, '吃瓜不吐籽儿_99');
   const items = [];
   for (const post of Array.isArray(posts) ? posts : []) {
     if (!post || !post.id) continue;
@@ -1345,7 +1353,11 @@ function collectPendingWeiboActivities(posts) {
     const hasNpcComment = comments.some((c) => c && !c.isPlayerReply);
 
     if (post.isPlayerPost && !hasNpcComment) {
-      const modeTag = post.accountMode === 'alt' ? '匿名小号' : '实名大号';
+      const pIsAlt = post.accountMode === 'alt';
+      const pNick = clampString(post.authorName || (pIsAlt ? altHandle : mainHandle), 40, pIsAlt ? altHandle : mainHandle);
+      const modeTag = pIsAlt
+        ? `发言账号=匿名小号 alt (@${pNick}，陌生路人马甲，角色与网友绝不知皮下是「${userName}」，严禁掉马认亲)`
+        : `发言账号=实名大号 main (@${pNick}，玩家「${userName}」本人公开账号)`;
       const topicPart = post.topicTag ? ` ${post.topicTag}` : '';
       items.push(
         `- [待回应新微博 | postId=${post.id} | ${modeTag}]${topicPart}：「${clampString(post.content, 88)}」`
@@ -1363,6 +1375,11 @@ function collectPendingWeiboActivities(posts) {
       }
     }
     for (const c of trailingPlayerComments) {
+      const cIsAlt = c.accountMode === 'alt';
+      const cNick = clampString(c.authorName || (cIsAlt ? altHandle : mainHandle), 40, cIsAlt ? altHandle : mainHandle);
+      const cAccountSpec = cIsAlt
+        ? `发言账号=匿名小号 alt (@${cNick}，陌生路人马甲，博主/角色/网友绝对不知皮下是「${userName}」，回复只能 @${cNick} 按普通陌生网友接话，严禁喊真名「${userName}」、严禁 @${mainHandle} 或掉马认亲)`
+        : `发言账号=实名大号 main (@${cNick}，玩家「${userName}」本人公开下场，熟人可直接认出并用 @${cNick} 互动)`;
       const parentComment = c.replyToCommentId
         ? comments.find((item) => item && item.id === c.replyToCommentId) || null
         : null;
@@ -1370,11 +1387,11 @@ function collectPendingWeiboActivities(posts) {
       const replyQuote = clampString(parentComment?.content || c.replyToSnippet || '', 64, '');
       if (replyAuthor) {
         items.push(
-          `- [待回应楼中楼回复 | postId=${post.id} | 原帖=@${post.authorName} | 被回复原评=@${replyAuthor}${replyQuote ? `「${replyQuote}」` : ''}] 玩家回复：「${clampString(c.content, 88)}」`
+          `- [待回应楼中楼回复 | postId=${post.id} | ${cAccountSpec} | 原帖=@${post.authorName} | 被回复原评=@${replyAuthor}${replyQuote ? `「${replyQuote}」` : ''}] 评论内容：「${clampString(c.content, 88)}」`
         );
       } else {
         items.push(
-          `- [待回应新评论 | postId=${post.id} | 原帖=@${post.authorName}] 玩家评论：「${clampString(c.content, 72)}」`
+          `- [待回应新评论 | postId=${post.id} | ${cAccountSpec} | 原帖=@${post.authorName}] 评论内容：「${clampString(c.content, 72)}」`
         );
       }
     }
@@ -1400,7 +1417,7 @@ export function buildStandaloneSquarePrompt({
   const personaSnippet = clampString(userPersona, 360, '');
   const summaryLines = buildWeiboMemorySummary(weiboState, userName);
   const existingPosts = Array.isArray(weiboState?.posts) ? weiboState.posts : [];
-  const pendingWeiboItems = !playerAction ? collectPendingWeiboActivities(existingPosts) : [];
+  const pendingWeiboItems = !playerAction ? collectPendingWeiboActivities(existingPosts, weiboState, userName) : [];
 
   const recentSnippet = (Array.isArray(recentMessages) ? recentMessages : [])
     .slice(-6)
@@ -1471,9 +1488,22 @@ export function buildStandaloneSquarePrompt({
       );
     } else if (playerAction.type === 'comment') {
       const isAlt = playerAction.accountMode === 'alt';
-      const accObj = weiboState?.accounts?.[isAlt ? 'alt' : 'main'];
-      const accHandle = accObj?.handle ? `@${accObj.handle}` : '';
-      const accLabel = isAlt ? `匿名吃瓜小号${accHandle ? `（${accHandle}）` : ''}` : `实名大号${accHandle ? `（${accHandle}）` : ''}`;
+      const mainAccObj = weiboState?.accounts?.main;
+      const altAccObj = weiboState?.accounts?.alt;
+      const accObj = isAlt ? altAccObj : mainAccObj;
+      const effectiveNick = clampString(
+        accObj?.handle || (isAlt ? '吃瓜不吐籽儿_99' : userName),
+        48,
+        isAlt ? '吃瓜不吐籽儿_99' : userName
+      );
+      const mainNick = clampString(mainAccObj?.handle || userName, 48, userName);
+      const accHandle = `@${effectiveNick}`;
+      const accLabel = isAlt
+        ? `匿名吃瓜小号 alt（${accHandle}）`
+        : `本人公开实名大号 main（${accHandle}）`;
+      const identityGuardLine = isAlt
+        ? `【大小号皮下隔离铁律（当前发言为匿名小号 alt = ${accHandle}）】：在原博主、核心角色与所有围观网友眼中，发评人只是一个完全陌生的普通路人账号 ${accHandle}！任何人绝对不知道皮下是玩家「${userName}」——生成回复时只能针对评论字面内容接话并回复 ${accHandle}，严禁喊玩家真名「${userName}」、严禁 @${mainNick}、严禁用熟人/伴侣/上下级私交语气认亲或暗戳戳掉马！`
+        : `【实名大号公开互动说明（当前发言为本人大号 main = ${accHandle}）】：此评论由玩家「${userName}」公开大号发出，认识玩家的熟人角色、官方蓝V或知情网友可直接认出玩家身份并用 ${accHandle} 自然互动。`;
       const matchedPost = existingPosts.find((p) => p && p.id === playerAction.postId) || null;
       const fullPostText = matchedPost
         ? `@${matchedPost.authorName}${matchedPost.badgeText ? `（${matchedPost.badgeText}）` : ''}${matchedPost.topicTag ? ` ${matchedPost.topicTag}` : ''}：${clampString(matchedPost.content, 1600)}`
@@ -1486,6 +1516,12 @@ export function buildStandaloneSquarePrompt({
         ? priorComments
             .slice(-10)
             .map((c) => {
+              if (c.isPlayerReply) {
+                const cRoleNote = c.accountMode === 'alt'
+                  ? '注：玩家匿名路人小号 alt，外人不知皮下是玩家'
+                  : '注：玩家本人公开大号 main';
+                return `- ${c.authorName}（${cRoleNote}） [赞${c.likes ?? 0}]：${clampString(c.content, 180)}`;
+              }
               const label = c.badgeText || c.authorLabel || '';
               return `- ${c.authorName}${label ? `（${label}）` : ''} [赞${c.likes ?? 0}]：${clampString(c.content, 180)}`;
             })
@@ -1514,21 +1550,23 @@ export function buildStandaloneSquarePrompt({
       if (targetReplyAuthor) {
         taskLines.push(
           `【本次触发：玩家刚用${accLabel}在微博 ${playerAction.postId || ''} 下定点回复了 @${targetReplyAuthor} 的评论】`,
+          identityGuardLine,
           `原博完整内容：${fullPostText}`,
           existingCommentsText ? `评论区已有热评上下文（增量追加，请勿重复）：\n${existingCommentsText}` : '',
           targetReplyBody
             ? `玩家定点回复的目标原评：@${targetReplyAuthor}${targetReplyBadge ? `（${targetReplyBadge}）` : ''}：「${targetReplyBody}」`
             : `玩家定点回复的目标评论者：@${targetReplyAuthor}`,
-          `玩家刚发出的楼中楼回复：${clampString(playerAction.content, 600)}`,
-          `请优先让被回复的 @${targetReplyAuthor} 本人（贴合其身份与上一句口吻）接话回应 @${accObj?.handle || userName}，并搭配 1–3 条原博主、官方蓝V或围观网友的楼中楼互动（共 2–4 条），每条回复各自独立成行输出 comment|${playerAction.postId || 'latest'}|回复人昵称|粉籍或头衔|赞数|回复 @被回复人：互动内容（严禁省略 comment|${playerAction.postId || 'latest'}| 前缀！），以及一行舆论 summary|...。`
+          `该账号（${accHandle}）刚发出的楼中楼回复：${clampString(playerAction.content, 600)}`,
+          `请优先让被回复的 @${targetReplyAuthor} 本人（贴合其身份与上一句口吻）接话回应 ${accHandle}，并搭配 1–3 条原博主、官方蓝V或围观网友的楼中楼互动（共 2–4 条），每条回复各自独立成行输出 comment|${playerAction.postId || 'latest'}|回复人昵称|粉籍或头衔|赞数|回复 @被回复人：互动内容（严禁省略 comment|${playerAction.postId || 'latest'}| 前缀！），以及一行舆论 summary|...。`
         );
       } else {
         taskLines.push(
           `【本次触发：玩家刚用${accLabel}在微博 ${playerAction.postId || ''} 下发表评论】`,
+          identityGuardLine,
           `原博完整内容：${fullPostText}`,
           existingCommentsText ? `评论区已有热评上下文（增量追加，请勿重复）：\n${existingCommentsText}` : '',
-          `玩家刚发出的评论：${clampString(playerAction.content, 600)}`,
-          `请紧扣原博与玩家评论（可含博主本人、官方蓝V或网友回复 @${accObj?.handle || userName}），每条回复各自独立成行增量输出 2–4 条 comment|${playerAction.postId || 'latest'}|网友或博主昵称|粉籍或官方蓝V|赞数|互动回复（严禁省略 comment|${playerAction.postId || 'latest'}| 前缀！），以及一行舆论 summary|...。`
+          `该账号（${accHandle}）刚发出的评论：${clampString(playerAction.content, 600)}`,
+          `请紧扣原博与该条评论（可含博主本人、官方蓝V或网友回复 ${accHandle}），每条回复各自独立成行增量输出 2–4 条 comment|${playerAction.postId || 'latest'}|网友或博主昵称|粉籍或官方蓝V|赞数|互动回复（严禁省略 comment|${playerAction.postId || 'latest'}| 前缀！），以及一行舆论 summary|...。`
         );
       }
     } else if (playerAction.type === 'relation_change') {
@@ -1584,7 +1622,7 @@ export function buildStandaloneSquarePrompt({
     taskLines.push(
       '【玩家刚发出的待回应动态/评论（请一并生成自然互动与回复）】',
       ...pendingWeiboItems,
-      '请务必用 comment|对应postId|网友昵称|粉籍|赞数|回复内容 针对上述 postId 补充自然网友/粉丝/角色评论回复，同时正常刷出新动态与热搜！'
+      '请逐条核对各自标注的「发言账号=匿名小号 alt / 实名大号 main」，务必用 comment|对应postId|网友或角色昵称|头衔|赞数|回复内容 针对上述 postId 补充自然回复，同时正常刷出新动态与热搜！最高铁律：凡标注为【匿名小号 alt】的发博或评论，原博主、核心角色与围观网友只看得见该小号路人网名，绝对不知皮下是玩家本人——回复该条时只能 @该小号网名 按陌生网友接话，严禁喊玩家真名、严禁 @玩家大号 或按熟人私交接话掉马！'
     );
   }
 

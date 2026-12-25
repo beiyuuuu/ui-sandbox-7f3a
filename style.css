@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.4');
-@import url('./src/ui/facebook.css?v=0.7.4');
-@import url('./src/ui/live.css?v=0.7.4');
-@import url('./src/ui/x.css?v=0.7.4');
-@import url('./src/ui/wechat.css?v=0.7.4');
-@import url('./src/ui/contacts.css?v=0.7.4');
-@import url('./src/ui/ai.css?v=0.7.4');
-@import url('./src/ui/notes.css?v=0.7.4');
-@import url('./src/ui/camera.css?v=0.7.4');
-@import url('./src/ui/photos.css?v=0.7.4');
+@import url('./src/ui/reddit.css?v=0.7.5');
+@import url('./src/ui/facebook.css?v=0.7.5');
+@import url('./src/ui/live.css?v=0.7.5');
+@import url('./src/ui/x.css?v=0.7.5');
+@import url('./src/ui/wechat.css?v=0.7.5');
+@import url('./src/ui/contacts.css?v=0.7.5');
+@import url('./src/ui/ai.css?v=0.7.5');
+@import url('./src/ui/notes.css?v=0.7.5');
+@import url('./src/ui/camera.css?v=0.7.5');
+@import url('./src/ui/photos.css?v=0.7.5');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -2827,6 +2827,67 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   margin-top: 8px;
 }
 
+#st-cyber-phone-root .st-cp-reply__acct {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-reply__acct-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+#st-cyber-phone-root .st-cp-reply__acct.is-main {
+  background: rgba(255, 130, 0, 0.13);
+  color: var(--st-cp-accent-ink);
+  border: 0.5px solid rgba(255, 130, 0, 0.34);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-reply__acct.is-main {
+  background: rgba(255, 159, 69, 0.18);
+  color: var(--st-cp-accent-ink);
+  border-color: rgba(255, 159, 69, 0.42);
+}
+
+#st-cyber-phone-root .st-cp-reply__acct.is-alt {
+  background: rgba(175, 82, 222, 0.16);
+  color: #AF52DE;
+  border: 0.5px solid rgba(175, 82, 222, 0.38);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-reply__acct.is-alt {
+  background: rgba(191, 90, 242, 0.22);
+  color: #DA8FFF;
+  border-color: rgba(191, 90, 242, 0.45);
+}
+
+#st-cyber-phone-root .st-cp-reply__acct:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-reply__acct:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
 #st-cyber-phone-root .st-cp-input--reply {
   --cp-inp-bg: var(--st-cp-wb-surface);
   --cp-inp-border: 0.5px solid var(--st-cp-wb-hairline);
@@ -2846,13 +2907,18 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-reply__send {
-  flex: none;
+  flex: 0 0 auto;
+  flex-shrink: 0;
   height: 32px;
   min-height: 32px;
   padding: 0 14px;
   border-radius: 999px;
   background: #FF8200;
   color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   font-size: 13px;
   font-weight: 650;
   white-space: nowrap;

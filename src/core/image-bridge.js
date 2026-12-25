@@ -3645,3 +3645,402 @@ export function findRerollSpecForTarget(
     size,
   };
 }
+
+// ============================================================================
+// Metadata-Clean Image Export (Strips PNG/WebP/JPEG chunks + NAI Stealth Alpha)
+// ============================================================================
+
+const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_STRIPPED_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME', 'dSIG', 'meTa']);
+
+function hasPngSignature(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 24) return false;
+  for (let i = 0; i < 8; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  return true;
+}
+
+function hasWebpSignature(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 16) return false;
+  return (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  );
+}
+
+function hasJpegSignature(bytes) {
+  return bytes instanceof Uint8Array && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8;
+}
+
+function concatUint8Chunks(chunks, totalLength) {
+  const out = new Uint8Array(totalLength);
+  let pos = 0;
+  for (const part of chunks) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
+/**
+ * Deterministically strips embedded container metadata chunks (NovelAI / SD / EXIF / XMP)
+ * from PNG (`tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`), WebP (`EXIF`, `XMP `), and JPEG (`COM`, `APP1`, `APP13`).
+ */
+export function stripImageMetadataBytes(inputBytes) {
+  const bytes = inputBytes instanceof Uint8Array
+    ? inputBytes
+    : (inputBytes instanceof ArrayBuffer ? new Uint8Array(inputBytes) : null);
+  if (!bytes || bytes.length === 0) {
+    return { bytes: new Uint8Array(0), mimeType: 'image/png', ext: 'png', removedCount: 0, removedChunks: [] };
+  }
+
+  // 1. PNG Container
+  if (hasPngSignature(bytes)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const kept = [bytes.subarray(0, 8)];
+    let totalLen = 8;
+    const removedChunks = [];
+    let offset = 8;
+    let sawIend = false;
+
+    while (offset + 12 <= bytes.length) {
+      const dataLen = view.getUint32(offset, false);
+      const chunkTotal = 12 + dataLen;
+      if (dataLen > bytes.length || offset + chunkTotal > bytes.length) {
+        return { bytes, mimeType: 'image/png', ext: 'png', removedCount: 0, removedChunks: [] };
+      }
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7]
+      );
+      if (PNG_STRIPPED_CHUNKS.has(type)) {
+        removedChunks.push(type);
+      } else {
+        const slice = bytes.subarray(offset, offset + chunkTotal);
+        kept.push(slice);
+        totalLen += slice.length;
+      }
+      offset += chunkTotal;
+      if (type === 'IEND') {
+        sawIend = true;
+        break;
+      }
+    }
+
+    if (!sawIend) {
+      return { bytes, mimeType: 'image/png', ext: 'png', removedCount: 0, removedChunks: [] };
+    }
+    return {
+      bytes: concatUint8Chunks(kept, totalLen),
+      mimeType: 'image/png',
+      ext: 'png',
+      removedCount: removedChunks.length,
+      removedChunks,
+    };
+  }
+
+  // 2. WebP RIFF Container
+  if (hasWebpSignature(bytes)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const header = new Uint8Array(12);
+    header.set(bytes.subarray(0, 12));
+    const kept = [header];
+    let totalLen = 12;
+    const removedChunks = [];
+    let offset = 12;
+
+    while (offset + 8 <= bytes.length) {
+      const fourCC = String.fromCharCode(
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3]
+      );
+      const chunkSize = view.getUint32(offset + 4, true);
+      const paddedSize = chunkSize + (chunkSize & 1);
+      const chunkTotal = 8 + paddedSize;
+      if (chunkSize > bytes.length || offset + 8 + chunkSize > bytes.length) {
+        break;
+      }
+      const actualEnd = Math.min(bytes.length, offset + chunkTotal);
+      if (fourCC === 'EXIF' || fourCC === 'XMP ') {
+        removedChunks.push(fourCC.trim());
+      } else if (fourCC === 'VP8X' && chunkSize >= 4) {
+        const copy = new Uint8Array(actualEnd - offset);
+        copy.set(bytes.subarray(offset, actualEnd));
+        // Clear EXIF (0x08) and XMP (0x04) extended header flags
+        copy[8] &= ~(0x08 | 0x04);
+        kept.push(copy);
+        totalLen += copy.length;
+      } else {
+        const slice = bytes.subarray(offset, actualEnd);
+        kept.push(slice);
+        totalLen += slice.length;
+      }
+      offset = actualEnd;
+    }
+
+    const out = concatUint8Chunks(kept, totalLen);
+    const outView = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    outView.setUint32(4, Math.max(4, out.length - 8), true);
+    return {
+      bytes: out,
+      mimeType: 'image/webp',
+      ext: 'webp',
+      removedCount: removedChunks.length,
+      removedChunks,
+    };
+  }
+
+  // 3. JPEG Container
+  if (hasJpegSignature(bytes)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const kept = [bytes.subarray(0, 2)];
+    let totalLen = 2;
+    const removedChunks = [];
+    let offset = 2;
+
+    while (offset + 2 <= bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        const rest = bytes.subarray(offset);
+        kept.push(rest);
+        totalLen += rest.length;
+        break;
+      }
+      let markerPos = offset;
+      while (markerPos + 1 < bytes.length && bytes[markerPos + 1] === 0xff) {
+        markerPos += 1;
+      }
+      if (markerPos + 1 >= bytes.length) break;
+      const marker = bytes[markerPos + 1];
+      // EOI (0xD9) or SOS (0xDA -> compressed scan data runs to end)
+      if (marker === 0xd9 || marker === 0xda) {
+        const rest = bytes.subarray(markerPos);
+        kept.push(rest);
+        totalLen += rest.length;
+        break;
+      }
+      // Standalone markers without length
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        const slice = bytes.subarray(markerPos, markerPos + 2);
+        kept.push(slice);
+        totalLen += slice.length;
+        offset = markerPos + 2;
+        continue;
+      }
+      if (markerPos + 4 > bytes.length) break;
+      const segLen = view.getUint16(markerPos + 2, false);
+      if (segLen < 2 || markerPos + 2 + segLen > bytes.length) {
+        const rest = bytes.subarray(markerPos);
+        kept.push(rest);
+        totalLen += rest.length;
+        break;
+      }
+      // Strip COM (0xFE), APP1 EXIF/XMP (0xE1), APP12 (0xEC), APP13 IPTC (0xED), APP15 (0xEF)
+      if (marker === 0xfe || marker === 0xe1 || marker === 0xec || marker === 0xed || marker === 0xef) {
+        removedChunks.push(`0xFF${marker.toString(16).toUpperCase()}`);
+      } else {
+        const slice = bytes.subarray(markerPos, markerPos + 2 + segLen);
+        kept.push(slice);
+        totalLen += slice.length;
+      }
+      offset = markerPos + 2 + segLen;
+    }
+
+    return {
+      bytes: concatUint8Chunks(kept, totalLen),
+      mimeType: 'image/jpeg',
+      ext: 'jpg',
+      removedCount: removedChunks.length,
+      removedChunks,
+    };
+  }
+
+  return { bytes, mimeType: 'application/octet-stream', ext: 'png', removedCount: 0, removedChunks: [] };
+}
+
+/**
+ * Scrubs NovelAI `stealth_pngcomp` / `stealth_pnginfo` hidden alpha-channel LSB watermarks
+ * in-place on RGBA pixel data while preserving 100% lossless RGB color values.
+ */
+export function scrubStealthAlphaInPlace(rgbaData) {
+  if (!rgbaData || typeof rgbaData.length !== 'number') return false;
+  for (let i = 3; i < rgbaData.length; i += 4) {
+    const a = rgbaData[i];
+    rgbaData[i] = a >= 250 ? 255 : (a & 0xfe);
+  }
+  return true;
+}
+
+function sanitizeExportFileStem(rawName = '') {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'cyberphone_photo';
+}
+
+function decodeDataUrlToBytes(dataUrl) {
+  const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/i.exec(String(dataUrl || '').trim());
+  if (!m) return null;
+  const isB64 = Boolean(m[2]);
+  const payload = m[3] || '';
+  if (isB64) {
+    if (typeof globalThis.atob === 'function') {
+      const bin = globalThis.atob(payload.replace(/\s+/g, ''));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    if (typeof globalThis.Buffer !== 'undefined') {
+      return new Uint8Array(globalThis.Buffer.from(payload, 'base64'));
+    }
+    return null;
+  }
+  const decoded = decodeURIComponent(payload);
+  return new TextEncoder().encode(decoded);
+}
+
+/**
+ * Exports a clean, metadata-free image Blob & byte buffer from `imageUrl`:
+ *   1) Redraws pixels onto an offscreen `<canvas>` and flattens alpha-channel LSBs to wipe
+ *      NovelAI `stealth_pngcomp` / `stealth_pnginfo` hidden watermarks while keeping exact RGB pixels;
+ *   2) Passes the resulting bytes (or fetched fallback bytes in non-Canvas runtimes) through
+ *      `stripImageMetadataBytes` so all PNG/WebP/JPEG text, EXIF, and XMP chunks are 100% absent.
+ */
+export async function exportCleanImageWithoutMetadata({
+  imageUrl = '',
+  fileNameBase = 'cyberphone_photo',
+  doc = globalThis.document,
+  fetchImpl = globalThis.fetch,
+  ImageCtor = globalThis.Image,
+} = {}) {
+  const safeUrl = sanitizeGeneratedImageUrl(imageUrl);
+  if (!safeUrl) {
+    return { ok: false, blob: null, bytes: null, mimeType: '', fileName: '', strippedStealth: false, removedCount: 0, error: '图片地址无效或不可访问' };
+  }
+
+  const stem = sanitizeExportFileStem(fileNameBase);
+  let rawFetchedBytes = null;
+
+  // Pre-fetch bytes when possible so same-origin Blob URL avoids any CORS canvas taint
+  if (safeUrl.startsWith('data:')) {
+    rawFetchedBytes = decodeDataUrlToBytes(safeUrl);
+  } else if (typeof fetchImpl === 'function') {
+    try {
+      const resp = await fetchImpl(safeUrl, { credentials: 'same-origin' });
+      if (resp && resp.ok) {
+        const ab = await resp.arrayBuffer();
+        rawFetchedBytes = new Uint8Array(ab);
+      }
+    } catch {
+      // Fall back to direct Image element load if fetch fails
+    }
+  }
+
+  // Layer 1: Offscreen Canvas pixel redraw + NovelAI stealth alpha-LSB scrub
+  if (doc && typeof doc.createElement === 'function' && typeof ImageCtor === 'function') {
+    let tempObjectUrl = '';
+    try {
+      const loadSrc = (rawFetchedBytes && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function')
+        ? (tempObjectUrl = URL.createObjectURL(new Blob([rawFetchedBytes])))
+        : safeUrl;
+
+      const img = await new Promise((resolve, reject) => {
+        const el = new ImageCtor();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image load failed'));
+        el.src = loadSrc;
+      });
+
+      const w = Number(img.naturalWidth || img.width) || 0;
+      const h = Number(img.naturalHeight || img.height) || 0;
+      if (w > 0 && h > 0) {
+        const canvas = doc.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = typeof canvas.getContext === 'function'
+          ? canvas.getContext('2d', { willReadFrequently: true })
+          : null;
+        if (ctx && typeof ctx.drawImage === 'function') {
+          ctx.drawImage(img, 0, 0, w, h);
+          let strippedStealth = false;
+          if (typeof ctx.getImageData === 'function' && typeof ctx.putImageData === 'function') {
+            const imgData = ctx.getImageData(0, 0, w, h);
+            if (imgData && imgData.data) {
+              strippedStealth = scrubStealthAlphaInPlace(imgData.data);
+              ctx.putImageData(imgData, 0, 0);
+            }
+          }
+
+          let canvasBytes = null;
+          if (typeof canvas.toBlob === 'function') {
+            const blobFromCanvas = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+            if (blobFromCanvas && typeof blobFromCanvas.arrayBuffer === 'function') {
+              canvasBytes = new Uint8Array(await blobFromCanvas.arrayBuffer());
+            }
+          }
+          if (!canvasBytes && typeof canvas.toDataURL === 'function') {
+            canvasBytes = decodeDataUrlToBytes(canvas.toDataURL('image/png'));
+          }
+
+          if (canvasBytes && canvasBytes.length > 0) {
+            const stripped = stripImageMetadataBytes(canvasBytes);
+            const cleanBlob = typeof Blob === 'function'
+              ? new Blob([stripped.bytes], { type: 'image/png' })
+              : null;
+            return {
+              ok: true,
+              blob: cleanBlob,
+              bytes: stripped.bytes,
+              mimeType: 'image/png',
+              fileName: `${stem}_clean.png`,
+              strippedStealth,
+              removedCount: stripped.removedCount,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to binary container chunk stripper
+    } finally {
+      if (tempObjectUrl && typeof URL?.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(tempObjectUrl); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  // Layer 2: Deterministic binary chunk stripper fallback (Node tests / non-canvas environments)
+  if (rawFetchedBytes && rawFetchedBytes.length > 0) {
+    const stripped = stripImageMetadataBytes(rawFetchedBytes);
+    const cleanBlob = typeof Blob === 'function'
+      ? new Blob([stripped.bytes], { type: stripped.mimeType })
+      : null;
+    return {
+      ok: true,
+      blob: cleanBlob,
+      bytes: stripped.bytes,
+      mimeType: stripped.mimeType,
+      fileName: `${stem}_clean.${stripped.ext || 'png'}`,
+      strippedStealth: false,
+      removedCount: stripped.removedCount,
+    };
+  }
+
+  return {
+    ok: false,
+    blob: null,
+    bytes: null,
+    mimeType: '',
+    fileName: '',
+    strippedStealth: false,
+    removedCount: 0,
+    error: '无法读取原图字节进行无痕导出',
+  };
+}

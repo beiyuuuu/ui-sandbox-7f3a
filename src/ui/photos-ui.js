@@ -16,6 +16,7 @@ import {
   collectReferencedImageUrls,
   sanitizeGeneratedImageUrl,
   toDisplayImageUrl,
+  exportCleanImageWithoutMetadata,
 } from '../core/image-bridge.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -98,6 +99,15 @@ const ICON_SPECS = {
   aspect: [
     ['rect', { x: '3.5', y: '5.5', width: '17', height: '13', rx: '2.2' }],
     ['path', { d: 'M7 9.5V8h1.5M17 14.5V16h-1.5' }],
+  ],
+  download: [
+    ['path', { d: 'M12 3.5v11' }],
+    ['path', { d: 'm8 10.5 4 4 4-4' }],
+    ['path', { d: 'M5 18.5h14' }],
+  ],
+  shield: [
+    ['path', { d: 'M12 3.2 5.5 6v5.4c0 4.5 2.8 7.9 6.5 9.4 3.7-1.5 6.5-4.9 6.5-9.4V6L12 3.2Z' }],
+    ['path', { d: 'm9.3 12.2 1.9 1.9 3.6-3.8' }],
   ],
 };
 
@@ -225,6 +235,7 @@ export function createPhotosSubApp(host = {}) {
     chromeHidden: false,
     infoOpen: false,
     shareMenuOpen: false,
+    exportingClean: false,
     // iOS Action Sheet confirmation: null | { photoIds: string[], title: string, hasInheritedInBatch: boolean }
     confirmDelete: null,
     // Local optimistic overrides for favorite toggles before host state round-trip
@@ -286,6 +297,134 @@ export function createPhotosSubApp(host = {}) {
       }
       doc.body.removeChild(ta);
     }
+  }
+
+  function buildSafeExportStem(rawTitle, fallback = 'cyberphone_photo') {
+    const cleaned = String(rawTitle || '')
+      .trim()
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+      .replace(/\s+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+    return cleaned || fallback;
+  }
+
+  function triggerBlobOrUrlDownload(doc, href, fileName) {
+    if (!doc || typeof doc.createElement !== 'function' || !href) return false;
+    const a = doc.createElement('a');
+    a.href = href;
+    a.setAttribute('href', href);
+    if (fileName) {
+      a.download = fileName;
+      a.setAttribute('download', fileName);
+    }
+    a.rel = 'noopener';
+    a.setAttribute('rel', 'noopener');
+    if (a.style) a.style.display = 'none';
+    if (doc.body && typeof doc.body.appendChild === 'function') {
+      doc.body.appendChild(a);
+      if (typeof a.click === 'function') a.click();
+      else if (typeof a.dispatch === 'function') a.dispatch('click');
+      if (typeof a.remove === 'function') a.remove();
+      else if (typeof doc.body.removeChild === 'function') doc.body.removeChild(a);
+    } else {
+      if (typeof a.click === 'function') a.click();
+      else if (typeof a.dispatch === 'function') a.dispatch('click');
+    }
+    return true;
+  }
+
+  async function exportCleanPhoto(detail, srcLabel) {
+    if (!detail || local.exportingClean) return null;
+    local.exportingClean = true;
+    try {
+      const doc = getDoc();
+      const res = await exportCleanImageWithoutMetadata({
+        imageUrl: detail.displayUrl || detail.url || '',
+        fileNameBase: detail.title || srcLabel || 'cyberphone_photo',
+        doc,
+      });
+      if (res && res.ok && (res.blob || res.bytes)) {
+        const blobObj = res.blob || (typeof Blob === 'function'
+          ? new Blob([res.bytes], { type: res.mimeType || 'image/png' })
+          : null);
+        const fileName = res.fileName || `${buildSafeExportStem(detail.title || srcLabel)}.png`;
+        let dlHref = '';
+        let shouldRevoke = false;
+        if (blobObj && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          dlHref = URL.createObjectURL(blobObj);
+          shouldRevoke = true;
+        } else if (res.bytes && typeof btoa === 'function') {
+          let bin = '';
+          for (let i = 0; i < res.bytes.length; i += 1) {
+            bin += String.fromCharCode(res.bytes[i]);
+          }
+          dlHref = `data:${res.mimeType || 'image/png'};base64,${btoa(bin)}`;
+        }
+        if (dlHref) {
+          triggerBlobOrUrlDownload(doc, dlHref, fileName);
+          if (shouldRevoke && typeof URL.revokeObjectURL === 'function') {
+            setTimeout(() => {
+              try { URL.revokeObjectURL(dlHref); } catch { /* ignore */ }
+            }, 1500);
+          }
+        }
+        notify('已导出无元数据净图（已清除 NAI 提示词与隐写信息）', 'success');
+        return res;
+      }
+      notify((res && res.error) || '导出净图失败', 'info');
+      return res;
+    } catch (err) {
+      notify(err?.message || '导出净图失败', 'info');
+      return null;
+    } finally {
+      local.exportingClean = false;
+    }
+  }
+
+  async function exportOriginalPhoto(detail, srcLabel) {
+    const safeUrl = sanitizeGeneratedImageUrl(detail?.displayUrl || detail?.url || '');
+    if (!safeUrl) {
+      notify('当前照片地址无效，无法导出', 'info');
+      return false;
+    }
+    const doc = getDoc();
+    const stem = buildSafeExportStem(detail?.title || srcLabel, 'cyberphone_photo');
+    const rawFmt = String(detail?.format || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    let ext = rawFmt || '';
+    if (!ext) {
+      const dataMatch = /^data:image\/([a-z0-9+.-]+);/i.exec(safeUrl);
+      const pathMatch = /\.([a-z0-9]{3,4})(?:[?#]|$)/i.exec(safeUrl);
+      ext = (dataMatch?.[1] || pathMatch?.[1] || 'png').toLowerCase();
+    }
+    if (ext === 'jpeg') ext = 'jpg';
+    const fileName = `${stem}.${ext || 'png'}`;
+
+    if (!safeUrl.startsWith('data:') && typeof globalThis.fetch === 'function') {
+      try {
+        const resp = await globalThis.fetch(safeUrl, { credentials: 'same-origin' });
+        if (resp && resp.ok && typeof resp.blob === 'function') {
+          const blob = await resp.blob();
+          if (blob && blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const objUrl = URL.createObjectURL(blob);
+            triggerBlobOrUrlDownload(doc, objUrl, fileName);
+            if (typeof URL.revokeObjectURL === 'function') {
+              setTimeout(() => {
+                try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ }
+              }, 1500);
+            }
+            notify('已开始导出原图', 'success');
+            return true;
+          }
+        }
+      } catch {
+        // Fallback to direct href download below
+      }
+    }
+
+    triggerBlobOrUrlDownload(doc, safeUrl, fileName);
+    notify('已开始导出原图', 'success');
+    return true;
   }
 
   function toggleFavoriteIds(ids) {
@@ -922,10 +1061,42 @@ export function createPhotosSubApp(host = {}) {
 
     if (local.shareMenuOpen) {
       const shareMenu = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--share');
+
+      const cleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+      cleanBtn.type = 'button';
+      cleanBtn.setAttribute('data-ph-action', 'export-clean-image');
+      const cleanTextWrap = makeEl(doc, 'span', 'st-cp-ph-popmenu__textwrap');
+      cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出无元数据净图'));
+      cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '清除 NAI 提示词与隐写信息'));
+      cleanBtn.appendChild(cleanTextWrap);
+      cleanBtn.appendChild(createSvgIcon(doc, 'shield', 16, 2));
+      cleanBtn.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        rerender();
+        exportCleanPhoto(detail, srcLabel);
+      });
+      shareMenu.appendChild(cleanBtn);
+
+      const origBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+      origBtn.type = 'button';
+      origBtn.setAttribute('data-ph-action', 'export-original-image');
+      origBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出原图（保留原始文件）'));
+      origBtn.appendChild(createSvgIcon(doc, 'download', 15, 2));
+      origBtn.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        rerender();
+        exportOriginalPhoto(detail, srcLabel);
+      });
+      shareMenu.appendChild(origBtn);
+
+      if (detail.prompt || detail.nl || !detail.isActive) {
+        shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+      }
+
       if (detail.prompt) {
         const b1 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
         b1.type = 'button';
-        b1.appendChild(makeEl(doc, 'span', '', '复制正向生图 Tag'));
+        b1.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制正向生图 Tag'));
         b1.appendChild(createSvgIcon(doc, 'copy', 14, 2));
         b1.addEventListener('click', () => {
           local.shareMenuOpen = false;
@@ -937,7 +1108,7 @@ export function createPhotosSubApp(host = {}) {
       if (detail.nl) {
         const b2 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
         b2.type = 'button';
-        b2.appendChild(makeEl(doc, 'span', '', '复制自然语言 NL'));
+        b2.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制自然语言 NL'));
         b2.appendChild(createSvgIcon(doc, 'copy', 14, 2));
         b2.addEventListener('click', () => {
           local.shareMenuOpen = false;
@@ -949,7 +1120,7 @@ export function createPhotosSubApp(host = {}) {
       if (!detail.isActive) {
         const b3 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
         b3.type = 'button';
-        b3.appendChild(makeEl(doc, 'span', '', '重新应用到原头像 / 动态位置'));
+        b3.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '重新应用到原头像 / 动态位置'));
         b3.appendChild(createSvgIcon(doc, 'check', 14, 2.2));
         b3.addEventListener('click', () => {
           local.shareMenuOpen = false;
@@ -963,21 +1134,17 @@ export function createPhotosSubApp(host = {}) {
 
     const toolbar = makeEl(doc, 'div', 'st-cp-ph-toolbar');
 
-    // Icon 1: Share / Copy Prompt
-    const shareBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn');
+    // Icon 1: Export / Copy Popover Menu
+    const shareBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn' + (local.shareMenuOpen ? ' is-active' : ''));
     shareBtn.type = 'button';
-    shareBtn.setAttribute('aria-label', '复制或分享');
+    shareBtn.setAttribute('aria-label', '导出或复制');
+    shareBtn.setAttribute('aria-expanded', String(local.shareMenuOpen));
     shareBtn.setAttribute('data-ph-action', 'share-copy');
     shareBtn.appendChild(createSvgIcon(doc, 'share', 20, 1.9));
     shareBtn.addEventListener('click', () => {
-      if (detail.prompt && detail.nl) {
-        local.shareMenuOpen = !local.shareMenuOpen;
-        rerender();
-      } else if (detail.prompt || detail.nl) {
-        copyText(detail.prompt || detail.nl, '生图 Prompt');
-      } else {
-        copyText(detail.caption || detail.title || detail.displayUrl, '图片信息');
-      }
+      local.shareMenuOpen = !local.shareMenuOpen;
+      local.infoOpen = false;
+      rerender();
     });
     toolbar.appendChild(shareBtn);
 
@@ -1145,7 +1312,10 @@ export function createPhotosSubApp(host = {}) {
         sBody.appendChild(pCard);
       }
 
+      sheet.appendChild(sBody);
+
       if (!detail.isActive) {
+        const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
         const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
         reapplyRowBtn.type = 'button';
         reapplyRowBtn.addEventListener('click', () => {
@@ -1153,10 +1323,10 @@ export function createPhotosSubApp(host = {}) {
           emit('onReapplyPhoto', { photoId: detail.id });
           rerender();
         });
-        sBody.appendChild(reapplyRowBtn);
+        sFoot.appendChild(reapplyRowBtn);
+        sheet.appendChild(sFoot);
       }
 
-      sheet.appendChild(sBody);
       backdrop.appendChild(sheet);
       viewer.appendChild(backdrop);
     }

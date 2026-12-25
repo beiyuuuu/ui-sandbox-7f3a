@@ -668,6 +668,10 @@
   transition: border-color 0.15s ease;
 }
 
+#st-cyber-phone-root .st-cp-cam-person.has-shot {
+  gap: 8px;
+}
+
 #st-cyber-phone-root .st-cp-cam-person.is-busy {
   border-color: var(--cam-accent);
   box-shadow: 0 0 0 1px var(--cam-accent-soft);
@@ -680,7 +684,7 @@
 #st-cyber-phone-root .st-cp-cam-person__main {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
 }
 
@@ -722,9 +726,10 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-person__infobtn {
-  flex: 1 1 62px;
-  min-width: 62px;
+  flex: 1 1 0%;
+  min-width: 0;
   min-height: 44px;
+  overflow: hidden;
   border: 0;
   padding: 2px 0;
   background: transparent;
@@ -741,6 +746,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 #st-cyber-phone-root .st-cp-cam-person__name {
@@ -757,6 +763,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 #st-cyber-phone-root .st-cp-cam-anchor {
@@ -831,7 +838,7 @@
   color: var(--cam-accent-ink);
 }
 
-/* Action Zone (`微调` + `拍摄` OR `微调` + `↻ 重Roll图` + `✍️ 重写词`) */
+/* Action Zone (`微调` + `拍摄` OR 2-tier `微调` + `↻ 重Roll图` / `✍️ 重写词`) */
 #st-cyber-phone-root .st-cp-cam-person__acts {
   flex: 0 0 auto;
   margin-left: auto;
@@ -841,10 +848,23 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-person__acts.is-triple {
-  gap: 4px;
+  padding-left: 54px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+  margin-left: 0;
+}
+
+@media (max-width: 350px) {
+  #st-cyber-phone-root .st-cp-cam-person__acts.is-triple {
+    padding-left: 0;
+  }
 }
 
 #st-cyber-phone-root .st-cp-cam-tunebtn {
+  flex: 0 0 auto;
+  flex-shrink: 0;
   min-height: 34px;
   padding: 0 10px;
   border: 0.5px solid var(--cam-sep);
@@ -856,18 +876,15 @@
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  text-align: center;
   gap: 4px;
   cursor: pointer;
 }
 
-#st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-tunebtn {
+#st-cyber-phone-root .st-cp-cam-person.has-shot .st-cp-cam-person__main > .st-cp-cam-tunebtn {
+  margin-left: auto;
   min-height: 32px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
-
-#st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-tunebtn svg {
-  display: none;
 }
 
 #st-cyber-phone-root .st-cp-cam-tunebtn.has-custom {
@@ -882,6 +899,7 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-shootbtn {
+  flex-shrink: 0;
   min-height: 34px;
   min-width: 68px;
   padding: 0 12px;
@@ -893,17 +911,24 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   gap: 4px;
   cursor: pointer;
   transition: filter 0.12s ease, opacity 0.15s ease;
 }
 
 #st-cyber-phone-root .st-cp-cam-person__acts.is-triple .st-cp-cam-shootbtn {
+  width: 100%;
   min-height: 32px;
+  height: 32px;
   min-width: 0;
-  padding: 0 8px;
-  font-size: 11.5px;
-  gap: 3px;
+  padding: 0 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
 }
 
 #st-cyber-phone-root .st-cp-cam-shootbtn:active:not(:disabled) {

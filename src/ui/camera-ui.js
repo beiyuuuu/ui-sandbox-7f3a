@@ -770,7 +770,7 @@ export function createCameraSubApp(host = {}) {
         const row = makeEl(
           doc,
           'div',
-          `st-cp-cam-person${isGeneratingThis ? ' is-busy' : ''}${isDrawerOpen ? ' is-open' : ''}`
+          `st-cp-cam-person${canRerollAvatar ? ' has-shot' : ''}${isGeneratingThis ? ' is-busy' : ''}${isDrawerOpen ? ' is-open' : ''}`
         );
         row.setAttribute('data-person-key', item.key);
 
@@ -842,13 +842,10 @@ export function createCameraSubApp(host = {}) {
         infoBtn.appendChild(metaLine);
         mainLine.appendChild(infoBtn);
 
-        // 3. Right Action Zone (`微调` + `拍摄` OR `微调` + `↻ 重Roll图` + `✍️ 重写词`)
-        const acts = makeEl(
-          doc,
-          'div',
-          `st-cp-cam-person__acts${canRerollAvatar ? ' is-triple' : ''}`
-        );
-
+        // 3. Action Zone:
+        //    - Unphotographed: single-row `[⚙ 微调] [✨ 拍摄]` on the right of `mainLine`
+        //    - Photographed (`canRerollAvatar`): 2-tier Apple layout — `[⚙ 微调]` on `mainLine` top right,
+        //      and 2-column `[↻ 重Roll图] [✍️ 重写词]` action strip below `mainLine` aligned under text column.
         const tuneBtn = makeEl(
           doc,
           'button',
@@ -861,9 +858,13 @@ export function createCameraSubApp(host = {}) {
         tuneBtn.appendChild(createSvgIcon(doc, 'sliders', 14, 2));
         tuneBtn.appendChild(makeEl(doc, 'span', '', '微调'));
         tuneBtn.addEventListener('click', () => togglePersonDrawer(item));
-        acts.appendChild(tuneBtn);
 
         if (canRerollAvatar) {
+          mainLine.appendChild(tuneBtn);
+          row.appendChild(mainLine);
+
+          const acts = makeEl(doc, 'div', 'st-cp-cam-person__acts is-triple');
+
           const rerollBtn = makeEl(doc, 'button', 'st-cp-cam-shootbtn is-reroll');
           rerollBtn.type = 'button';
           rerollBtn.disabled = busyAny;
@@ -909,7 +910,12 @@ export function createCameraSubApp(host = {}) {
             });
           });
           acts.appendChild(rewriteBtn);
+
+          row.appendChild(acts);
         } else {
+          const acts = makeEl(doc, 'div', 'st-cp-cam-person__acts');
+          acts.appendChild(tuneBtn);
+
           const shootBtn = makeEl(doc, 'button', 'st-cp-cam-shootbtn is-fresh');
           shootBtn.type = 'button';
           shootBtn.disabled = busyAny;
@@ -933,10 +939,10 @@ export function createCameraSubApp(host = {}) {
             });
           });
           acts.appendChild(shootBtn);
-        }
 
-        mainLine.appendChild(acts);
-        row.appendChild(mainLine);
+          mainLine.appendChild(acts);
+          row.appendChild(mainLine);
+        }
 
         // 4. Unified Spacious Tuning Drawer (`拍摄偏好` | `固定外貌锚点`)
         if (isDrawerOpen) {

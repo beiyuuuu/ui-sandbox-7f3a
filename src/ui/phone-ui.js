@@ -5539,12 +5539,14 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function buildComments(p) {
+    const wb = vm.weibo;
     const pid = p.id;
     const draft = str(ui.drafts.comments[pid]);
     const replyTarget = ui.drafts.commentReplyTargets[pid] || null;
     const pending = ui.pending.comments.has(pid);
     const disabled = pending || vm.isGenerating;
     const acc = activeAccount();
+    const isAltAcct = wb.activeAccount === 'alt';
 
     const list = p.comments.length
       ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => {
@@ -5650,6 +5652,26 @@ export function createCyberPhoneUI(callbacks) {
           }, '取消'))
       : null;
 
+    const acctHint = isAltAcct
+      ? `当前用匿名小号 @${accountName(acc)} 评论（外人不知皮下是你）· 点击切换为大号`
+      : `当前用公开大号 @${accountName(acc)} 评论 · 点击切换为匿名小号`;
+    const acctToggleBtn = h('button', {
+      type: 'button',
+      class: `st-cp-reply__acct ${isAltAcct ? 'is-alt' : 'is-main'}`,
+      'data-cp-action': 'toggle-comment-account',
+      'data-cp-focus': `reply-acct:${pid}`,
+      title: acctHint,
+      'aria-label': acctHint,
+      disabled: pending || vm.isGenerating ? true : null,
+      onclick: (e) => {
+        e.stopPropagation();
+        ui.focusRequest = `reply:${pid}`;
+        switchAccount(wb.activeAccount === 'main' ? 'alt' : 'main');
+      },
+    },
+    h('span', { class: 'st-cp-reply__acct-dot', 'aria-hidden': 'true' }),
+    h('span', { class: 'st-cp-reply__acct-label', text: isAltAcct ? '小号' : '大号' }));
+
     const inputEl = h('input', {
       class: 'st-cp-input st-cp-input--reply',
       type: 'text',
@@ -5691,7 +5713,7 @@ export function createCyberPhoneUI(callbacks) {
     return h('div', { class: `st-cp-comments${ui.justExpandedPostId === pid ? ' is-entering' : ''}` },
       list,
       replyBanner,
-      h('div', { class: 'st-cp-reply' }, inputEl, sendBtn));
+      h('div', { class: 'st-cp-reply' }, acctToggleBtn, inputEl, sendBtn));
   }
 
   function buildHotTab() {

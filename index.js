@@ -34,6 +34,8 @@ import {
   buildRedditOpenCommand,
   buildRedditReplyCommand,
   buildStandaloneRedditPrompt,
+  isRedditPlayerAuthor,
+  collectTrailingRedditPlayerReplies,
 } from './src/core/reddit-protocol.js';
 import {
   extractFacebookPayload,
@@ -1978,12 +1980,17 @@ async function runSilentRedditUpdate({
   renderAll();
 
   try {
+    const rdParentBody = action?.parentCommentId && Array.isArray(action?.post?.comments)
+      ? action.post.comments.find((c) => c && c.id === action.parentCommentId)?.body || ''
+      : '';
     const rdFocusText = [
       action?.query,
       action?.title,
       action?.body,
+      action?.content,
       action?.replyContent,
       action?.targetAuthor,
+      rdParentBody,
       action?.post?.title,
       action?.post?.body,
     ].filter(Boolean).join('\n');
@@ -4489,9 +4496,50 @@ function createUICallbacks() {
           notifyIsland('已打开帖子 · 点右上角 ↻ 加载楼中楼评论', 'info');
           return;
         }
+        const context = getHostContext();
+        const userNameNow = getUserName(context);
+        const playerHandleNow = runtimeState.chatState.apps.forum?.playerHandle || '';
+        const pendingReplies = collectTrailingRedditPlayerReplies(targetPost, userNameNow, playerHandleNow);
+        if (deliveryMode === 'silent_refresh' && pendingReplies.length > 0) {
+          const lastPending = pendingReplies[pendingReplies.length - 1];
+          await runSilentRedditUpdate({
+            action: {
+              type: 'reply',
+              postId: cleanId,
+              post: targetPost,
+              parentCommentId: lastPending.parent || null,
+              replyCommentId: lastPending.id,
+              content: lastPending.body || '',
+            },
+            label: '正在等待楼中楼回复…',
+            selectDetailPost: true,
+          });
+          return;
+        }
+        const hasNpcComments = Array.isArray(targetPost.comments)
+          && targetPost.comments.some((c) => c && !isRedditPlayerAuthor(c.author, userNameNow, c.id, playerHandleNow));
+        if (
+          deliveryMode === 'silent_refresh'
+          && !hasNpcComments
+          && isRedditPlayerAuthor(targetPost.author, userNameNow, targetPost.id, playerHandleNow)
+        ) {
+          await runSilentRedditUpdate({
+            action: {
+              type: 'create_post',
+              postId: cleanId,
+              post: targetPost,
+              community: targetPost.community,
+              title: targetPost.title,
+              body: targetPost.body,
+            },
+            label: '正在等待社区网友回帖…',
+            selectDetailPost: true,
+          });
+          return;
+        }
         await runSilentRedditUpdate({
           action: { type: 'open_post', postId: cleanId, post: targetPost },
-          label: '正在加载楼中楼评论…',
+          label: targetPost.commentsLoaded ? '正在刷新楼中楼评论…' : '正在加载楼中楼评论…',
           selectDetailPost: true,
         });
       }

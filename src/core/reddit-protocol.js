@@ -709,7 +709,7 @@ export function resolveRedditPlayerHandle(forumState, fallbackUserName = 'player
   return `u/${slug}`;
 }
 
-function isRedditPlayerAuthor(author, userName, id = '', playerHandle = '') {
+export function isRedditPlayerAuthor(author, userName, id = '', playerHandle = '') {
   const cleanId = String(id || '');
   if (cleanId.startsWith('fp_') || cleanId.startsWith('fc_')) return true;
   const cleanAuthor = shortAuthor(author).toLowerCase();
@@ -722,11 +722,27 @@ function isRedditPlayerAuthor(author, userName, id = '', playerHandle = '') {
   return Boolean(userSlug && (cleanAuthor === userSlug || cleanAuthor === userUnder));
 }
 
+export function collectTrailingRedditPlayerReplies(post, userName = '', playerHandle = '') {
+  const comments = Array.isArray(post?.comments) ? post.comments : [];
+  const trailing = [];
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const c = comments[i];
+    if (!c) continue;
+    if (isRedditPlayerAuthor(c.author, userName, c.id, playerHandle)) {
+      trailing.unshift(c);
+    } else {
+      break;
+    }
+  }
+  return trailing;
+}
+
 function collectPendingRedditActivities(posts, userName, playerHandle = '') {
   const items = [];
   for (const post of Array.isArray(posts) ? posts : []) {
     if (!post || !post.id) continue;
     const comments = Array.isArray(post.comments) ? post.comments : [];
+    const byId = new Map(comments.filter(Boolean).map((c) => [c.id, c]));
     const hasNpcComment = comments.some((c) => c && !isRedditPlayerAuthor(c.author, userName, c.id, playerHandle));
 
     if (isRedditPlayerAuthor(post.author, userName, post.id, playerHandle) && !hasNpcComment) {
@@ -735,19 +751,17 @@ function collectPendingRedditActivities(posts, userName, playerHandle = '') {
       );
     }
 
-    const trailingPlayerComments = [];
-    for (let i = comments.length - 1; i >= 0; i -= 1) {
-      const c = comments[i];
-      if (!c) continue;
-      if (isRedditPlayerAuthor(c.author, userName, c.id, playerHandle)) {
-        trailingPlayerComments.unshift(c);
-      } else {
-        break;
-      }
-    }
+    const trailingPlayerComments = collectTrailingRedditPlayerReplies(post, userName, playerHandle);
     for (const c of trailingPlayerComments) {
+      const parentId = c.parent && c.parent !== '-' ? String(c.parent).trim() : '';
+      const parentComment = parentId ? byId.get(parentId) || null : null;
+      const targetDesc = parentComment
+        ? `被回复目标原评ID=${parentComment.id}（作者=${parentComment.author}：「${clampString(oneLine(splitRedditTranslation(parentComment.body || '').original), 84)}」）`
+        : parentId
+          ? `被回复目标原评ID=${parentId}`
+          : `直接回复主帖 OP=${post.author}`;
       items.push(
-        `- [待回应新回帖 | postId=${post.id} | ${post.community}] 玩家（${c.author}）回复：「${clampString(splitRedditTranslation(c.body || '').original, 72)}」`
+        `- [待回应楼中楼回复 | postId=${post.id} | ${post.community} | 玩家评论ID=${c.id}（新回复 parent 请填 ${c.id}） | ${targetDesc}] 玩家（${c.author}）回复：「${clampString(oneLine(splitRedditTranslation(c.body || '').original), 84)}」`
       );
     }
 
@@ -893,12 +907,24 @@ export function buildStandaloneRedditPrompt({
       ? act.post
       : posts.find((p) => p && p.id === act.postId) || null;
     if (targetPost) {
+      const loadedComments = Array.isArray(targetPost.comments) ? targetPost.comments.filter(Boolean) : [];
+      const loadedCommentsPreview = loadedComments.length > 0
+        ? loadedComments
+            .slice(-18)
+            .map((c) => `C|${c.id}|${c.parent || '-'}|${c.author}|${c.time}|${c.votes}|${oneLine(c.body).slice(0, 240)}`)
+            .join('\n')
+        : '';
       taskLines.push(
-        `【本次触发：玩家点开了帖子 ${targetPost.id}（${targetPost.community}）查看完整正文与楼中楼评论】`,
+        `【本次触发：玩家${loadedComments.length > 0 ? '刷新' : '点开'}了帖子 ${targetPost.id}（${targetPost.community}）查看完整正文与楼中楼评论】`,
         `帖子标题：${targetPost.title}`,
         `发帖人：${targetPost.author} · 时间：${targetPost.time} · 赞：${targetPost.votes} · 评论数：${targetPost.commentCount}`,
         targetPost.body ? `已有正文：${targetPost.body}` : '',
-        '请在 <reddit_post> 中保留该帖子的 id、版块与发帖人，补全饱满的完整正文，并生成 9–14 条有真实 Reddit 社区氛围的多层嵌套评论（至少 2–3 层分叉楼中楼，可含 OP 亲自下场回复与负赞争议反杀）。'
+        loadedCommentsPreview
+          ? `【当前帖子已入库的既有评论树（请勿重抄相同内容或重复旧评论 ID；你输出的新 C| 评论可将 parent 指向下方已有评论 ID 继续深入盖楼，或用 - 开启新一级热评）】\n${loadedCommentsPreview}`
+          : '',
+        loadedCommentsPreview
+          ? '请在 <reddit_post> 中仅以增量方式补充 5–9 条崭新的 C| 多层互动评论（可挂在上方已有评论 ID 下继续争论歪楼、安排 OP 下场追评，或补充全新高赞/负赞视角，无需重抄上方已入库旧评论）。'
+          : '请在 <reddit_post> 中保留该帖子的 id、版块与发帖人，补全饱满的完整正文，并生成 9–14 条有真实 Reddit 社区氛围的多层嵌套评论（至少 2–3 层分叉楼中楼，可含 OP 亲自下场回复与负赞争议反杀）。'
       );
     } else {
       taskLines.push(
@@ -926,35 +952,56 @@ export function buildStandaloneRedditPrompt({
       ? act.post
       : posts.find((p) => p && p.id === act.postId) || null;
     const resolvedPostId = targetPost?.id || clampString(act.postId, 64, '') || 'p_detail';
-    const parentId = act.parentCommentId && String(act.parentCommentId).trim() !== '-'
+    const explicitParentId = act.parentCommentId && String(act.parentCommentId).trim() !== '-'
       ? String(act.parentCommentId).trim()
       : null;
     const replyContent = clampString(act.content, 1200, '');
     const allComments = Array.isArray(targetPost?.comments) ? targetPost.comments : [];
     const byCommentId = new Map(allComments.filter(Boolean).map((c) => [c.id, c]));
 
-    // Locate the player's already-saved reply comment (`fc_...`) so AI replies directly to it without duplicating it
-    let playerComment = act.replyCommentId ? byCommentId.get(String(act.replyCommentId).trim()) : null;
-    if (!playerComment && allComments.length > 0) {
-      const lastC = allComments[allComments.length - 1];
-      if (lastC && isRedditPlayerAuthor(lastC.author, userName, lastC.id, state.playerHandle)) {
-        playerComment = lastC;
+    // Collect ALL trailing pending player replies in this post (supports both immediate single reply
+    // AND manual-refresh mode where the player replied to 1 or multiple comments before tapping `↻`!)
+    const trailingSaved = collectTrailingRedditPlayerReplies(targetPost, userName, state.playerHandle);
+    const explicitSaved = act.replyCommentId ? byCommentId.get(String(act.replyCommentId).trim()) || null : null;
+    const savedQueue = [...trailingSaved];
+    if (explicitSaved && !savedQueue.some((c) => c.id === explicitSaved.id)) {
+      savedQueue.push(explicitSaved);
+    }
+
+    const replyEntries = savedQueue.length > 0
+      ? savedQueue.map((pc) => {
+          const pId = pc.parent && String(pc.parent).trim() !== '-' ? String(pc.parent).trim() : null;
+          return {
+            replyCommentId: pc.id,
+            parentId: pId,
+            parentComment: pId ? byCommentId.get(pId) || null : null,
+            body: pc.body || replyContent,
+            author: pc.author || userHandle,
+          };
+        })
+      : [
+          {
+            replyCommentId: clampString(act.replyCommentId, 64, ''),
+            parentId: explicitParentId,
+            parentComment: explicitParentId ? byCommentId.get(explicitParentId) || null : null,
+            body: replyContent,
+            author: userHandle,
+          },
+        ];
+
+    const buildAncestorChainFor = (pId) => {
+      const chain = [];
+      const seen = new Set();
+      let cursor = pId ? byCommentId.get(pId) : null;
+      while (cursor && !seen.has(cursor.id) && chain.length < 12) {
+        seen.add(cursor.id);
+        chain.unshift(cursor);
+        cursor = cursor.parent && cursor.parent !== '-' ? byCommentId.get(cursor.parent) : null;
       }
-    }
-    const playerReplyId = playerComment?.id || clampString(act.replyCommentId, 64, '');
+      return chain;
+    };
 
-    // Reconstruct the full ancestor chain up to root for `parentId` so target context is NEVER sliced off!
-    const ancestorChain = [];
-    const ancestorIds = new Set();
-    let cursor = parentId ? byCommentId.get(parentId) : null;
-    while (cursor && !ancestorIds.has(cursor.id) && ancestorChain.length < 12) {
-      ancestorIds.add(cursor.id);
-      ancestorChain.unshift(cursor);
-      cursor = cursor.parent ? byCommentId.get(cursor.parent) : null;
-    }
-    const parentComment = parentId ? byCommentId.get(parentId) || null : null;
-
-    // Select context comments: always guarantee ancestorChain + top root comments + latest comments (up to 22 total)
+    // Select context comments: always guarantee ALL ancestor chains + top root comments + latest comments + player replies
     const contextSet = new Set();
     const contextList = [];
     const pushCtx = (c) => {
@@ -962,41 +1009,77 @@ export function buildStandaloneRedditPrompt({
       contextSet.add(c.id);
       contextList.push(c);
     };
-    for (const ac of ancestorChain) pushCtx(ac);
+    const perEntryAncestors = replyEntries.map((entry) => {
+      const chain = buildAncestorChainFor(entry.parentId);
+      for (const ac of chain) pushCtx(ac);
+      return chain;
+    });
     for (const c of allComments.slice(0, 4)) pushCtx(c);
     for (const c of allComments.slice(-16)) pushCtx(c);
-    if (playerComment) pushCtx(playerComment);
+    for (const pc of savedQueue) pushCtx(pc);
 
     const existingCommentsText = contextList
       .map((c) => `C|${c.id}|${c.parent || '-'}|${c.author}|${c.time}|${c.votes}|${oneLine(c.body).slice(0, 280)}`)
       .join('\n');
 
-    const ancestorChainText = ancestorChain.length > 1
-      ? ancestorChain
-          .slice(0, -1)
-          .map((c) => `  ↳ [${c.id}] ${c.author}：「${clampString(oneLine(c.body), 240)}」`)
-          .join('\n')
-      : '';
+    if (replyEntries.length === 1) {
+      const entry = replyEntries[0];
+      const ancestorChain = perEntryAncestors[0];
+      const parentComment = entry.parentComment;
+      const parentId = entry.parentId;
+      const playerReplyId = entry.replyCommentId;
+      const ancestorChainText = ancestorChain.length > 1
+        ? ancestorChain
+            .slice(0, -1)
+            .map((c) => `  ↳ [${c.id}] ${c.author}：「${clampString(oneLine(c.body), 240)}」`)
+            .join('\n')
+        : '';
 
-    taskLines.push(
-      `【本次触发：玩家（${userHandle}）在帖子 ${resolvedPostId} 中发表了回复】`,
-      targetPost ? `原帖信息：[${targetPost.id}] ${targetPost.community} · 发帖人 OP=${targetPost.author}（赞 ${targetPost.votes}）` : '',
-      targetPost ? `原帖标题：${targetPost.title}` : '',
-      targetPost?.body ? `原帖完整正文：\n${clampString(targetPost.body, 3200)}` : '原帖完整正文：（仅标题无正文）',
-      ancestorChainText ? `【被回复楼层的上文脉络】\n${ancestorChainText}` : '',
-      parentComment
-        ? `【被玩家直接回复的目标评论】ID=${parentComment.id}｜作者=${parentComment.author}（赞 ${parentComment.votes}）：\n「${clampString(parentComment.body, 800)}」`
-        : parentId
-          ? `【玩家回复目标】评论 ID=${parentId}`
-          : `【玩家回复目标】直接回复楼主（${targetPost?.author || 'OP'}）的原帖（parent=-）`,
-      playerReplyId
-        ? `【玩家刚发出的回复（已入库，ID=${playerReplyId}，切勿重复抄写）】作者=${userHandle}｜parent=${parentId || '-'}：\n「${playerComment?.body || replyContent}」`
-        : `【玩家刚发出的回复】作者=${userHandle}｜parent=${parentId || '-'}：\n「${replyContent}」`,
-      existingCommentsText ? `【当前帖子相关楼层参考（已入库，无需重抄）】\n${existingCommentsText}` : '',
-      playerReplyId
-        ? `请以【增量方式】输出 <reddit_post> 块：严禁重抄原帖 B| 正文与上方已入库的旧评论/玩家回复！只需输出 4–7 条新生成的 C| 互动回复（直接将回复玩家的评论第 3 列 parent 填为 ${playerReplyId}，让被回复者${parentComment ? ` ${parentComment.author}、` : '、'}OP 或路人网友针对被回复原话与原帖内容展开真实互动盖楼；可选保留 1 行 P|${resolvedPostId}|... 或直接仅输出新增 C| 行）。`
-        : '请以【增量方式】输出 <reddit_post> 块：无需重抄旧评论，仅输出针对玩家回复新增的 4–7 条 C| 楼中楼互动回复。'
-    );
+      taskLines.push(
+        `【本次触发：玩家（${userHandle}）在帖子 ${resolvedPostId} 中${parentComment ? `定点回复了 ${parentComment.author} 的评论 [${parentComment.id}]` : '发表了回复'}】`,
+        targetPost ? `原帖信息：[${targetPost.id}] ${targetPost.community} · 发帖人 OP=${targetPost.author}（赞 ${targetPost.votes}）` : '',
+        targetPost ? `原帖标题：${targetPost.title}` : '',
+        targetPost?.body ? `原帖完整正文：\n${clampString(targetPost.body, 3200)}` : '原帖完整正文：（仅标题无正文）',
+        ancestorChainText ? `【被回复楼层的上文脉络】\n${ancestorChainText}` : '',
+        parentComment
+          ? `【被玩家直接回复的目标评论（请重点核对此条原话！）】ID=${parentComment.id}｜作者=${parentComment.author}（赞 ${parentComment.votes}）：\n「${clampString(parentComment.body, 800)}」`
+          : parentId
+            ? `【玩家回复目标】评论 ID=${parentId}`
+            : `【玩家回复目标】直接回复楼主（${targetPost?.author || 'OP'}）的原帖（parent=-）`,
+        playerReplyId
+          ? `【玩家刚发出的回复（已入库，ID=${playerReplyId}，切勿重复抄写）】作者=${entry.author}｜parent=${parentId || '-'}（直接挂在 ${parentComment ? `${parentComment.author} 的评论 [${parentComment.id}] 下` : '主帖下'}）：\n「${entry.body}」`
+          : `【玩家刚发出的回复】作者=${entry.author}｜parent=${parentId || '-'}：\n「${entry.body}」`,
+        existingCommentsText ? `【当前帖子相关楼层参考（已入库，无需重抄）】\n${existingCommentsText}` : '',
+        playerReplyId
+          ? `请以【增量方式】输出 <reddit_post> 块：严禁重抄原帖 B| 正文与上方已入库的旧评论/玩家回复！只需输出 4–7 条新生成的 C| 互动回复——其中直接回应玩家的 C| 行第 3 列 parent 必须填「${playerReplyId}」（例如 C|r1|${playerReplyId}|${parentComment ? parentComment.author : 'u/replier'}|just now|24|...），优先让被玩家点名回复的原层主${parentComment ? ` ${parentComment.author} 本人顺着自己上一句「${clampString(oneLine(splitRedditTranslation(parentComment.body || '').original), 72)}」接话/反驳/追问` : ''}，并搭配 OP 或围观网友顺着盖楼（可选保留 1 行 P|${resolvedPostId}|... 或仅输出新增 C| 行）。`
+          : '请以【增量方式】输出 <reddit_post> 块：无需重抄旧评论，仅输出针对玩家回复新增的 4–7 条 C| 楼中楼互动回复。'
+      );
+    } else {
+      const multiBlocks = replyEntries.map((entry, idx) => {
+        const ancestorChain = perEntryAncestors[idx];
+        const ancLines = ancestorChain.length > 1
+          ? `  上文脉络：${ancestorChain.slice(0, -1).map((c) => `[${c.id}] ${c.author}:「${clampString(oneLine(c.body), 120)}」`).join(' → ')}\n`
+          : '';
+        const targetLine = entry.parentComment
+          ? `  被玩家直接回复的目标原评：ID=${entry.parentComment.id}｜作者=${entry.parentComment.author}（赞 ${entry.parentComment.votes}）：「${clampString(entry.parentComment.body, 500)}」`
+          : entry.parentId
+            ? `  被玩家直接回复的目标原评：ID=${entry.parentId}`
+            : `  回复目标：直接回复楼主（${targetPost?.author || 'OP'}）的主帖（parent=-）`;
+        const replyLine = `  玩家刚发出的回复（已入库 ID=${entry.replyCommentId}，parent=${entry.parentId || '-'}，切勿重抄）：「${entry.body}」`;
+        const bindRule = `  → 回应要求：请至少生成 1–2 条第 3 列 parent 填为「${entry.replyCommentId}」的 C| 行（优先由 ${entry.parentComment ? `${entry.parentComment.author} 本人` : `楼主 ${targetPost?.author || 'OP'}`} 紧扣上述目标原评与玩家回复接话）！`;
+        return `【待回应玩家回复 #${idx + 1}】\n${ancLines}${targetLine}\n${replyLine}\n${bindRule}`;
+      });
+
+      taskLines.push(
+        `【本次触发：玩家（${userHandle}）在帖子 ${resolvedPostId} 中连续回复了 ${replyEntries.length} 条楼层】`,
+        targetPost ? `原帖信息：[${targetPost.id}] ${targetPost.community} · 发帖人 OP=${targetPost.author}（赞 ${targetPost.votes}）` : '',
+        targetPost ? `原帖标题：${targetPost.title}` : '',
+        targetPost?.body ? `原帖完整正文：\n${clampString(targetPost.body, 3200)}` : '原帖完整正文：（仅标题无正文）',
+        ...multiBlocks,
+        existingCommentsText ? `【当前帖子相关楼层参考（已入库，无需重抄）】\n${existingCommentsText}` : '',
+        `请以【增量方式】输出 <reddit_post> 块：严禁重抄原帖 B| 正文与上方已入库的旧评论/玩家回复！请针对上方全部 ${replyEntries.length} 条玩家回复，共输出 4–8 条新生成的 C| 楼中楼互动跟评（每条回应对应玩家回复的 C| 第 3 列 parent 必须精准填写对应的玩家回复 ID：${replyEntries.map((e) => e.replyCommentId).filter(Boolean).join(' / ')}）。`
+      );
+    }
   }
 
   if (pendingItems.length > 0) {

@@ -676,7 +676,36 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return container;
   }
 
-  function buildTranslatableBody(doc, text, translationKey, clampText, post = null) {
+  function buildCommentSnippet(postId, commentRow, maxChars = 44) {
+    if (!commentRow) return '';
+    const parts = splitRedditTranslation(str(commentRow.body));
+    const translationKey = `comment:${postId}:${commentRow.id}`;
+    const preferZh = local.defaultLang === 'zh';
+    const useTr = parts.hasTranslation && (
+      preferZh
+        ? !local.translatedKeys.has(translationKey)
+        : local.translatedKeys.has(translationKey)
+    );
+    const activeText = useTr ? parts.translation : parts.original;
+    const segments = parseRedditMediaSegments(activeText);
+    const textParts = [];
+    let mediaFallback = '';
+    for (const seg of segments) {
+      if (seg.type === 'text') {
+        const cleaned = str(seg.content).replace(/\s+/g, ' ').trim();
+        if (cleaned) textParts.push(cleaned);
+      } else if (!mediaFallback) {
+        mediaFallback = seg.type === 'video' ? '[Video]' : '[Photo]';
+      }
+    }
+    const joined = textParts.join(' ').replace(/\s+/g, ' ').trim() || mediaFallback;
+    if (!joined) return '';
+    const chars = Array.from(joined);
+    if (chars.length <= maxChars) return joined;
+    return `${chars.slice(0, maxChars).join('').trimEnd()}…`;
+  }
+
+  function buildTranslatableBody(doc, text, translationKey, clampText, post = null, onToggle = null) {
     const parts = splitRedditTranslation(text);
     const wrapper = makeEl(doc, 'div', 'st-cp-rd-translatable');
     const preferZh = local.defaultLang === 'zh';
@@ -714,6 +743,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
         trBox.hidden = !nextShowTr;
         toggle.textContent = nextShowTr ? 'See original' : 'See translation';
         toggle.setAttribute('aria-pressed', String(nextShowTr));
+        if (typeof onToggle === 'function') onToggle(nextShowTr);
       });
       wrapper.appendChild(toggle);
     }
@@ -1335,11 +1365,17 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return filtered;
   }
 
-  function buildCommentNode(doc, post, row, onPickReply) {
+  function buildCommentNode(doc, post, row, onPickReply, registerCommentRef = null, onTranslateToggle = null) {
     const collapseKey = `${post.id}:${row.id}`;
     const isCollapsed = local.collapsedIds.has(collapseKey);
+    const activeReply = local.replyTargets.get(post.id);
+    const isReplyTarget = Boolean(activeReply && activeReply.id === row.id);
 
-    const article = makeEl(doc, 'article', `st-cp-rd-comment${isCollapsed ? ' is-collapsed' : ''}`);
+    const article = makeEl(
+      doc,
+      'article',
+      `st-cp-rd-comment${isCollapsed ? ' is-collapsed' : ''}${isReplyTarget ? ' is-reply-target' : ''}`
+    );
     article.dataset.commentId = row.id;
 
     const top = makeEl(doc, 'div', 'st-cp-rd-comment-top');
@@ -1352,7 +1388,16 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     article.appendChild(top);
 
     const bodyWrap = makeEl(doc, 'div', 'st-cp-rd-comment-body');
-    bodyWrap.appendChild(buildTranslatableBody(doc, row.body, `comment:${post.id}:${row.id}`, false));
+    bodyWrap.appendChild(
+      buildTranslatableBody(
+        doc,
+        row.body,
+        `comment:${post.id}:${row.id}`,
+        false,
+        null,
+        onTranslateToggle ? () => onTranslateToggle(row) : null
+      )
+    );
     article.appendChild(bodyWrap);
 
     const actions = makeEl(doc, 'div', 'st-cp-rd-comment-actions');
@@ -1393,12 +1438,17 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       emit('onVoteForum', { postId: post.id, commentId: row.id, dir: nextDir });
     });
 
-    const replyBtn = makeEl(doc, 'button', 'st-cp-rd-reply-btn');
+    const replyBtn = makeEl(doc, 'button', `st-cp-rd-reply-btn${isReplyTarget ? ' is-active' : ''}`);
     replyBtn.type = 'button';
     replyBtn.setAttribute('aria-label', `Reply to ${shortAuthor(row.author)}`);
+    replyBtn.setAttribute('aria-pressed', String(isReplyTarget));
     replyBtn.appendChild(createSvgIcon(doc, 'comment', 14, 1.9));
     replyBtn.appendChild(makeEl(doc, 'span', '', 'Reply'));
     replyBtn.addEventListener('click', () => onPickReply(row));
+
+    if (typeof registerCommentRef === 'function') {
+      registerCommentRef(row.id, { article, replyBtn, row });
+    }
 
     const descendantCount = countDescendants(row);
     const collapsedText = descendantCount > 0
@@ -1425,8 +1475,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     delCommentBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveCurrentScroll();
-      const activeReply = local.replyTargets.get(post.id);
-      if (activeReply && activeReply.id === row.id) {
+      const currentTarget = local.replyTargets.get(post.id);
+      if (currentTarget && currentTarget.id === row.id) {
         local.replyTargets.delete(post.id);
       }
       emit('onDeleteForumComment', { postId: post.id, commentId: row.id });
@@ -1444,7 +1494,9 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (Array.isArray(row.children) && row.children.length > 0) {
       const childrenWrap = makeEl(doc, 'div', 'st-cp-rd-children');
       for (const child of row.children) {
-        childrenWrap.appendChild(buildCommentNode(doc, post, child, onPickReply));
+        childrenWrap.appendChild(
+          buildCommentNode(doc, post, child, onPickReply, registerCommentRef, onTranslateToggle)
+        );
       }
       article.appendChild(childrenWrap);
     }
@@ -1455,8 +1507,23 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function renderPostDetailView(doc, vm, forum, post) {
     const isGenerating = vm?.isGenerating === true;
     const commentSearch = local.commentSearchByPost.get(post.id) || '';
-    const replyTarget = local.replyTargets.get(post.id) || null;
+    let replyTarget = local.replyTargets.get(post.id) || null;
+    if (replyTarget) {
+      const liveComment = post.comments.find((c) => c.id === replyTarget.id) || null;
+      if (liveComment) {
+        replyTarget = {
+          id: liveComment.id,
+          author: liveComment.author,
+          snippet: buildCommentSnippet(post.id, liveComment),
+        };
+        local.replyTargets.set(post.id, replyTarget);
+      } else if (post.commentsLoaded || post.comments.length > 0) {
+        local.replyTargets.delete(post.id);
+        replyTarget = null;
+      }
+    }
     const replyDraft = local.replyDrafts.get(post.id) || '';
+    const commentUiRefs = new Map();
 
     const header = makeEl(doc, 'header', 'st-cp-rd-header');
     const bar = makeEl(doc, 'div', 'st-cp-rd-brandbar');
@@ -1553,21 +1620,33 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     article.appendChild(postActions);
     scroll.appendChild(article);
 
-    // Reply Composer
-    const composerWrap = makeEl(doc, 'div', 'st-cp-rd-composer-wrap');
+    // Bottom-Docked Reply Composer (outside scroll so target comment stays visible while typing)
+    const composerWrap = makeEl(
+      doc,
+      'div',
+      `st-cp-rd-composer-wrap${replyTarget ? ' has-reply-target' : ''}`
+    );
 
     const replyCtx = makeEl(doc, 'div', 'st-cp-rd-reply-context');
     replyCtx.hidden = !replyTarget;
-    const replyCtxLabel = makeEl(
-      doc,
-      'span',
-      '',
-      replyTarget ? `Replying to u/${shortAuthor(replyTarget.author)}` : ''
-    );
+
+    const replyCtxMain = makeEl(doc, 'div', 'st-cp-rd-reply-context-main');
+    const replyCtxWho = makeEl(doc, 'div', 'st-cp-rd-reply-who');
+    const replyCtxAuthor = makeEl(doc, 'span', 'st-cp-rd-reply-author');
+    replyCtxWho.appendChild(replyCtxAuthor);
+
+    const replyCtxQuote = makeEl(doc, 'div', 'st-cp-rd-reply-quote');
+    replyCtxQuote.hidden = true;
+
+    replyCtxMain.appendChild(replyCtxWho);
+    replyCtxMain.appendChild(replyCtxQuote);
+
     const replyCancel = makeEl(doc, 'button', 'st-cp-rd-reply-cancel', '×');
     replyCancel.type = 'button';
     replyCancel.setAttribute('aria-label', 'Reply to the post instead');
-    replyCtx.appendChild(replyCtxLabel);
+    replyCancel.title = '取消回复该评论，改为直接回帖';
+
+    replyCtx.appendChild(replyCtxMain);
     replyCtx.appendChild(replyCancel);
     composerWrap.appendChild(replyCtx);
 
@@ -1576,9 +1655,6 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     composerInput.type = 'text';
     composerInput.maxLength = 2000;
     composerInput.value = replyDraft;
-    composerInput.placeholder = replyTarget
-      ? `Reply to u/${shortAuthor(replyTarget.author)}…`
-      : 'Join the conversation';
     composerInput.setAttribute('aria-label', 'Join the conversation');
     composerInput.setAttribute('data-rd-focus', 'reply-input');
 
@@ -1591,24 +1667,91 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     form.appendChild(composerInput);
     form.appendChild(sendBtn);
     composerWrap.appendChild(form);
-    scroll.appendChild(composerWrap);
+
+    const syncReplyContextDom = (target) => {
+      if (target) {
+        const handle = shortAuthor(target.author);
+        const snippet = str(target.snippet).trim();
+        replyCtxAuthor.textContent = `Replying to u/${handle}`;
+        replyCtxQuote.textContent = snippet ? `「${snippet}」` : '';
+        replyCtxQuote.hidden = !snippet;
+        replyCtx.hidden = false;
+        composerWrap.classList.add('has-reply-target');
+        composerInput.placeholder = `Reply to u/${handle}…`;
+      } else {
+        replyCtxAuthor.textContent = '';
+        replyCtxQuote.textContent = '';
+        replyCtxQuote.hidden = true;
+        replyCtx.hidden = true;
+        composerWrap.classList.remove('has-reply-target');
+        composerInput.placeholder = 'Join the conversation';
+      }
+    };
+
+    const syncTargetCommentHighlight = () => {
+      const activeId = local.replyTargets.get(post.id)?.id || '';
+      for (const [cid, ref] of commentUiRefs.entries()) {
+        const isTarget = Boolean(activeId && cid === activeId);
+        if (isTarget) {
+          ref.article.classList.add('is-reply-target');
+          ref.replyBtn.classList.add('is-active');
+        } else {
+          ref.article.classList.remove('is-reply-target');
+          ref.replyBtn.classList.remove('is-active');
+        }
+        ref.replyBtn.setAttribute('aria-pressed', String(isTarget));
+      }
+    };
+
+    syncReplyContextDom(replyTarget);
+
+    const focusComposerInput = () => {
+      if (typeof composerInput.focus !== 'function') return;
+      try {
+        composerInput.focus({ preventScroll: true });
+      } catch {
+        composerInput.focus();
+      }
+    };
 
     const setReplyTarget = (commentRow) => {
       if (commentRow) {
-        local.replyTargets.set(post.id, { id: commentRow.id, author: commentRow.author });
-        replyCtxLabel.textContent = `Replying to u/${shortAuthor(commentRow.author)}`;
-        replyCtx.hidden = false;
-        composerInput.placeholder = `Reply to u/${shortAuthor(commentRow.author)}…`;
+        const nextTarget = {
+          id: commentRow.id,
+          author: commentRow.author,
+          snippet: buildCommentSnippet(post.id, commentRow),
+        };
+        local.replyTargets.set(post.id, nextTarget);
+        syncReplyContextDom(nextTarget);
       } else {
         local.replyTargets.delete(post.id);
-        replyCtxLabel.textContent = '';
-        replyCtx.hidden = true;
-        composerInput.placeholder = 'Join the conversation';
+        syncReplyContextDom(null);
       }
-      if (typeof composerInput.focus === 'function') composerInput.focus();
+      syncTargetCommentHighlight();
+      focusComposerInput();
+    };
+
+    const handleCommentTranslateToggle = (commentRow) => {
+      const current = local.replyTargets.get(post.id);
+      if (!current || current.id !== commentRow.id) return;
+      const updated = {
+        id: commentRow.id,
+        author: commentRow.author,
+        snippet: buildCommentSnippet(post.id, commentRow),
+      };
+      local.replyTargets.set(post.id, updated);
+      syncReplyContextDom(updated);
     };
 
     replyCancel.addEventListener('click', () => setReplyTarget(null));
+
+    composerInput.addEventListener('keydown', (e) => {
+      if (e && e.key === 'Escape' && local.replyTargets.has(post.id)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setReplyTarget(null);
+      }
+    });
 
     composerInput.addEventListener('input', () => {
       local.replyDrafts.set(post.id, composerInput.value);
@@ -1624,8 +1767,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       local.replyDrafts.set(post.id, '');
       local.replyTargets.delete(post.id);
       composerInput.value = '';
-      replyCtx.hidden = true;
-      composerInput.placeholder = 'Join the conversation';
+      syncReplyContextDom(null);
+      syncTargetCommentHighlight();
       sendBtn.disabled = true;
       emit('onReplyForum', {
         postId: post.id,
@@ -1667,7 +1810,12 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     commentsSection.setAttribute('aria-label', 'Comments');
     const fullTree = buildRedditCommentTree(post.comments, { strict: false });
 
+    const registerCommentRef = (cid, ref) => {
+      commentUiRefs.set(cid, ref);
+    };
+
     const paintComments = () => {
+      commentUiRefs.clear();
       commentsSection.replaceChildren();
       const q = local.commentSearchByPost.get(post.id) || '';
       const visibleTree = filterCommentTree(fullTree, q);
@@ -1693,7 +1841,16 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       }
 
       for (const rootComment of visibleTree) {
-        commentsSection.appendChild(buildCommentNode(doc, post, rootComment, setReplyTarget));
+        commentsSection.appendChild(
+          buildCommentNode(
+            doc,
+            post,
+            rootComment,
+            setReplyTarget,
+            registerCommentRef,
+            handleCommentTranslateToggle
+          )
+        );
       }
     };
 
@@ -1725,7 +1882,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     paintComments();
     scroll.appendChild(commentsSection);
 
-    rootEl.replaceChildren(header, scroll);
+    rootEl.replaceChildren(header, scroll, composerWrap);
     restoreScroll(scroll, `post:${post.id}`);
   }
 

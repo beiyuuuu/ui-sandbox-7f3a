@@ -176,10 +176,13 @@ export function buildCrossAppContextForIMessage(
     const wbPosts = Array.isArray(wb.posts) ? wb.posts : [];
     const theirPosts = wbPosts.filter((p) => p && !p.isPlayerPost && matchesTarget(p.authorName, p.authorHandle));
     const theirCommentsOnPlayer = [];
+    const theirPublicComments = [];
     const playerCommentsOnThem = [];
+    const playerRepliesToTheirComment = [];
 
     for (const p of wbPosts) {
       if (!p || !Array.isArray(p.comments)) continue;
+      const isSecretAltPost = p.isPlayerPost && p.accountMode === 'alt';
       if (p.isPlayerPost && p.accountMode !== 'alt') {
         for (const cm of p.comments) {
           if (cm && !cm.isPlayerReply && matchesTarget(cm.authorName)) {
@@ -193,9 +196,18 @@ export function buildCrossAppContextForIMessage(
           }
         }
       }
+      for (const cm of p.comments) {
+        if (!cm) continue;
+        if (!cm.isPlayerReply && !isSecretAltPost && matchesTarget(cm.authorName)) {
+          theirPublicComments.push(cleanOneLine(cm.content, 42));
+        }
+        if (cm.isPlayerReply && cm.accountMode !== 'alt' && cm.replyToAuthor && matchesTarget(cm.replyToAuthor)) {
+          playerRepliesToTheirComment.push(cleanOneLine(cm.content, 46));
+        }
+      }
     }
 
-    if (cMain || theirPosts.length > 0 || theirCommentsOnPlayer.length > 0) {
+    if (cMain || theirPosts.length > 0 || theirCommentsOnPlayer.length > 0 || theirPublicComments.length > 0) {
       const wbNick = cleanOneLine(cMain?.name || theirPosts[0]?.authorName || targetDisplay, 22);
       const wbHandle = cleanOneLine(cMain?.handle || theirPosts[0]?.authorHandle || '', 24);
       const vText = weiboVerifyText(
@@ -208,7 +220,9 @@ export function buildCrossAppContextForIMessage(
         `你本人已开通微博账号「${wbNick}」${wbHandle ? `(${wbHandle})` : ''}${vText ? ` [${vText}]` : ''}`,
         relText,
         latestBits.length > 0 ? `你近期发过微博：${latestBits.join('；')}` : '',
-        theirCommentsOnPlayer.length > 0 ? `你刚在玩家微博下评论过：「${theirCommentsOnPlayer[0]}」` : '',
+        theirCommentsOnPlayer.length > 0
+          ? `你刚在玩家微博下评论过：「${theirCommentsOnPlayer[0]}」`
+          : (theirPublicComments.length > 0 ? `你近期在微博评论过：「${theirPublicComments[0]}」` : ''),
       ].filter(Boolean);
       ownAccountsLines.push(`- 微博（铁律已开通）：${parts.join('，')}`);
     }
@@ -222,7 +236,7 @@ export function buildCrossAppContextForIMessage(
     }
 
     const playerMainPosts = wbPosts.filter((p) => p && p.isPlayerPost && p.accountMode !== 'alt');
-    if (playerMainPosts.length > 0 || playerCommentsOnThem.length > 0) {
+    if (playerMainPosts.length > 0 || playerCommentsOnThem.length > 0 || playerRepliesToTheirComment.length > 0) {
       const postSnips = playerMainPosts.slice(0, 2).map((p) => {
         const text = cleanOneLine(p.content, 54);
         const tagsYou = matchesTarget(text) || seedNames.some((n) => text.toLowerCase().includes(normKey(n)));
@@ -231,6 +245,7 @@ export function buildCrossAppContextForIMessage(
       const bits = [
         postSnips.length > 0 ? `玩家实名微博「${playerMainWbName}」近期发博：${postSnips.join('；')}` : '',
         playerCommentsOnThem.length > 0 ? `玩家在你微博下评论过：「${playerCommentsOnThem[0]}」` : '',
+        playerRepliesToTheirComment.length > 0 ? `玩家在微博评论区回复过你：「${playerRepliesToTheirComment[0]}」` : '',
       ].filter(Boolean);
       if (bits.length > 0) playerVisibleLines.push(`- 微博公开互动：${bits.join('；')}`);
     }

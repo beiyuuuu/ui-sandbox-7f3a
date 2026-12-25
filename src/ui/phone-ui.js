@@ -249,6 +249,9 @@ export function createCyberPhoneUI(callbacks) {
       likedByMe: c.likedByMe === true,
       isPlayerReply: c.isPlayerReply === true,
       accountMode: oneOf(c.accountMode, ['main', 'alt'], ''),
+      replyToCommentId: str(c.replyToCommentId),
+      replyToAuthor: str(c.replyToAuthor),
+      replyToSnippet: str(c.replyToSnippet),
     };
   }
   function normContact(c, i, mode) {
@@ -1000,6 +1003,7 @@ export function createCyberPhoneUI(callbacks) {
       postDelivery: 'silent_refresh',
       composerOpen: false,
       comments: {},
+      commentReplyTargets: {},
       commentDelivery: {},
     },
     pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, hostWbSync: false, presetImport: false, dataImport: false, dataExport: false },
@@ -2294,17 +2298,28 @@ export function createCyberPhoneUI(callbacks) {
     if (!content || ui.pending.comments.has(postId) || vm.isGenerating) return;
     const accountMode = vm.weibo.activeAccount;
     const deliveryMode = 'silent_refresh';
+    const replyTarget = ui.drafts.commentReplyTargets[postId] || null;
     ui.pending.comments.add(postId);
     const seq = ui.islandSeq;
     paint(true);
     try {
-      await callAsync('onCreateComment', { postId, content, accountMode, deliveryMode });
+      await callAsync('onCreateComment', {
+        postId,
+        content,
+        accountMode,
+        deliveryMode,
+        replyToCommentId: replyTarget ? str(replyTarget.commentId) : '',
+        replyToAuthor: replyTarget ? str(replyTarget.authorName) : '',
+      });
       if (str(ui.drafts.comments[postId]).trim() === content) delete ui.drafts.comments[postId];
+      if (replyTarget && ui.drafts.commentReplyTargets[postId]?.commentId === replyTarget.commentId) {
+        delete ui.drafts.commentReplyTargets[postId];
+      }
       if (ui.islandSeq === seq) {
         notifyIsland(
           vm.prefs.refreshTriggerMode === 'manual_only'
             ? '已发出 · 可继续操作后点右上角 ↻ 统一刷新'
-            : '评论成功，坐等楼中楼',
+            : (replyTarget ? `已回复 @${replyTarget.authorName}，坐等回应` : '评论成功，坐等楼中楼'),
           'success',
         );
       }
@@ -4543,11 +4558,40 @@ export function createCyberPhoneUI(callbacks) {
     return lines.join('\n').trim() || '分享了一条微博';
   }
 
+  function setWeiboReplyTarget(postId, comment) {
+    const cleanPid = str(postId).trim();
+    if (!cleanPid || !comment) return;
+    const cur = ui.drafts.commentReplyTargets[cleanPid];
+    if (cur && cur.commentId === comment.id) {
+      delete ui.drafts.commentReplyTargets[cleanPid];
+      ui.focusRequest = `reply:${cleanPid}`;
+      paint(true);
+      return;
+    }
+    ui.drafts.commentReplyTargets[cleanPid] = {
+      commentId: str(comment.id),
+      authorName: str(comment.authorName) || '网友',
+      badgeText: str(comment.badgeText),
+      snippet: str(comment.content).replace(/\s+/g, ' ').trim().slice(0, 120),
+    };
+    ui.focusRequest = `reply:${cleanPid}`;
+    paint(true);
+  }
+
+  function clearWeiboReplyTarget(postId, focusInput = true) {
+    const cleanPid = str(postId).trim();
+    if (!cleanPid || !ui.drafts.commentReplyTargets[cleanPid]) return;
+    delete ui.drafts.commentReplyTargets[cleanPid];
+    if (focusInput) ui.focusRequest = `reply:${cleanPid}`;
+    paint(true);
+  }
+
   function removeWeiboPost(postId) {
     const cleanId = str(postId).trim();
     if (!cleanId) return;
     ui.expanded.delete(cleanId);
     delete ui.drafts.comments[cleanId];
+    delete ui.drafts.commentReplyTargets[cleanId];
     vm.weibo.posts = arr(vm.weibo.posts).filter((x) => x && x.id !== cleanId);
     paint(true);
     emit('onDeleteWeiboPost', { postId: cleanId });
@@ -4557,6 +4601,9 @@ export function createCyberPhoneUI(callbacks) {
     const cleanPid = str(postId).trim();
     const cleanCid = str(commentId).trim();
     if (!cleanPid || !cleanCid) return;
+    if (ui.drafts.commentReplyTargets[cleanPid]?.commentId === cleanCid) {
+      delete ui.drafts.commentReplyTargets[cleanPid];
+    }
     const target = arr(vm.weibo.posts).find((x) => x && x.id === cleanPid);
     if (target && Array.isArray(target.comments)) {
       const before = target.comments.length;
@@ -4649,6 +4696,7 @@ export function createCyberPhoneUI(callbacks) {
   function buildComments(p) {
     const pid = p.id;
     const draft = str(ui.drafts.comments[pid]);
+    const replyTarget = ui.drafts.commentReplyTargets[pid] || null;
     const pending = ui.pending.comments.has(pid);
     const disabled = pending || vm.isGenerating;
     const acc = activeAccount();
@@ -4656,7 +4704,8 @@ export function createCyberPhoneUI(callbacks) {
     const list = p.comments.length
       ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => {
         const cPulse = ui.likePulse.has(`c:${pid}:${c.id}`);
-        return h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}` },
+        const isReplyTarget = Boolean(replyTarget && replyTarget.commentId === c.id);
+        return h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}${isReplyTarget ? ' is-reply-target' : ''}` },
           (() => {
             const cAlt = c.isPlayerReply && c.accountMode === 'alt' ? '__weibo_alt__' : '';
             const cKey = cAlt || (c.isPlayerReply ? '__self__' : buildPersonAvatarKey(c.authorName));
@@ -4690,7 +4739,16 @@ export function createCyberPhoneUI(callbacks) {
               }),
               fanTag(c.badgeText),
               c.isPlayerReply ? h('span', { class: 'st-cp-tag st-cp-tag--me', text: c.accountMode ? `我 · ${modeLabel(c.accountMode)}` : '我' }) : null),
-            richText(c.content || '（空评论）', 'st-cp-comment__content'),
+            h('div', {
+              class: 'st-cp-comment__body',
+              title: `点击回复 @${c.authorName}`,
+              onclick: (e) => {
+                if (disabled) return;
+                if (e?.target && typeof e.target.closest === 'function' && e.target.closest('button, a')) return;
+                if (win && typeof win.getSelection === 'function' && String(win.getSelection() || '').trim()) return;
+                setWeiboReplyTarget(pid, c);
+              },
+            }, richText(c.content || '（空评论）', 'st-cp-comment__content')),
             h('div', { class: 'st-cp-comment__foot' },
               h('button', {
                 type: 'button',
@@ -4700,6 +4758,19 @@ export function createCyberPhoneUI(callbacks) {
                 'data-cp-focus': `clike:${pid}:${c.id}`,
                 onclick: (e) => toggleCommentLike(pid, c, e?.currentTarget || null),
               }, icon('heart', c.likedByMe ? 'st-cp-icon--fill' : ''), h('span', { text: fmtCount(c.likes, '赞') })),
+              h('button', {
+                type: 'button',
+                class: `st-cp-comment__reply-btn${isReplyTarget ? ' is-active' : ''}`,
+                title: isReplyTarget ? '取消回复这条评论' : `回复 @${c.authorName}`,
+                'aria-pressed': isReplyTarget ? 'true' : 'false',
+                'aria-label': isReplyTarget ? `取消回复 ${c.authorName}` : `回复 ${c.authorName} 的评论`,
+                'data-cp-focus': `creply:${pid}:${c.id}`,
+                disabled: disabled ? true : null,
+                onclick: (e) => {
+                  e.stopPropagation();
+                  setWeiboReplyTarget(pid, c);
+                },
+              }, isReplyTarget ? '取消回复' : '回复'),
               h('button', {
                 type: 'button',
                 class: 'st-cp-comment__del',
@@ -4714,12 +4785,36 @@ export function createCyberPhoneUI(callbacks) {
       }))
       : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
 
+    const replyBanner = replyTarget
+      ? h('div', { class: 'st-cp-reply-target' },
+          h('div', { class: 'st-cp-reply-target__info' },
+            h('span', { class: 'st-cp-reply-target__who', text: `回复 @${replyTarget.authorName}` }),
+            replyTarget.snippet
+              ? h('span', { class: 'st-cp-reply-target__quote', text: `：${replyTarget.snippet}` })
+              : null),
+          h('button', {
+            type: 'button',
+            class: 'st-cp-reply-target__cancel',
+            title: '取消定点回复，改为直接评论原博',
+            'aria-label': `取消回复 ${replyTarget.authorName}`,
+            'data-cp-focus': `reply-cancel:${pid}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              clearWeiboReplyTarget(pid, true);
+            },
+          }, '取消'))
+      : null;
+
     const inputEl = h('input', {
       class: 'st-cp-input st-cp-input--reply',
       type: 'text',
       maxlength: String(COMMENT_MAX),
-      placeholder: `写评论（${accountName(acc)}）…`,
-      'aria-label': `评论 ${p.authorName} 的微博`,
+      placeholder: replyTarget
+        ? `回复 @${replyTarget.authorName}（${accountName(acc)}）…`
+        : `写评论（${accountName(acc)}）…`,
+      'aria-label': replyTarget
+        ? `回复 ${replyTarget.authorName} 的评论`
+        : `评论 ${p.authorName} 的微博`,
       'data-cp-focus': `reply:${pid}`,
       value: draft,
       disabled: pending ? true : null,
@@ -4736,6 +4831,12 @@ export function createCyberPhoneUI(callbacks) {
       sendBtn.disabled = disabled || !inputEl.value.trim();
     });
     inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && ui.drafts.commentReplyTargets[pid]) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearWeiboReplyTarget(pid, true);
+        return;
+      }
       if (e.key === 'Enter' && !e.isComposing && !composing) {
         e.preventDefault();
         submitComment(pid);
@@ -4744,6 +4845,7 @@ export function createCyberPhoneUI(callbacks) {
 
     return h('div', { class: `st-cp-comments${ui.justExpandedPostId === pid ? ' is-entering' : ''}` },
       list,
+      replyBanner,
       h('div', { class: 'st-cp-reply' }, inputEl, sendBtn));
   }
 
@@ -9897,7 +9999,21 @@ export function createCyberPhoneUI(callbacks) {
 
     const rows = visibleReleases.map((rel, idx) => {
       const isLatest = idx === 0;
-      const items = Array.isArray(rel.items) ? rel.items : [];
+      const added = Array.isArray(rel.added) ? rel.added.filter(Boolean) : [];
+      const fixed = Array.isArray(rel.fixed) ? rel.fixed.filter(Boolean) : [];
+      const hasGroups = added.length > 0 || fixed.length > 0;
+      const fallbackItems = !hasGroups && Array.isArray(rel.items) ? rel.items.filter(Boolean) : [];
+
+      const renderGroup = (kindKey, label, lines) => (
+        lines.length > 0
+          ? h('div', { class: `st-cp-changelog-group is-${kindKey}` },
+            h('div', { class: 'st-cp-changelog-group__head' },
+              h('span', { class: `st-cp-changelog-kind is-${kindKey}`, text: label })),
+            h('ul', { class: 'st-cp-changelog-list' },
+              ...lines.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) }))))
+          : null
+      );
+
       return h('div', {
         class: `st-cp-row st-cp-row--stack st-cp-changelog-card${isLatest ? ' is-latest' : ''}`,
         'data-cp-version': str(rel.version),
@@ -9911,10 +10027,14 @@ export function createCyberPhoneUI(callbacks) {
           isLatest ? h('span', { class: 'st-cp-changelog-tag', text: '当前版本' }) : null),
         rel.date ? h('span', { class: 'st-cp-changelog-date', text: str(rel.date) }) : null),
       rel.title ? h('div', { class: 'st-cp-changelog-title', text: str(rel.title) }) : null,
-      items.length > 0
-        ? h('ul', { class: 'st-cp-changelog-list' },
-          ...items.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) })))
-        : null);
+      hasGroups
+        ? h('div', { class: 'st-cp-changelog-groups' },
+          renderGroup('added', '新增', added),
+          renderGroup('fixed', '修正', fixed))
+        : (fallbackItems.length > 0
+          ? h('ul', { class: 'st-cp-changelog-list' },
+            ...fallbackItems.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) })))
+          : null));
     });
 
     if (history.length > 1) {

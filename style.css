@@ -6814,6 +6814,94 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   background: rgba(229, 57, 53, 0.1);
 }
 
+#st-cyber-phone-root .st-cp-comment.is-reply-target {
+  margin-left: -6px;
+  margin-right: -6px;
+  padding-left: 6px;
+  padding-right: 6px;
+  border-radius: 10px;
+  background: rgba(255, 130, 0, 0.08);
+}
+
+#st-cyber-phone-root .st-cp-comment__body {
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-comment__reply-btn {
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--st-cp-text3);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-comment__reply-btn:hover:not(:disabled),
+#st-cyber-phone-root .st-cp-comment__reply-btn:focus-visible:not(:disabled),
+#st-cyber-phone-root .st-cp-comment__reply-btn.is-active {
+  color: #FF8200;
+  background: rgba(255, 130, 0, 0.12);
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-comment__reply-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#st-cyber-phone-root .st-cp-reply-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(255, 130, 0, 0.09);
+  border: 0.5px solid rgba(255, 130, 0, 0.24);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+#st-cyber-phone-root .st-cp-reply-target__info {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-cp-text2);
+}
+
+#st-cyber-phone-root .st-cp-reply-target__who {
+  color: #FF8200;
+  font-weight: 650;
+}
+
+#st-cyber-phone-root .st-cp-reply-target__quote {
+  color: var(--st-cp-text3);
+}
+
+#st-cyber-phone-root .st-cp-reply-target__cancel {
+  flex: none;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 130, 0, 0.12);
+  color: #FF8200;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-reply-target__cancel:hover,
+#st-cyber-phone-root .st-cp-reply-target__cancel:focus-visible {
+  background: rgba(255, 130, 0, 0.2);
+}
+
 /* 2. 完整帖子 + 评论区转发卡片（分享面板 & iMessage 气泡卡） */
 #st-cyber-phone-root .st-cp-share-preview__snippet.is-multiline {
   max-height: 168px;
@@ -7067,12 +7155,62 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   line-height: 1.4;
 }
 
+#st-cyber-phone-root .st-cp-changelog-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-group__head {
+  display: flex;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-changelog-kind {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+}
+
+#st-cyber-phone-root .st-cp-changelog-kind.is-added {
+  background: rgba(52, 199, 89, 0.14);
+  color: #1F7A35;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-changelog-kind.is-added {
+  background: rgba(48, 209, 88, 0.2);
+  color: #48E06D;
+}
+
+#st-cyber-phone-root .st-cp-changelog-kind.is-fixed {
+  background: rgba(255, 149, 0, 0.14);
+  color: #B25E00;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-changelog-kind.is-fixed {
+  background: rgba(255, 159, 10, 0.22);
+  color: #FFB340;
+}
+
 #st-cyber-phone-root .st-cp-changelog-list {
-  margin: 2px 0 0;
+  margin: 0;
   padding-left: 16px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 #st-cyber-phone-root .st-cp-changelog-item {

@@ -1245,6 +1245,8 @@ async function runSilentWeiboUpdate({
     const wbFocusText = [
       topicTag,
       playerAction?.content,
+      playerAction?.replyToAuthor,
+      playerAction?.replyToContent,
       playerAction?.contactName,
       wbTargetPost?.authorName,
       wbTargetPost?.authorHandle,
@@ -3068,17 +3070,26 @@ function createUICallbacks() {
       });
     },
 
-    onCreateComment: async ({ postId, content, accountMode, deliveryMode = 'silent_refresh' } = {}) => {
+    onCreateComment: async ({
+      postId,
+      content,
+      accountMode,
+      deliveryMode = 'silent_refresh',
+      replyToCommentId = '',
+      replyToAuthor = '',
+    } = {}) => {
       const context = getHostContext();
       const cleanContent = String(content || '').trim();
       if (!cleanContent || !postId) return;
 
       const mode = accountMode === 'alt' ? 'alt' : (accountMode === 'main' ? 'main' : runtimeState.chatState.apps.weibo.activeAccount);
-      const { state, comment, targetPost } = appendPlayerComment(runtimeState.chatState, {
+      const { state, comment, targetPost, targetComment } = appendPlayerComment(runtimeState.chatState, {
         postId,
         content: cleanContent,
         accountMode: mode,
         fallbackUserName: getUserName(context),
+        replyToCommentId,
+        replyToAuthor,
       });
       if (!comment || !targetPost) return;
 
@@ -3091,7 +3102,9 @@ function createUICallbacks() {
         const accDesc = mode === 'alt'
           ? `匿名吃瓜小号「@${comment.authorName}」`
           : `微博大号「@${comment.authorName}」`;
-        const actionText = `*我在 @${targetPost.authorName} 的微博下，用${accDesc}留了条评论：*「${comment.content}」`;
+        const actionText = comment.replyToAuthor
+          ? `*我在 @${targetPost.authorName} 的微博评论区，用${accDesc}回复了 @${comment.replyToAuthor} 的评论${targetComment?.content ? `（「${targetComment.content.slice(0, 60)}」）` : ''}：*「${comment.content}」`
+          : `*我在 @${targetPost.authorName} 的微博下，用${accDesc}留了条评论：*「${comment.content}」`;
         const sent = dispatchStoryTurnAction(actionText);
         if (sent.ok) {
           notifyIsland('已发评并推送至主剧情回合', 'success');
@@ -3117,8 +3130,11 @@ function createUICallbacks() {
           targetPostSnippet: `${targetPost.authorName}：${targetPost.content.slice(0, 1600)}`,
           content: comment.content,
           accountMode: mode,
+          ...(comment.replyToCommentId ? { replyToCommentId: comment.replyToCommentId } : {}),
+          ...(comment.replyToAuthor ? { replyToAuthor: comment.replyToAuthor } : {}),
+          ...(targetComment?.content ? { replyToContent: targetComment.content.slice(0, 600) } : {}),
         },
-        label: '正在刷评论区互动回复…',
+        label: comment.replyToAuthor ? `正在等待 @${comment.replyToAuthor} 与网友回复…` : '正在刷评论区互动回复…',
       });
     },
 

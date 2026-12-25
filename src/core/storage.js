@@ -1587,13 +1587,49 @@ export function appendPlayerPost(chatState, { content, topicTag = '', accountMod
   return { state: next, post };
 }
 
-export function appendPlayerComment(chatState, { postId, content, accountMode = 'main', fallbackUserName = '我' } = {}) {
+export function appendPlayerComment(
+  chatState,
+  {
+    postId,
+    content,
+    accountMode = 'main',
+    fallbackUserName = '我',
+    replyToCommentId = '',
+    replyToAuthor = '',
+  } = {}
+) {
   const next = normalizeChatState(chatState);
   const cleanContent = clampString(content, 600, '');
-  if (!cleanContent || !postId) return { state: next, comment: null, targetPost: null };
+  if (!cleanContent || !postId) return { state: next, comment: null, targetPost: null, targetComment: null };
 
   const targetPost = next.apps.weibo.posts.find((p) => p.id === postId);
-  if (!targetPost) return { state: next, comment: null, targetPost: null };
+  if (!targetPost) return { state: next, comment: null, targetPost: null, targetComment: null };
+
+  if (!Array.isArray(targetPost.comments)) targetPost.comments = [];
+
+  const cleanReplyId = clampString(replyToCommentId, 80, '');
+  const targetComment = cleanReplyId
+    ? targetPost.comments.find((c) => c && c.id === cleanReplyId) || null
+    : null;
+  const resolvedReplyAuthor = clampString(targetComment?.authorName || replyToAuthor, 48, '');
+  const resolvedReplyId = clampString(targetComment?.id || cleanReplyId, 80, '');
+  const resolvedReplySnippet = clampString(targetComment?.content || '', 240, '');
+
+  let finalContent = cleanContent;
+  if (resolvedReplyAuthor) {
+    const lowerText = cleanContent.toLowerCase();
+    const lowerTargetAt = `@${resolvedReplyAuthor.toLowerCase()}`;
+    if (/^回复\s*@/i.test(cleanContent)) {
+      finalContent = cleanContent;
+    } else if (lowerText.startsWith(lowerTargetAt)) {
+      const restAfterAt = cleanContent.slice(lowerTargetAt.length).replace(/^[\s:：,，]+/, '').trim();
+      finalContent = restAfterAt
+        ? clampString(`回复 @${resolvedReplyAuthor}：${restAfterAt}`, 600, '')
+        : clampString(`回复 ${cleanContent}`, 600, '');
+    } else {
+      finalContent = clampString(`回复 @${resolvedReplyAuthor}：${cleanContent}`, 600, '');
+    }
+  }
 
   const mode = VALID_ACCOUNT_MODES.has(accountMode) ? accountMode : next.apps.weibo.activeAccount;
   const account = next.apps.weibo.accounts[mode];
@@ -1603,19 +1639,22 @@ export function appendPlayerComment(chatState, { postId, content, accountMode = 
     id: `player_c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     authorName,
     badgeText: mode === 'alt' ? '小号' : (account.verifyLabel ? '本人' : '我'),
-    content: cleanContent,
+    content: finalContent,
     likes: 0,
     isPlayerReply: true,
+    accountMode: mode,
+    ...(resolvedReplyId ? { replyToCommentId: resolvedReplyId } : {}),
+    ...(resolvedReplyAuthor ? { replyToAuthor: resolvedReplyAuthor } : {}),
+    ...(resolvedReplySnippet ? { replyToSnippet: resolvedReplySnippet } : {}),
   };
 
-  if (!Array.isArray(targetPost.comments)) targetPost.comments = [];
   targetPost.comments.push(comment);
   targetPost.commentsCount = Math.max(
     clampInt(targetPost.commentsCount, 0, 99999999, 0) + 1,
     targetPost.comments.length
   );
 
-  return { state: next, comment, targetPost };
+  return { state: next, comment, targetPost, targetComment };
 }
 
 export function deleteWeiboPost(chatState, { postId = '' } = {}) {

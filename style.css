@@ -6,8 +6,8 @@
 @import url('./src/ui/contacts.css');
 @import url('./src/ui/ai.css');
 @import url('./src/ui/notes.css');
-@import url('./src/ui/camera.css');
-@import url('./src/ui/photos.css');
+@import url('./src/ui/camera.css?v=0.6.6');
+@import url('./src/ui/photos.css?v=0.6.6');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -4025,6 +4025,20 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   width: 100%;
 }
 
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-draft.has-quote .st-cp-imapp-draft-line {
+  align-items: flex-end;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-draft.has-quote .st-cp-imapp-draft-rm {
+  margin-bottom: 6px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-draft-line > .st-cp-imapp-bubble-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
 #st-cyber-phone-root .st-cp-imapp-draft-rm {
   display: grid;
   place-items: center;
@@ -4207,6 +4221,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-imapp-input-wrapper {
   flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: flex-end;
   min-height: 36px;
@@ -8296,79 +8311,218 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   background: rgba(255, 255, 255, 0.18);
 }
 
-/* Connected iOS Quote Reference Above Message Bubble */
+/* Apple iOS Native Inline-Reply Thread Preview & Unified Capsule Composer */
+#st-cyber-phone-root .st-cp-imapp {
+  --st-cp-im-thread-line: #C7C7CC;
+  --st-cp-im-quote-bg: rgba(233, 233, 235, 0.62);
+  --st-cp-im-quote-bg-hover: rgba(226, 226, 230, 0.85);
+  --st-cp-im-quote-border: rgba(60, 60, 67, 0.13);
+  --st-cp-im-quote-text: rgba(28, 28, 30, 0.72);
+  --st-cp-im-quote-me-bg: rgba(0, 122, 255, 0.08);
+  --st-cp-im-quote-me-bg-hover: rgba(0, 122, 255, 0.13);
+  --st-cp-im-quote-me-border: rgba(0, 122, 255, 0.22);
+  --st-cp-im-quote-me-text: rgba(0, 74, 173, 0.86);
+  --st-cp-im-compose-quote-bg: #F2F2F7;
+  --st-cp-im-compose-quote-border: rgba(60, 60, 67, 0.07);
+  --st-cp-im-compose-close-bg: rgba(120, 120, 128, 0.18);
+  --st-cp-im-compose-close-bg-hover: rgba(120, 120, 128, 0.28);
+  --st-cp-im-compose-close-fg: #636366;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp {
+  --st-cp-im-thread-line: #48484A;
+  --st-cp-im-quote-bg: rgba(44, 44, 46, 0.56);
+  --st-cp-im-quote-bg-hover: rgba(58, 58, 60, 0.74);
+  --st-cp-im-quote-border: rgba(255, 255, 255, 0.14);
+  --st-cp-im-quote-text: rgba(235, 235, 245, 0.72);
+  --st-cp-im-quote-me-bg: rgba(10, 132, 255, 0.14);
+  --st-cp-im-quote-me-bg-hover: rgba(10, 132, 255, 0.21);
+  --st-cp-im-quote-me-border: rgba(10, 132, 255, 0.32);
+  --st-cp-im-quote-me-text: rgba(210, 233, 255, 0.86);
+  --st-cp-im-compose-quote-bg: #1C1C1E;
+  --st-cp-im-compose-quote-border: rgba(255, 255, 255, 0.09);
+  --st-cp-im-compose-close-bg: rgba(255, 255, 255, 0.15);
+  --st-cp-im-compose-close-bg-hover: rgba(255, 255, 255, 0.24);
+  --st-cp-im-compose-close-fg: #AEAEB2;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.continuous.has-quote {
+  margin-top: 10px;
+}
+
 #st-cyber-phone-root .st-cp-imapp-quote-ref {
+  position: relative;
   display: inline-flex;
-  align-items: stretch;
-  gap: 6px;
-  max-width: 74%;
-  margin-bottom: 4px;
-  padding: 5px 10px 5px 8px;
-  border: 0.5px solid var(--st-cp-im-border);
-  border-radius: 13px;
-  background: var(--st-cp-im-row-active);
-  color: var(--st-cp-im-sub);
+  flex-direction: column;
+  max-width: 78%;
+  margin: 0 0 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
 #st-cyber-phone-root .st-cp-imapp-quote-ref.me {
-  background: rgba(0, 122, 255, 0.1);
-  border-color: rgba(0, 122, 255, 0.22);
+  align-items: flex-end;
+  padding-right: 15px;
 }
 
-#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-quote-ref.me {
-  background: rgba(10, 132, 255, 0.18);
-  border-color: rgba(10, 132, 255, 0.32);
+#st-cyber-phone-root .st-cp-imapp-quote-ref.other {
+  align-items: flex-start;
+  padding-left: 15px;
 }
 
-#st-cyber-phone-root .st-cp-imapp-quote-ref:active {
-  transform: scale(0.98);
+#st-cyber-phone-root .st-cp-imapp-quote-ref__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  max-width: 100%;
+  margin: 0 4px 2.5px;
+  color: var(--st-cp-im-sub);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
-#st-cyber-phone-root .st-cp-imapp-quote-ref__bar {
+#st-cyber-phone-root .st-cp-imapp-quote-ref__reply-icon {
   flex: none;
-  width: 2.5px;
-  border-radius: 999px;
-  background: #007AFF;
-}
-
-#st-cyber-phone-root .st-cp-imapp-quote-ref.other .st-cp-imapp-quote-ref__bar {
-  background: var(--st-cp-im-sub);
-}
-
-#st-cyber-phone-root .st-cp-imapp-quote-ref__body {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+  width: 10.5px;
+  height: 10.5px;
+  stroke-width: 2.1;
+  opacity: 0.78;
 }
 
 #st-cyber-phone-root .st-cp-imapp-quote-ref__who {
-  color: var(--st-cp-im-text);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-#st-cyber-phone-root .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__who {
-  color: #007AFF;
+#st-cyber-phone-root .st-cp-imapp-quote-ref__track {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
 }
 
-#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__who {
-  color: #64D2FF;
+#st-cyber-phone-root .st-cp-imapp-quote-ref__bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 5.5px 11.5px;
+  border-radius: 16px;
+  border: 1px solid var(--st-cp-im-quote-border);
+  background: var(--st-cp-im-quote-bg);
+  color: var(--st-cp-im-quote-text);
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.is-quoted-me .st-cp-imapp-quote-ref__bubble {
+  background: var(--st-cp-im-quote-me-bg);
+  border-color: var(--st-cp-im-quote-me-border);
+  color: var(--st-cp-im-quote-me-text);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref:hover .st-cp-imapp-quote-ref__bubble {
+  background: var(--st-cp-im-quote-bg-hover);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.is-quoted-me:hover .st-cp-imapp-quote-ref__bubble {
+  background: var(--st-cp-im-quote-me-bg-hover);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref:active .st-cp-imapp-quote-ref__bubble {
+  transform: scale(0.975);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__thumb {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__kind-icon {
+  flex: none;
+  width: 12.5px;
+  height: 12.5px;
+  opacity: 0.78;
 }
 
 #st-cyber-phone-root .st-cp-imapp-quote-ref__txt {
-  color: var(--st-cp-im-sub);
-  font-size: 11.5px;
-  line-height: 1.3;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.34;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+}
+
+/* iOS Curved Thread Connector Spine */
+#st-cyber-phone-root .st-cp-imapp-quote-ref__thread {
+  position: absolute;
+  top: 50%;
+  bottom: -8.5px;
+  width: 11px;
+  pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.other .st-cp-imapp-quote-ref__thread {
+  left: -13.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__thread {
+  right: -13.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__thread::before,
+#st-cyber-phone-root .st-cp-imapp-quote-ref__thread::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  border-color: var(--st-cp-im-thread-line);
+  border-style: solid;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.other .st-cp-imapp-quote-ref__thread::before {
+  top: 0;
+  bottom: 7.5px;
+  left: 0;
+  width: 11px;
+  border-width: 1.65px 0 0 1.65px;
+  border-top-left-radius: 9px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.other .st-cp-imapp-quote-ref__thread::after {
+  bottom: 0;
+  left: 0;
+  width: 6.5px;
+  height: 7.5px;
+  border-width: 0 0 1.65px 1.65px;
+  border-bottom-left-radius: 6.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__thread::before {
+  top: 0;
+  bottom: 7.5px;
+  right: 0;
+  width: 11px;
+  border-width: 1.65px 1.65px 0 0;
+  border-top-right-radius: 9px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__thread::after {
+  bottom: 0;
+  right: 0;
+  width: 6.5px;
+  height: 7.5px;
+  border-width: 0 1.65px 1.65px 0;
+  border-bottom-right-radius: 6.5px;
 }
 
 #st-cyber-phone-root .st-cp-imapp-bubble-row.is-flash-target {
@@ -8377,42 +8531,127 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   transition: background-color 0.3s ease;
 }
 
-/* Composer Quote-Reply Preview Bar & Quick @Member Strip */
+/* Unified Apple iMessage Input Capsule with Nested Reply Platter */
+#st-cyber-phone-root .st-cp-imapp-input-fieldrow {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-input-wrapper.has-quote {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 5px 4px 3px 5px;
+  border-width: 1px;
+  border-radius: 19px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-input-wrapper.has-quote .st-cp-imapp-input-fieldrow {
+  padding-left: 8px;
+}
+
 #st-cyber-phone-root .st-cp-imapp-replybar {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 10px 6px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  background: var(--st-cp-im-row-active);
-  border: 0.5px solid var(--st-cp-im-border);
+  min-width: 0;
+  margin: 0 1px 0 0;
+  padding: 6.5px 8px 6.5px 11px;
+  border-radius: 14px;
+  background: var(--st-cp-im-compose-quote-bg);
+  border: 0.5px solid var(--st-cp-im-compose-quote-border);
+  animation: st-cp-im-pop 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
-#st-cyber-phone-root .st-cp-imapp-replybar__accent {
+#st-cyber-phone-root .st-cp-imapp-replybar.is-quoted-me {
+  background: var(--st-cp-im-quote-me-bg);
+  border-color: var(--st-cp-im-quote-me-border);
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8.5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__thumb {
   flex: none;
-  width: 3px;
-  align-self: stretch;
-  border-radius: 999px;
-  background: #007AFF;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: cover;
 }
 
 #st-cyber-phone-root .st-cp-imapp-replybar__main {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.22;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__icon {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--st-cp-im-sub);
+  stroke-width: 2.15;
+  opacity: 0.85;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__label {
+  flex: none;
+  color: var(--st-cp-im-sub);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 #st-cyber-phone-root .st-cp-imapp-replybar__who {
-  color: #007AFF;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-cp-im-text);
   font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1.25;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__txt-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4.5px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__kind-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--st-cp-im-sub);
+  opacity: 0.82;
 }
 
 #st-cyber-phone-root .st-cp-imapp-replybar__txt {
   color: var(--st-cp-im-sub);
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 12.5px;
+  line-height: 1.32;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8420,22 +8659,33 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-imapp-replybar__cancel {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--st-cp-im-sep);
-  color: var(--st-cp-im-sub);
-  font-size: 14px;
-  line-height: 1;
+  background: var(--st-cp-im-compose-close-bg);
+  color: var(--st-cp-im-compose-close-fg);
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
 
 #st-cyber-phone-root .st-cp-imapp-replybar__cancel:hover {
+  background: var(--st-cp-im-compose-close-bg-hover);
   color: var(--st-cp-im-text);
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__cancel:active {
+  transform: scale(0.9);
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__cancel-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5;
 }
 
 #st-cyber-phone-root .st-cp-imapp-at-strip {

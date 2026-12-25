@@ -3784,6 +3784,7 @@ export function createCyberPhoneUI(callbacks) {
       onToggleOpen: (next) => setOpen(next),
       onDeletePhotos: (payload) => safePhCall('onDeletePhotos', payload),
       onReapplyPhoto: (payload) => safePhCall('onReapplyPhoto', payload),
+      onToggleFavoritePhoto: (payload) => safePhCall('onToggleFavoritePhoto', payload),
     };
     return photosSubApp.render(phVm, phCallbacks);
   }
@@ -8517,7 +8518,7 @@ export function createCyberPhoneUI(callbacks) {
       const targetMsg = quoteObj.messageId
         ? contact.messages.find((x) => x && x.id === quoteObj.messageId)
         : (needle.length >= 2
-          ? contact.messages.find((x) => x && str(x.original).includes(needle))
+          ? contact.messages.find((x) => x && (str(x.original).includes(needle) || str(x.translation).includes(needle)))
           : null);
       if (!targetMsg || !targetMsg.id) {
         notifyIsland('原消息已删除或不在当前记录中', 'info');
@@ -8548,22 +8549,74 @@ export function createCyberPhoneUI(callbacks) {
       }
     };
 
+    const resolveQuoteVisualMeta = (quoteObj) => {
+      if (!quoteObj) return null;
+      const rawSender = str(quoteObj.sender).trim();
+      const rawText = str(quoteObj.text).trim();
+      if (!rawSender && !rawText) return null;
+      const needle = rawText.replace(/\s+/g, ' ').trim().slice(0, 18);
+      const targetMsg = quoteObj.messageId
+        ? contact.messages.find((x) => x && x.id === quoteObj.messageId)
+        : (needle.length >= 2
+          ? contact.messages.find((x) => x && (str(x.original).includes(needle) || str(x.translation).includes(needle)))
+          : null);
+      const myName = str(vm.userName).trim();
+      const isFromMe = targetMsg
+        ? targetMsg.side === 'me'
+        : Boolean(rawSender === '我' || (myName && rawSender === myName));
+      const thumbUrl = targetMsg
+        ? sanitizeIMessageImageUrl(toDisplayImageUrl(targetMsg.imageUrl) || targetMsg.imageUrl)
+        : '';
+      let badgeIcon = '';
+      let displayTxt = rawText;
+      const imgMatch = rawText.match(/^\[图片\]\s*([\s\S]*)$/);
+      const moneyMatch = !imgMatch && rawText.match(/^\[(红包|转账)\]\s*([\s\S]*)$/);
+      const shareMatch = !imgMatch && !moneyMatch && rawText.match(/^\[分享(?:·([^\]]+))?\]\s*([\s\S]*)$/);
+      if (imgMatch) {
+        badgeIcon = 'photo';
+        displayTxt = imgMatch[1].trim() || '照片';
+      } else if (moneyMatch) {
+        badgeIcon = moneyMatch[1] === '红包' ? 'redpacket' : 'transfer';
+        const rest = moneyMatch[2].trim();
+        displayTxt = rest ? `${moneyMatch[1]} · ${rest}` : moneyMatch[1];
+      } else if (shareMatch) {
+        badgeIcon = 'share';
+        const appPart = str(shareMatch[1]).trim();
+        const restPart = str(shareMatch[2]).trim();
+        displayTxt = appPart ? `${appPart} · ${restPart}` : (restPart || '分享内容');
+      }
+      return {
+        sender: rawSender || '消息',
+        displayTxt: displayTxt || rawText || '原消息',
+        isFromMe,
+        thumbUrl,
+        badgeIcon,
+      };
+    };
+
     const renderConnectedQuoteRef = (quoteObj, sideCls) => {
-      if (!quoteObj || (!quoteObj.sender && !quoteObj.text)) return null;
+      const meta = resolveQuoteVisualMeta(quoteObj);
+      if (!meta) return null;
+      const originCls = meta.isFromMe ? ' is-quoted-me' : ' is-quoted-other';
       return h('button', {
         type: 'button',
-        class: `st-cp-imapp-quote-ref ${sideCls}`,
-        title: '点击定位到被引用原消息',
-        'aria-label': `引用 ${quoteObj.sender || ''}：${quoteObj.text || ''}`,
+        class: `st-cp-imapp-quote-ref ${sideCls}${originCls}`,
+        'aria-label': `回复 ${meta.sender}：${meta.displayTxt}`,
         onclick: (e) => {
           e.stopPropagation();
           jumpToQuotedMessage(quoteObj);
         },
       },
-      h('span', { class: 'st-cp-imapp-quote-ref__bar', 'aria-hidden': 'true' }),
-      h('span', { class: 'st-cp-imapp-quote-ref__body' },
-        h('span', { class: 'st-cp-imapp-quote-ref__who', text: quoteObj.sender || '引用' }),
-        h('span', { class: 'st-cp-imapp-quote-ref__txt', text: quoteObj.text || '' })));
+      h('span', { class: 'st-cp-imapp-quote-ref__meta' },
+        icon('replyturn', 'st-cp-imapp-quote-ref__reply-icon'),
+        h('span', { class: 'st-cp-imapp-quote-ref__who', text: meta.sender })),
+      h('span', { class: 'st-cp-imapp-quote-ref__track' },
+        h('span', { class: 'st-cp-imapp-quote-ref__thread', 'aria-hidden': 'true' }),
+        h('span', { class: 'st-cp-imapp-quote-ref__bubble' },
+          meta.thumbUrl
+            ? h('img', { class: 'st-cp-imapp-quote-ref__thumb', src: meta.thumbUrl, alt: '', draggable: 'false' })
+            : (meta.badgeIcon ? icon(meta.badgeIcon, 'st-cp-imapp-quote-ref__kind-icon') : null),
+          h('span', { class: 'st-cp-imapp-quote-ref__txt', text: meta.displayTxt }))));
     };
 
     const header = isSelectMode
@@ -8963,7 +9016,7 @@ export function createCyberPhoneUI(callbacks) {
           : bubbleBodyCol;
 
         const row = h('div', {
-          class: `st-cp-imapp-bubble-row ${m.side}${isGroup ? ' is-group-msg' : ''}${continuous ? ' continuous' : ''}${isSelectMode ? ' is-selectable' : ''}${isRowSelected ? ' is-selected' : ''}${isMenuOpenOnRow ? ' is-menu-open' : ''}${isFlashing ? ' is-flash-target' : ''}`,
+          class: `st-cp-imapp-bubble-row ${m.side}${isGroup ? ' is-group-msg' : ''}${continuous ? ' continuous' : ''}${m.quote ? ' has-quote' : ''}${isSelectMode ? ' is-selectable' : ''}${isRowSelected ? ' is-selected' : ''}${isMenuOpenOnRow ? ' is-menu-open' : ''}${isFlashing ? ' is-flash-target' : ''}`,
           'data-msg-id': m.id || null,
         },
           isSelectMode
@@ -9015,7 +9068,7 @@ export function createCyberPhoneUI(callbacks) {
             appendSafeLinkText(textSpan, partText);
             draftBubble = h('div', { class: `st-cp-imapp-bubble me is-draft${isLast ? ' tail' : ''}` }, textSpan);
           }
-          msgNodes.push(h('div', { class: `st-cp-imapp-bubble-row me is-draft${idx > 0 ? ' continuous' : ''}` },
+          msgNodes.push(h('div', { class: `st-cp-imapp-bubble-row me is-draft${idx > 0 ? ' continuous' : ''}${partQuote ? ' has-quote' : ''}` },
             h('div', { class: 'st-cp-imapp-draft-line' },
               h('button', {
                 type: 'button',
@@ -9040,15 +9093,16 @@ export function createCyberPhoneUI(callbacks) {
     }
 
     const activeQuote = draft.replyQuote;
+    const activeQuoteMeta = activeQuote ? resolveQuoteVisualMeta(activeQuote) : null;
     const inputPlaceholder = activeQuote
-      ? `引用回复 ${activeQuote.sender}…`
+      ? `回复 ${activeQuote.sender}…`
       : (draft.parts.length ? `已暂存 ${draft.parts.length} 条 · 点绿键发送` : (isGroup ? '在群里发消息（可点上方 @成员）…' : '回车暂存多条 · 点绿键发送'));
 
     const inputEl = h('textarea', {
       class: 'st-cp-imapp-input',
       rows: '1',
       placeholder: inputPlaceholder,
-      'aria-label': activeQuote ? `引用回复 ${activeQuote.sender}` : `给 ${contactName} 发信息`,
+      'aria-label': activeQuote ? `回复 ${activeQuote.sender}` : `给 ${contactName} 发信息`,
       'data-cp-focus': 'im-input',
       value: draft.text,
       disabled: ui.pending.imessage ? true : null,
@@ -9423,24 +9477,6 @@ export function createCyberPhoneUI(callbacks) {
         }, icon('trash'), h('span', { text: selectedCount > 0 ? `删除 (${selectedCount})` : '删除' })))
       : h('div', { class: 'st-cp-imapp-input-area st-cp-glass' },
         photoSheet,
-        activeQuote
-          ? h('div', { class: 'st-cp-imapp-replybar' },
-              h('span', { class: 'st-cp-imapp-replybar__accent', 'aria-hidden': 'true' }),
-              h('div', { class: 'st-cp-imapp-replybar__main' },
-                h('div', { class: 'st-cp-imapp-replybar__who', text: `正在引用 ${activeQuote.sender}` }),
-                h('div', { class: 'st-cp-imapp-replybar__txt', text: activeQuote.text })),
-              h('button', {
-                type: 'button',
-                class: 'st-cp-imapp-replybar__cancel',
-                title: '取消引用回复',
-                'aria-label': `取消引用 ${activeQuote.sender}`,
-                'data-cp-focus': 'im-quote-cancel',
-                onclick: (e) => {
-                  e.stopPropagation();
-                  clearIMessageQuote(contactName, true);
-                },
-              }, '×'))
-          : null,
         isGroup && groupMembers.length > 0
           ? h('div', { class: 'st-cp-imapp-at-strip', 'aria-label': '快速艾特群成员' },
               ['所有人', ...groupMembers].map((mName) => h('button', {
@@ -9459,7 +9495,43 @@ export function createCyberPhoneUI(callbacks) {
           : null,
         h('div', { class: 'st-cp-imapp-input-row' },
           plusBtn,
-          h('div', { class: 'st-cp-imapp-input-wrapper' }, inputEl, sendBtn)));
+          h('div', { class: `st-cp-imapp-input-wrapper${activeQuoteMeta ? ' has-quote' : ''}` },
+            activeQuoteMeta
+              ? h('div', { class: `st-cp-imapp-replybar${activeQuoteMeta.isFromMe ? ' is-quoted-me' : ''}` },
+                  h('button', {
+                    type: 'button',
+                    class: 'st-cp-imapp-replybar__body',
+                    'aria-label': `定位到 ${activeQuoteMeta.sender} 的原消息：${activeQuoteMeta.displayTxt}`,
+                    onclick: (e) => {
+                      e.stopPropagation();
+                      jumpToQuotedMessage(activeQuote);
+                    },
+                  },
+                  activeQuoteMeta.thumbUrl
+                    ? h('img', { class: 'st-cp-imapp-replybar__thumb', src: activeQuoteMeta.thumbUrl, alt: '', draggable: 'false' })
+                    : null,
+                  h('span', { class: 'st-cp-imapp-replybar__main' },
+                    h('span', { class: 'st-cp-imapp-replybar__head' },
+                      icon('replyturn', 'st-cp-imapp-replybar__icon'),
+                      h('span', { class: 'st-cp-imapp-replybar__label', text: '回复' }),
+                      h('span', { class: 'st-cp-imapp-replybar__who', text: activeQuoteMeta.sender })),
+                    h('span', { class: 'st-cp-imapp-replybar__txt-wrap' },
+                      !activeQuoteMeta.thumbUrl && activeQuoteMeta.badgeIcon
+                        ? icon(activeQuoteMeta.badgeIcon, 'st-cp-imapp-replybar__kind-icon')
+                        : null,
+                      h('span', { class: 'st-cp-imapp-replybar__txt', text: activeQuoteMeta.displayTxt })))),
+                  h('button', {
+                    type: 'button',
+                    class: 'st-cp-imapp-replybar__cancel',
+                    'aria-label': `取消回复 ${activeQuoteMeta.sender}`,
+                    'data-cp-focus': 'im-quote-cancel',
+                    onclick: (e) => {
+                      e.stopPropagation();
+                      clearIMessageQuote(contactName, true);
+                    },
+                  }, icon('close', 'st-cp-imapp-replybar__cancel-icon')))
+              : null,
+            h('div', { class: 'st-cp-imapp-input-fieldrow' }, inputEl, sendBtn))));
 
     const lightboxNode = ui.imLightbox && sanitizeIMessageImageUrl(ui.imLightbox.url)
       ? h('div', {

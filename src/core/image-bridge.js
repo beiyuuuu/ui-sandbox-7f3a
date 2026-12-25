@@ -3082,6 +3082,7 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     format: clampString(raw.format, 16, 'webp'),
     size: VALID_IMAGE_SIZES.has(raw.size) ? raw.size : 'square',
     byteSize: Math.max(0, Math.round(Number(raw.byteSize) || 0)),
+    favorite: Boolean(raw.favorite),
     createdAt: Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0
       ? Math.round(Number(raw.createdAt))
       : Date.now(),
@@ -3379,4 +3380,32 @@ export function reapplyPhotoRecord(chatState, photoId) {
   }
 
   return { ok: false, state: next, message: '原帖子或消息已被删除，无法自动贴回（仍可在相册查看）' };
+}
+
+/**
+ * Toggles or sets `favorite` flag on one or more photo records in `chatState.apps.photos.items`.
+ */
+export function togglePhotoRecordsFavorite(chatState, photoIds = [], forceFavorite = undefined) {
+  const idSet = new Set((Array.isArray(photoIds) ? photoIds : [photoIds]).map((x) => String(x || '')).filter(Boolean));
+  const next = JSON.parse(JSON.stringify(chatState || {}));
+  if (!isPlainObject(next.apps)) next.apps = {};
+  const photos = normalizePhotosState(next.apps.photos);
+  if (idSet.size === 0) {
+    return { state: next, changedCount: 0, favorite: false };
+  }
+  const matched = photos.items.filter((it) => idSet.has(it.id));
+  if (matched.length === 0) {
+    return { state: next, changedCount: 0, favorite: false };
+  }
+  const targetVal = typeof forceFavorite === 'boolean'
+    ? forceFavorite
+    : !matched.every((it) => it.favorite === true);
+  let changedCount = 0;
+  photos.items = photos.items.map((it) => {
+    if (!idSet.has(it.id)) return it;
+    if (Boolean(it.favorite) !== targetVal) changedCount += 1;
+    return { ...it, favorite: targetVal };
+  });
+  next.apps.photos = photos;
+  return { state: next, changedCount, favorite: targetVal };
 }

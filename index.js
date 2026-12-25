@@ -307,6 +307,7 @@ import {
   appendPhotoRecord,
   removePhotoRecords,
   reapplyPhotoRecord,
+  togglePhotoRecordsFavorite,
 } from './src/core/image-bridge.js';
 
 const EXTENSION_ID = 'st_cyber_phone';
@@ -6211,6 +6212,23 @@ function createUICallbacks() {
       runtimeState.chatState = res.state;
       saveChatState(context, runtimeState.chatState);
       notifyIsland(res.message || '已重新应用', 'success');
+      renderAll();
+    },
+
+    onToggleFavoritePhoto: ({ photoIds = [], photoId = '', favorite = undefined } = {}) => {
+      const ids = Array.isArray(photoIds) && photoIds.length > 0 ? photoIds : (photoId ? [photoId] : []);
+      if (ids.length === 0) return;
+      const context = getHostContext();
+      const res = togglePhotoRecordsFavorite(runtimeState.chatState, ids, favorite);
+      if (res.changedCount <= 0) return;
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(
+        ids.length > 1
+          ? (res.favorite ? `已将 ${ids.length} 张照片加入个人收藏` : `已取消 ${ids.length} 张照片的收藏`)
+          : (res.favorite ? '已加入个人收藏' : '已取消收藏'),
+        'info'
+      );
       renderAll();
     },
   };

@@ -350,6 +350,88 @@ export function parseIMessageImageContent(text) {
   return { isImage: false, caption: '' };
 }
 
+export function summarizeIMessageTextForQuote(rawText, { hasImageUrl = false } = {}) {
+  let raw = String(rawText ?? '').trim();
+  if (!raw) return hasImageUrl ? '[图片] 照片' : '';
+  const nested = parseIMessageQuotePrefix(raw);
+  if (nested.hasQuote && nested.body) {
+    raw = nested.body;
+  }
+  const share = parseIMessageShareContent(raw);
+  if (share.isShare) {
+    const label = share.appLabel || '动态';
+    const oneLine = share.snippet.replace(/\s+/g, ' ').trim().slice(0, 72);
+    return `[分享·${label}] ${share.author ? `@${share.author}：` : ''}${oneLine}`.trim().slice(0, 120);
+  }
+  const money = parseIMessageMoneyContent(raw);
+  if (money.isMoney) {
+    const kindLbl = money.kind === 'redpacket' ? '红包' : '转账';
+    return `[${kindLbl}] ${money.displayAmount}${money.note ? ` · ${money.note}` : ''}`.trim().slice(0, 120);
+  }
+  const receipt = parseIMessageMoneyReceipt(raw);
+  if (receipt.isReceipt) {
+    return raw.slice(0, 80);
+  }
+  const img = parseIMessageImageContent(raw);
+  if (img.isImage) {
+    return `[图片] ${img.caption}`.slice(0, 120);
+  }
+  if (hasImageUrl) {
+    return `[图片] ${raw.replace(/\s+/g, ' ').slice(0, 96)}`;
+  }
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+
+export function normalizeIMessageQuote(rawQuote) {
+  if (!isPlainObject(rawQuote)) return null;
+  const sender = clampString(rawQuote.sender ?? rawQuote.author ?? '', 48, '');
+  const rawText = clampString(rawQuote.text ?? rawQuote.snippet ?? rawQuote.original ?? '', 300, '');
+  const text = summarizeIMessageTextForQuote(rawText);
+  if (!sender && !text) return null;
+  const messageId = clampString(rawQuote.messageId ?? rawQuote.id ?? '', 80, '');
+  return {
+    messageId,
+    sender: sender || '消息',
+    text: text || '原消息',
+  };
+}
+
+export function formatIMessageQuoteToken({ sender = '', text = '' } = {}) {
+  const cleanSender = String(sender ?? '')
+    .replace(/[|｜\[\]\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 36) || '消息';
+  const cleanText = summarizeIMessageTextForQuote(text)
+    .replace(/[|｜]/g, '·')
+    .replace(/\[/g, '「')
+    .replace(/\]/g, '」')
+    .slice(0, 120) || '原消息';
+  return `[引用｜${cleanSender}｜${cleanText}]`;
+}
+
+export function parseIMessageQuotePrefix(rawText) {
+  const raw = String(rawText ?? '').trim();
+  if (!raw.startsWith('[')) {
+    return { hasQuote: false, quote: null, body: raw };
+  }
+  const match = raw.match(/^\[(?:引用|回复|Quote|Reply)\s*[|｜]\s*([^|｜\]\r\n]{1,48})\s*[|｜]\s*([^\]]{1,260})\]\s*([\s\S]*)$/i);
+  if (!match) {
+    return { hasQuote: false, quote: null, body: raw };
+  }
+  const sender = clampString(match[1], 48, '') || '消息';
+  const text = clampString(match[2].replace(/\s+/g, ' '), 160, '') || '原消息';
+  const body = String(match[3] || '').trim();
+  if (!body) {
+    return { hasQuote: false, quote: null, body: raw };
+  }
+  return {
+    hasQuote: true,
+    quote: { messageId: '', sender, text },
+    body,
+  };
+}
+
 function stripShareAnchorForPrompt(text) {
   const parsed = parseIMessageShareContent(text);
   if (parsed.isShare) {
@@ -361,9 +443,11 @@ function stripShareAnchorForPrompt(text) {
 function extractIMessagePartText(part) {
   if (typeof part === 'string') return stripShareAnchorForPrompt(part.trim());
   if (isPlainObject(part)) {
+    const quote = normalizeIMessageQuote(part.quote);
+    const quotePrefix = quote ? `${formatIMessageQuoteToken(quote)} ` : '';
     const text = clampString(part.text ?? part.original ?? '', 6000, '');
-    if (text) return stripShareAnchorForPrompt(text);
-    if (sanitizeIMessageImageUrl(part.imageUrl)) return '[图片：分享了一张照片]';
+    if (text) return `${quotePrefix}${stripShareAnchorForPrompt(text)}`.trim();
+    if (sanitizeIMessageImageUrl(part.imageUrl)) return `${quotePrefix}[图片：分享了一张照片]`.trim();
   }
   return '';
 }
@@ -401,12 +485,14 @@ export function normalizeIMessageTime(time) {
 }
 
 function messageBase(message) {
+  const qSig = message.quote ? `${message.quote.sender}:${message.quote.text}` : '';
   return [
     message.sender,
     message.side,
     message.time,
     message.original,
     message.translation,
+    qSig,
   ].join('\u001f');
 }
 
@@ -417,8 +503,11 @@ export function dedupeIMessageList(messages, contactName) {
   const list = Array.isArray(messages) ? messages : [];
   for (let i = 0; i < list.length; i += 1) {
     const src = isPlainObject(list[i]) ? list[i] : {};
-    const original = clampString(src.original, 6000, '');
-    if (!original) continue;
+    const rawOrig = clampString(src.original, 6000, '');
+    if (!rawOrig) continue;
+    const prefixQuote = parseIMessageQuotePrefix(rawOrig);
+    const original = prefixQuote.hasQuote ? prefixQuote.body : rawOrig;
+    const quote = normalizeIMessageQuote(src.quote) || (prefixQuote.hasQuote ? prefixQuote.quote : null);
     const rawMoneyStatus = typeof src.moneyStatus === 'string' ? src.moneyStatus.trim() : '';
     const parsedMoney = parseIMessageMoneyContent(original);
     const moneyStatus = VALID_IMESSAGE_MONEY_STATUSES.has(rawMoneyStatus)
@@ -433,6 +522,7 @@ export function dedupeIMessageList(messages, contactName) {
       translation: clampString(src.translation, 6000, ''),
       imageUrl: sanitizeIMessageImageUrl(src.imageUrl),
       moneyStatus,
+      ...(quote ? { quote } : {}),
       pending: src.pending === true,
     };
     const base = messageBase(msg);
@@ -510,13 +600,16 @@ export function parseIMessageBlock(rawBlock, { userName = '' } = {}) {
               const parsed = m.translation !== undefined
                 ? { original: clampString(m.original, 4000, ''), translation: clampString(m.translation, 4000, '') }
                 : parseIMessageTranslation(m.original ?? m.text ?? '');
+              const qPre = parseIMessageQuotePrefix(parsed.original);
+              const quote = normalizeIMessageQuote(m.quote) || (qPre.hasQuote ? qPre.quote : null);
               return {
                 id: clampString(m.id, 80, ''),
                 sender,
                 side,
                 time: normalizeIMessageTime(m.time),
-                original: parsed.original,
+                original: qPre.hasQuote ? qPre.body : parsed.original,
                 translation: parsed.translation,
+                ...(quote ? { quote } : {}),
                 pending: false,
               };
             })
@@ -603,13 +696,18 @@ export function parseIMessageBlock(rawBlock, { userName = '' } = {}) {
       contact = sender;
     }
     const translated = parseIMessageTranslation(text);
+    const quoteParsed = parseIMessageQuotePrefix(translated.original);
+    const cleanBody = quoteParsed.hasQuote ? quoteParsed.body : translated.original;
+    const trQuoteParsed = translated.translation ? parseIMessageQuotePrefix(translated.translation) : null;
+    const cleanTr = trQuoteParsed && trQuoteParsed.hasQuote ? trQuoteParsed.body : translated.translation;
     const msg = {
       id: '',
       sender: sender || contact || 'iMessage',
       side: isIMessageMeName(sender, userName) ? 'me' : 'other',
       time: normalizeIMessageTime(inlineTime || activeTime),
-      original: translated.original,
-      translation: translated.translation,
+      original: cleanBody,
+      translation: cleanTr,
+      ...(quoteParsed.hasQuote && quoteParsed.quote ? { quote: quoteParsed.quote } : {}),
       pending: false,
     };
     if (msg.original) messages.push(msg);
@@ -713,20 +811,33 @@ export function stripIMessageBlockForDisplay(text) {
   return result.replace(/\n{3,}$/g, '\n\n').trimEnd();
 }
 
-export function buildIMessageReplyText(contactName, parts) {
+export function buildIMessageReplyText(contactName, parts, { isGroup = false, members = [] } = {}) {
   const cleanContact = clampString(contactName, 48, '对方') || '对方';
   const cleanParts = (Array.isArray(parts) ? parts : [])
     .map(extractIMessagePartText)
     .filter(Boolean);
-  return `回复了${cleanContact}的iMessage：${cleanParts.map((part, idx) => `消息${idx + 1}「${part}」`).join('')}`;
+  const body = cleanParts.map((part, idx) => `消息${idx + 1}「${part}」`).join('');
+  if (isGroup) {
+    const memberHint = Array.isArray(members) && members.length > 0
+      ? `（群成员：${members.join('、')}）`
+      : '';
+    return `在iMessage 群聊「${cleanContact}」${memberHint}发送了：${body}`;
+  }
+  return `回复了${cleanContact}的iMessage：${body}`;
 }
 
-export function buildIMessageFaceTimeText(contactName, parts = []) {
+export function buildIMessageFaceTimeText(contactName, parts = [], { isGroup = false, members = [] } = {}) {
   const cleanContact = clampString(contactName, 48, '对方') || '对方';
   const cleanParts = (Array.isArray(parts) ? parts : [])
     .map(extractIMessagePartText)
     .filter(Boolean);
-  const prefix = cleanParts.length > 0 ? `${buildIMessageReplyText(cleanContact, cleanParts)}\n` : '';
+  const prefix = cleanParts.length > 0
+    ? `${buildIMessageReplyText(cleanContact, cleanParts, { isGroup, members })}\n`
+    : '';
+  if (isGroup) {
+    const memberHint = Array.isArray(members) && members.length > 0 ? `（群成员：${members.join('、')}）` : '';
+    return `${prefix}在 iMessage 群聊「${cleanContact}」${memberHint}发起了多人 FaceTime\n请继续使用<imessage-app>以 [页面|聊天|${cleanContact}] 输出群内各成员的自然气泡互动。`;
+  }
   return `${prefix}发起了对${cleanContact}的FaceTime\n请继续使用<imessage-app>输出该联系人的完整聊天记录。`;
 }
 
@@ -738,6 +849,7 @@ export function buildIMessageMemorySummary(imessageState, { onlyContactName = ''
     ? allContacts.filter((c) => {
         if (!c) return false;
         if (String(c.name || '').trim().toLowerCase() === filterKey) return true;
+        if (c.isGroup && Array.isArray(c.members) && c.members.some((m) => String(m || '').trim().toLowerCase() === filterKey)) return true;
         return Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().toLowerCase() === filterKey);
       })
     : allContacts;
@@ -747,20 +859,21 @@ export function buildIMessageMemorySummary(imessageState, { onlyContactName = ''
 
   const lines = [];
   if (!filterKey) {
-    const unreadNames = contacts.filter((c) => c.unread).map((c) => c.name);
+    const unreadNames = contacts.filter((c) => c.unread).map((c) => (c.isGroup ? `[群]${c.name}` : c.name));
     lines.push(
-      `- iMessage 最近联系人：${contacts.slice(0, 5).map((c) => c.name).join('、')}${unreadNames.length > 0 ? `（未读：${unreadNames.join('、')}）` : ''}`
+      `- iMessage 最近会话：${contacts.slice(0, 5).map((c) => (c.isGroup ? `[群]${c.name}` : c.name)).join('、')}${unreadNames.length > 0 ? `（未读：${unreadNames.join('、')}）` : ''}`
     );
   }
 
   for (const contact of contacts.slice(0, filterKey ? 1 : 3)) {
     const msgs = Array.isArray(contact.messages) ? contact.messages : [];
     const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    const label = contact.isGroup ? `群聊「${contact.name}」` : contact.name;
     if (last) {
-      const who = last.side === 'me' ? '玩家' : contact.name;
-      lines.push(`- 与 ${contact.name} 最新消息（${last.time}）：${who}「${clampString(last.original, 60)}」`);
+      const who = last.side === 'me' ? '玩家' : (last.sender || contact.name);
+      lines.push(`- ${contact.isGroup ? '' : '与 '}${label} 最新消息（${last.time}）：${who}「${clampString(last.original, 60)}」`);
     } else if (contact.original) {
-      lines.push(`- 与 ${contact.name} 最新预览（${contact.time}）：「${clampString(contact.original, 60)}」`);
+      lines.push(`- ${contact.isGroup ? '' : '与 '}${label} 最新预览（${contact.time}）：「${clampString(contact.original, 60)}」`);
     }
   }
 
@@ -1030,6 +1143,7 @@ export function formatIMessageMessagesSlice(
     contactName = '对方',
     limit = 20,
     excludePending = false,
+    isGroup = false,
   } = {}
 ) {
   if (!Array.isArray(messages) || messages.length === 0) return '';
@@ -1042,17 +1156,22 @@ export function formatIMessageMessagesSlice(
   return sliced
     .map((m) => {
       const cleanOrig = stripShareAnchorForPrompt(m.original);
+      const quote = normalizeIMessageQuote(m.quote);
+      const quoteTag = quote ? `${formatIMessageQuoteToken(quote)} ` : '';
       let statusSuffix = '';
       if (parseIMessageMoneyContent(m.original).isMoney) {
         if (m.side !== 'me') {
           if (m.moneyStatus === 'accepted') statusSuffix = '（玩家已收下）';
           else if (m.moneyStatus === 'returned') statusSuffix = '（玩家已退回）';
         } else {
-          if (m.moneyStatus === 'accepted') statusSuffix = '（对方已收下）';
-          else if (m.moneyStatus === 'returned') statusSuffix = '（对方已退回）';
+          if (m.moneyStatus === 'accepted') statusSuffix = isGroup ? '（已收下）' : '（对方已收下）';
+          else if (m.moneyStatus === 'returned') statusSuffix = isGroup ? '（已退回）' : '（对方已退回）';
         }
       }
-      return `[${m.time || 'Today'}] ${m.side === 'me' ? userName : contactName}：${cleanOrig}${statusSuffix}`;
+      const speaker = m.side === 'me'
+        ? userName
+        : (clampString(m.sender, 48, '') || contactName);
+      return `[${m.time || 'Today'}] ${speaker}：${quoteTag}${cleanOrig}${statusSuffix}`;
     })
     .join('\n');
 }
@@ -1111,6 +1230,8 @@ export function buildStandaloneIMessageProfilePrompt({
 export function buildStandaloneIMessageMemoryPrompt({
   userName = '玩家',
   contactName = '对方',
+  isGroup = false,
+  groupMembers = [],
   unsummarizedText = '',
   existingMemoryText = '',
   summaryFocus = '',
@@ -1120,8 +1241,12 @@ export function buildStandaloneIMessageMemoryPrompt({
   suppressFocusInBase = false,
 } = {}) {
   const target = clampString(contactName, 48, '对方') || '对方';
+  const cleanMembers = Array.isArray(groupMembers) ? groupMembers.filter(Boolean) : [];
+  const headerLine = isGroup
+    ? `当前记忆归档群聊：「${target}」（群成员：${cleanMembers.join('、') || '多成员'}，外加玩家：${userName}）`
+    : `当前记忆归档联系人：${target}（玩家：${userName}）`;
   const parts = [
-    `当前记忆归档联系人：${target}（玩家：${userName}）`,
+    headerLine,
     `总结模式：${isFullResummarize ? '全量重新梳理归档' : '增量记忆归档（在既有记忆基础上合并新增事实、更新关系状态与核销待办）'}`,
   ];
   if (!suppressExistingInBase && existingMemoryText) {
@@ -1130,15 +1255,17 @@ export function buildStandaloneIMessageMemoryPrompt({
   if (!suppressUnsummarizedInBase) {
     parts.push(
       unsummarizedText
-        ? `【待总结的私聊对话原文】\n${unsummarizedText}`
-        : '【待总结的私聊对话原文】\n（当前无新增未总结对话，请基于既有记忆与侧重提示整理）'
+        ? `【待总结的${isGroup ? '群聊' : '私聊'}对话原文】\n${unsummarizedText}`
+        : `【待总结的${isGroup ? '群聊' : '私聊'}对话原文】\n（当前无新增未总结对话，请基于既有记忆与侧重提示整理）`
     );
   }
   if (!suppressFocusInBase && summaryFocus) {
     parts.push(`【本次总结侧重提示】\n${summaryFocus}`);
   }
   parts.push(
-    `【本次触发：执行「${target}」与「${userName}」的一对一 iMessage 内部记忆总结】\n请严格提炼双方关系状态变化、值得长期记住的关键事实以及未完成约定/已兑现事项，并输出 <imessage_memory_update>...</imessage_memory_update> 数据块。`
+    isGroup
+      ? `【本次触发：执行群聊「${target}」的 iMessage 内部记忆总结】\n请严格按群成员具体姓名提炼群内最新关系氛围、各成员披露的关键事实与群内未完成约定/已兑现事项，并输出 <imessage_memory_update>...</imessage_memory_update> 数据块。`
+      : `【本次触发：执行「${target}」与「${userName}」的一对一 iMessage 内部记忆总结】\n请严格提炼双方关系状态变化、值得长期记住的关键事实以及未完成约定/已兑现事项，并输出 <imessage_memory_update>...</imessage_memory_update> 数据块。`
   );
   return [
     {
@@ -1225,6 +1352,15 @@ export function buildStandaloneIMessagePrompt({
 } = {}) {
   const targetRecord = resolveSingleTargetIMessageContact(imessageState, contactRecord, contactId, contactName || charName);
   const targetContact = clampString(targetRecord?.name || contactName, 48, charName) || charName;
+  const isGroup = Boolean(
+    targetRecord?.isGroup
+    || (Array.isArray(targetRecord?.members) && targetRecord.members.length >= 2)
+  );
+  const groupMembers = isGroup
+    ? (Array.isArray(targetRecord?.members) ? targetRecord.members.map((m) => clampString(m, 48, '')).filter(Boolean) : [])
+    : [];
+  const sampleMemberA = groupMembers[0] || charName || '成员A';
+  const sampleMemberB = groupMembers[1] || '成员B';
   const personaSnippet = clampString(userPersona, 320, '');
   const cleanParts = (Array.isArray(playerParts) ? playerParts : [])
     .map(extractIMessagePartText)
@@ -1244,6 +1380,7 @@ export function buildStandaloneIMessagePrompt({
         contactName: targetContact,
         limit: safeMsgLimit,
         excludePending: false,
+        isGroup,
       });
 
   const profileBlock = suppressProfileInBase
@@ -1253,7 +1390,7 @@ export function buildStandaloneIMessagePrompt({
     ? ''
     : formatIMessageContactMemoryForPrompt(targetRecord?.memory, targetContact);
   const dirBlock = (!suppressDirectoryInBase && directoryCardText)
-    ? `【${targetContact} · 通讯录名片】\n${String(directoryCardText).trim()}`
+    ? `【${isGroup ? `群聊「${targetContact}」成员通讯录名片` : `${targetContact} · 通讯录名片`}】\n${String(directoryCardText).trim()}`
     : '';
 
   const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
@@ -1272,17 +1409,32 @@ export function buildStandaloneIMessagePrompt({
   ];
 
   if (includeBuiltinFormat) {
-    systemLines.push(
-      '必须严格遵守以下协议格式：',
-      '<imessage-app>',
-      `[页面|聊天|${targetContact}]`,
-      '[时间|Today 20:15]',
-      `[iMessage|${targetContact}：自然口语回复（若为外语可附 ⟡中文译文⟡）]`,
-      '</imessage-app>',
-      '如需连续发送 2–3 条短气泡，可连续写多行 [iMessage|发送者：内容]；如需发送照片/截图，可单独写一条 [iMessage|发送者：[图片：画面描述]]，界面会渲染为独立 iOS 照片框气泡；严禁在 <imessage-app> 中重复复读玩家刚发出的原话，也不要编造玩家未说的话。',
-      '支持富媒体卡片：[分享｜平台｜作者｜摘要]、[转账｜¥52000｜备注]、[红包｜¥8888｜祝福语]（支持 ¥/$/€/£）。',
-      `当玩家发来转账或红包且你决定收下/退回时，请先输出一行 [iMessage|${targetContact}：[已收款｜金额]] / [iMessage|${targetContact}：[已领红包｜金额]] 或 [iMessage|${targetContact}：[已退回｜金额]]，再另起一行写贴合人设的口语回复。`
-    );
+    if (isGroup) {
+      systemLines.push(
+        '当前为【多人 iMessage 群聊】，必须严格遵守以下协议格式：',
+        '<imessage-app>',
+        `[页面|聊天|${targetContact}]`,
+        '[时间|Today 20:15]',
+        `[iMessage|${sampleMemberA}：成员个人口吻的短气泡（外语可附 ⟡中文译文⟡）]`,
+        `[iMessage|${sampleMemberB}：[引用｜${userName}｜原话摘要] 针对某条具体消息的引用回复或群内互怼]`,
+        '</imessage-app>',
+        `群聊核心铁律：首行 [页面|聊天|${targetContact}] 保持群聊名称不变，但下方每一条 [iMessage|发言人真名：内容] 的「发言人」必须是本群成员名单（${groupMembers.join('、')}）中的具体某个人真名！严禁把群名「${targetContact}」当人名发言，严禁编造不在群里的外人发言，也严禁替玩家「${userName}/我」发言或复读玩家原话！`,
+        '群聊活人节奏：不必强迫所有群成员排排坐挨个报数！按话题相关性、谁被 @艾特 或被 [引用｜...] 点名、各自作息与人际张力，挑选 1～3 位最该接话的成员自然互动（插科打诨、互相拆台、抢红包或引用前文特定气泡：[iMessage|成员名：[引用｜被引用人｜原消息摘要] 回复正文]）。',
+        '支持富媒体独占单行气泡：[图片：画面描述]、[分享｜平台｜作者｜摘要]、[转账｜¥52000｜备注]、[红包｜¥8888｜祝福语]；若群成员抢领/收下玩家发在群里的红包或转账，先由该成员独占一行输出 [iMessage|成员名：[已领红包｜金额]] 或 [iMessage|成员名：[已收款｜金额]]，下一行再发言。'
+      );
+    } else {
+      systemLines.push(
+        '必须严格遵守以下协议格式：',
+        '<imessage-app>',
+        `[页面|聊天|${targetContact}]`,
+        '[时间|Today 20:15]',
+        `[iMessage|${targetContact}：自然口语回复（若为外语可附 ⟡中文译文⟡）]`,
+        '</imessage-app>',
+        '如需连续发送 2–3 条短气泡，可连续写多行 [iMessage|发送者：内容]；如需针对前文某条特定气泡做引用回复，可写 [iMessage|发送者：[引用｜被引用人｜原消息摘要] 回复正文]；如需发送照片/截图，可单独写一条 [iMessage|发送者：[图片：画面描述]]；严禁在 <imessage-app> 中重复复读玩家刚发出的原话，也不要编造玩家未说的话。',
+        '支持富媒体卡片：[分享｜平台｜作者｜摘要]、[转账｜¥52000｜备注]、[红包｜¥8888｜祝福语]（支持 ¥/$/€/£）。',
+        `当玩家发来转账或红包且你决定收下/退回时，请先输出一行 [iMessage|${targetContact}：[已收款｜金额]] / [iMessage|${targetContact}：[已领红包｜金额]] 或 [iMessage|${targetContact}：[已退回｜金额]]，再另起一行写贴合人设的口语回复。`
+      );
+    }
   }
 
   if (worldbookText && String(worldbookText).trim()) {
@@ -1290,7 +1442,26 @@ export function buildStandaloneIMessagePrompt({
   }
 
   const actionLines = [];
-  if (isFaceTime) {
+  if (isGroup) {
+    if (isFaceTime) {
+      actionLines.push(
+        `【本次触发：玩家在群聊「${targetContact}」（成员：${groupMembers.join('、')}）中发起了多人 FaceTime】`,
+        cleanParts.length > 0 ? `玩家附带发送了消息：${cleanParts.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
+        `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，由 1–3 位在场或被惊动的群成员（用各自真实姓名，严禁用群名当发送者）输出接听、拒接吐槽或通话后的 2–5 条群聊气泡（严禁替玩家发言）。`
+      );
+    } else if (cleanParts.length > 0) {
+      actionLines.push(
+        `【本次触发：玩家刚在 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）中发言（玩家气泡已上屏）】`,
+        ...cleanParts.map((p, i) => `消息${i + 1}：${p}（若含 [引用｜某人｜原话] 或 @某人，请确保被点名/被引用的成员优先正面接球！）`),
+        `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，结合各成员独立性格与彼此熟稔度，挑选 1–3 位群成员（使用各自真实姓名作为发送者，绝不用群名当发送者！）输出共 2–6 条鲜活自然的群聊气泡（可互相接话、拆台或用 [引用｜被引用人｜摘要] 回复特定消息；严禁重复输出玩家刚发的原话！）。`
+      );
+    } else {
+      actionLines.push(
+        `【本次触发：玩家点开 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）】`,
+        `请结合近期剧情，以 [页面|聊天|${targetContact}] 开头输出群内 2–5 条各成员刚聊到的自然群聊气泡（每位发言者必须写具体成员姓名）。`
+      );
+    }
+  } else if (isFaceTime) {
     actionLines.push(
       `【本次触发：玩家向「${targetContact}」发起了 FaceTime 通话】`,
       cleanParts.length > 0 ? `玩家附带发送了消息：${cleanParts.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
@@ -1300,7 +1471,7 @@ export function buildStandaloneIMessagePrompt({
     actionLines.push(
       `【本次触发：玩家刚给「${targetContact}」发送了 iMessage（已显示在玩家屏幕上）】`,
       ...cleanParts.map((p, i) => `消息${i + 1}：${p}`),
-      `请保持「${targetContact}」的人设与当下情绪，在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家刚发的原话！`
+      `请保持「${targetContact}」的人设与当下情绪（若玩家消息带有 [引用｜...｜...]，请紧扣被引用的那句前文自然回应），在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家刚发的原话！`
     );
   } else {
     actionLines.push(
@@ -1309,14 +1480,18 @@ export function buildStandaloneIMessagePrompt({
     );
   }
 
-  // Strictly isolated 1-on-1 context: NEVER includes other contacts' messages or unread summaries!
+  const sessionHeader = isGroup
+    ? `玩家：${userName}；当前会话类型：【多人 iMessage 群聊】；群聊名称：「${targetContact}」；本群全部 NPC 成员名单（仅限以下成员可发言，严禁把群名当人名）：${groupMembers.join('、')}`
+    : `玩家：${userName}；当前一对一私聊对象：${targetContact}`;
+
+  // Strictly isolated conversation context: NEVER includes other conversations' messages or unread summaries!
   const userContent = [
-    `玩家：${userName}；当前一对一私聊对象：${targetContact}`,
+    sessionHeader,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     dirBlock,
     profileBlock,
     memoryBlock,
-    recentHistory ? `与「${targetContact}」的最近聊天记录（共保存 ${filteredMsgs.length} 条，本次注入最近 ${Math.min(filteredMsgs.length, safeMsgLimit)} 条）：\n${recentHistory}` : '',
+    recentHistory ? `${isGroup ? `群聊「${targetContact}」` : `与「${targetContact}」`}的最近聊天记录（共保存 ${filteredMsgs.length} 条，本次注入最近 ${Math.min(filteredMsgs.length, safeMsgLimit)} 条）：\n${recentHistory}` : '',
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     actionLines.filter(Boolean).join('\n'),
   ]

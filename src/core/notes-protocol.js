@@ -364,9 +364,12 @@ function collectIMessageDelta(imApp, contactsApp, imCursor, { charName, userName
           ? (cleanLine(userName, 40) || '玩家')
           : (cleanLine(msg.sender || contact.name, 40) || contact.name || '对方');
         const timePart = msg.time ? `[${cleanLine(msg.time, 32)}] ` : '';
+        const quotePart = isPlainObject(msg.quote) && (msg.quote.sender || msg.quote.text)
+          ? `〔引用 ${cleanLine(msg.quote.sender, 24)}：${cleanLine(msg.quote.text, 48)}〕`
+          : '';
         const transPart = msg.translation ? `（译：${cleanLine(msg.translation, 120)}）` : '';
         const moneyPart = moneyStatus ? ` [转账状态：${MONEY_STATUS_LABELS[moneyStatus] || moneyStatus}]` : '';
-        contactEvents.push(`  - ${timePart}${speaker}：${body}${transPart}${moneyPart}`);
+        contactEvents.push(`  - ${timePart}${speaker}：${quotePart}${body}${transPart}${moneyPart}`);
       } else if (isMoneyChanged) {
         count += 1;
         const oldLabel = prevSt ? (MONEY_STATUS_LABELS[prevSt] || prevSt) : '待收款';
@@ -384,9 +387,13 @@ function collectIMessageDelta(imApp, contactsApp, imCursor, { charName, userName
         || dirLookup.byName.get(normKey(contact.name))
         || null;
       const dirMeta = formatDirectoryMeta(dirItem);
-      const knowledgeTag = isContactChar(contact, charName)
-        ? `[与主卡角色 ${charName} 直接私聊]`
-        : `[玩家与 ${contact.name || contactKey} 一对一私聊 · ${charName} 不在场不知情]`;
+      const groupMembers = contact.isGroup && Array.isArray(contact.members) ? contact.members.filter(Boolean) : [];
+      const charInGroup = groupMembers.some((m) => normKey(m) === normKey(charName)) || isContactChar(contact, charName);
+      const knowledgeTag = contact.isGroup
+        ? `[iMessage 群聊（群成员：${groupMembers.join('、') || contact.name}）· ${charInGroup ? `主卡角色 ${charName} 在群内知情` : `${charName} 不在该群内不知情`}]`
+        : (isContactChar(contact, charName)
+          ? `[与主卡角色 ${charName} 直接私聊]`
+          : `[玩家与 ${contact.name || contactKey} 一对一私聊 · ${charName} 不在场不知情]`);
       lines.push(`· 会话：${contact.name || contactKey}${dirMeta} ${knowledgeTag}`);
       const cappedEvents = contactEvents.length > MAX_ITEMS_PER_APP_DELTA
         ? contactEvents.slice(-MAX_ITEMS_PER_APP_DELTA)

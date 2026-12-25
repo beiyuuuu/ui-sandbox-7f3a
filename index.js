@@ -11,6 +11,7 @@ import {
   extractIMessageMemoryUpdatePayload,
   hasIMessageBlockMarkup,
   stripIMessageBlockForDisplay,
+  normalizeIMessageQuote,
   sanitizeIMessageImageUrl,
   buildIMessageReplyText,
   buildIMessageFaceTimeText,
@@ -172,6 +173,8 @@ import {
   setIMessageFilter,
   markAllIMessageRead,
   createIMessageContact,
+  createIMessageGroup,
+  updateIMessageGroupMembers,
   toggleIMessageTranslation,
   resetAllIMessageTranslations,
   deleteIMessageMessages,
@@ -1413,26 +1416,77 @@ function buildIsolatedIMessageSnapshotContext(
   const dirItems = Array.isArray(runtimeState.chatState.apps.contacts?.items)
     ? runtimeState.chatState.apps.contacts.items
     : [];
-  const matchedDir = dirItems.find(
-    (it) => it && (
-      (targetContact?.directoryContactId && it.id === targetContact.directoryContactId)
-      || String(it.name || '').trim().toLowerCase() === resolvedName.toLowerCase()
-    )
-  ) || null;
-  const directoryCardText = formatIMessageDirectoryCard(matchedDir);
+  const isGroup = Boolean(
+    targetContact?.isGroup
+    || (Array.isArray(targetContact?.members) && targetContact.members.length >= 2)
+  );
+  const groupMembers = isGroup
+    ? (Array.isArray(targetContact?.members) ? targetContact.members.filter(Boolean) : [])
+    : [];
+
+  let matchedDir = null;
+  let directoryCardText = '';
+  if (isGroup) {
+    const memberCards = [];
+    for (const mName of groupMembers) {
+      const mLower = String(mName).trim().toLowerCase();
+      const dHit = dirItems.find((it) => it && String(it.name || '').trim().toLowerCase() === mLower);
+      if (dHit) {
+        const cardTxt = formatIMessageDirectoryCard(dHit);
+        if (cardTxt) memberCards.push(`--- 群成员：${mName} ---\n${cardTxt}`);
+      }
+    }
+    directoryCardText = memberCards.join('\n\n');
+  } else {
+    matchedDir = dirItems.find(
+      (it) => it && (
+        (targetContact?.directoryContactId && it.id === targetContact.directoryContactId)
+        || String(it.name || '').trim().toLowerCase() === resolvedName.toLowerCase()
+      )
+    ) || null;
+    directoryCardText = formatIMessageDirectoryCard(matchedDir);
+  }
 
   const allMsgs = Array.isArray(targetContact?.messages) ? targetContact.messages : [];
   const chatSliceMsgs = excludePendingForChat ? allMsgs.filter((m) => m && !m.pending) : allMsgs;
   const unsummarizedInfo = getIMessageUnsummarizedMessages(targetContact, { fullResummarize });
   const rawPrevProfile = String(targetContact?.profile?.content || '').trim();
 
+  let compiledProfileText = '';
+  if (forProfileGen) {
+    compiledProfileText = includePreviousProfile ? rawPrevProfile : '';
+  } else if (isGroup) {
+    const chunks = [
+      `【当前为多人 iMessage 群聊：「${resolvedName}」｜群内全部 NPC 成员：${groupMembers.join('、')}（外加手机主人 ${userName}）】`,
+      '（群聊发言铁律：首行写 [页面|聊天|' + resolvedName + ']，下方每条 [iMessage|具体成员真名：内容] 的发送者必须写上述群成员真名，严禁用群名当发送者，且仅注入群成员公开声纹设定，绝不跨窗泄露单聊隐私！）',
+    ];
+    if (rawPrevProfile) {
+      chunks.push(`【本群定位与群内氛围设定】\n${rawPrevProfile}`);
+    }
+    const allImConvs = Array.isArray(imState.contacts) ? imState.contacts : [];
+    for (const mName of groupMembers) {
+      const mLower = String(mName).trim().toLowerCase();
+      const singleConv = allImConvs.find((c) => c && !c.isGroup && (
+        String(c.name || '').trim().toLowerCase() === mLower
+        || (Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().toLowerCase() === mLower))
+      ));
+      const pTxt = String(singleConv?.profile?.content || '').trim();
+      if (pTxt) {
+        chunks.push(`【群成员「${mName}」线上打字声纹档案参考】\n${pTxt.slice(0, 1800)}`);
+      }
+    }
+    compiledProfileText = chunks.join('\n\n');
+  } else {
+    compiledProfileText = formatIMessageContactProfileForPrompt(targetContact?.profile, resolvedName);
+  }
+
   const imessageContext = {
     contactId: targetContact?.id || contactId || '',
     contactName: resolvedName,
+    isGroup,
+    groupMembers,
     directoryCardText,
-    profileText: forProfileGen
-      ? (includePreviousProfile ? rawPrevProfile : '')
-      : formatIMessageContactProfileForPrompt(targetContact?.profile, resolvedName),
+    profileText: compiledProfileText,
     profileRevisionText: String(revisionPrompt || '').trim(),
     memoryFullText: formatIMessageContactMemoryForPrompt(targetContact?.memory, resolvedName),
     relationshipText: formatIMessageRelationshipForPrompt(targetContact?.memory),
@@ -1442,16 +1496,19 @@ function buildIsolatedIMessageSnapshotContext(
       userName,
       contactName: resolvedName,
       limit: imCfg.contextMessageCount,
+      isGroup,
     }),
     getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(chatSliceMsgs, {
       userName,
       contactName: resolvedName,
       limit: overrideLimit || imCfg.contextMessageCount,
+      isGroup,
     }),
     unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
       userName,
       contactName: resolvedName,
       limit: 300,
+      isGroup,
     }),
     summaryFocusText: String(summaryFocus || '').trim(),
   };
@@ -1460,6 +1517,8 @@ function buildIsolatedIMessageSnapshotContext(
     targetContact,
     matchedDir,
     resolvedName,
+    isGroup,
+    groupMembers,
     directoryCardText,
     unsummarizedInfo,
     imCfg,
@@ -1572,6 +1631,8 @@ async function summarizeIMessageContactMemoryInternal({
   const basePrompts = buildStandaloneIMessageMemoryPrompt({
     userName: ctxPack.userName,
     contactName: iso.resolvedName,
+    isGroup: iso.isGroup,
+    groupMembers: iso.groupMembers,
     unsummarizedText: iso.imessageContext.unsummarizedMessagesText,
     existingMemoryText: fullResummarize ? '' : iso.imessageContext.memoryFullText,
     summaryFocus: iso.imessageContext.summaryFocusText,
@@ -1644,9 +1705,10 @@ async function runSilentIMessageUpdate({
       excludePendingForChat: playerParts.length > 0,
     });
 
-    // 首次实际私聊通讯时自动生成该联系人的《线上人物档案》，之后持久化复用
+    // 首次实际一对一私聊通讯时自动生成该联系人的《线上人物档案》（群聊自动聚合各成员既有档案，不阻断群聊发信）
     if (
-      preIso.imCfg.autoGenerateProfileOnFirstChat !== false
+      !preIso.isGroup
+      && preIso.imCfg.autoGenerateProfileOnFirstChat !== false
       && !String(preIso.targetContact?.profile?.content || '').trim()
     ) {
       runtimeState.generatingLabel = `首次私聊：正在为 ${preIso.resolvedName} 建立线上人物档案…`;
@@ -1673,7 +1735,17 @@ async function runSilentIMessageUpdate({
 
     const ctxPack = await prepareAppPromptContext('imessage', context, {
       includeContactsByDefault: false,
-      extraActionText: [iso.resolvedName, ...(Array.isArray(playerParts) ? playerParts.map((p) => (typeof p === 'string' ? p : p?.text || '')) : [])].filter(Boolean).join('\n'),
+      extraActionText: [
+        iso.resolvedName,
+        ...(iso.isGroup ? iso.groupMembers : []),
+        ...(Array.isArray(playerParts)
+          ? playerParts.map((p) => {
+              if (typeof p === 'string') return p;
+              const q = p?.quote ? `${p.quote.sender || ''} ${p.quote.text || ''}` : '';
+              return `${q} ${p?.text || ''}`.trim();
+            })
+          : []),
+      ].filter(Boolean).join('\n'),
       imessageContext: iso.imessageContext,
       imessageContactRecord: iso.targetContact,
       directoryContact: iso.matchedDir,
@@ -3347,6 +3419,52 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onCreateIMessageGroup: ({ name = '', members = [] } = {}) => {
+      const context = getHostContext();
+      const res = createIMessageGroup(runtimeState.chatState, {
+        name,
+        members,
+        fallbackUserName: getUserName(context),
+      });
+      if (!res.contact) {
+        if (res.error) notifyIsland(res.error, 'info');
+        return res;
+      }
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(
+        res.created
+          ? `已发起群聊「${res.contact.name}」（${res.contact.members.length}人）`
+          : `已打开群聊「${res.contact.name}」`,
+        'success'
+      );
+      renderAll();
+      return res;
+    },
+
+    onUpdateIMessageGroupMembers: ({ contactId = '', contactName = '', members = null, addMembers = [], removeMember = '' } = {}) => {
+      const context = getHostContext();
+      const res = updateIMessageGroupMembers(runtimeState.chatState, {
+        contactId,
+        contactName,
+        members,
+        addMembers,
+        removeMember,
+        fallbackUserName: getUserName(context),
+      });
+      if (!res.updated) {
+        if (res.error) notifyIsland(res.error, 'info');
+        return res;
+      }
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      syncExtensionPrompt();
+      notifyIsland(removeMember ? `已将 ${removeMember} 移出群聊` : '群成员已更新', 'success');
+      renderAll();
+      return res;
+    },
+
     onToggleIMessageTranslation: ({ contactName, messageId } = {}) => {
       runtimeState.chatState = toggleIMessageTranslation(runtimeState.chatState, { contactName, messageId });
       saveChatState(getHostContext(), runtimeState.chatState);
@@ -3388,18 +3506,18 @@ function createUICallbacks() {
         .map((p) => {
           if (typeof p === 'string') {
             const text = p.trim();
-            return text ? { text, imageUrl: '' } : null;
+            return text ? { text, imageUrl: '', quote: null } : null;
           }
           if (p && typeof p === 'object') {
             const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
+            const quote = normalizeIMessageQuote(p.quote);
             const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
-            return text ? { text, imageUrl } : null;
+            return text ? { text, imageUrl, ...(quote ? { quote } : {}) } : null;
           }
           return null;
         })
         .filter(Boolean);
       if (!target || structuredParts.length === 0) return;
-      const textOnlyParts = structuredParts.map((p) => p.text);
 
       const appended = appendPendingIMessage(runtimeState.chatState, {
         contactName: target,
@@ -3413,8 +3531,15 @@ function createUICallbacks() {
       syncExtensionPrompt();
       renderAll();
 
+      const conv = appended.contact;
+      const isGroup = Boolean(conv?.isGroup);
+      const members = Array.isArray(conv?.members) ? conv.members : [];
+
       if (deliveryMode === 'story_turn') {
-        const actionText = `${buildIMessageReplyText(target, textOnlyParts)}\n请继续使用<imessage-app>输出该联系人的完整聊天记录。`;
+        const suffixInstruction = isGroup
+          ? `请继续使用<imessage-app>以 [页面|聊天|${target}] 输出群成员（${members.join('、')}）的自然群聊回复。`
+          : '请继续使用<imessage-app>输出该联系人的完整聊天记录。';
+        const actionText = `${buildIMessageReplyText(target, structuredParts, { isGroup, members })}\n${suffixInstruction}`;
         const sent = dispatchStoryTurnAction(actionText);
         if (sent.ok) {
           notifyIsland('已发送 iMessage 并推进剧情回合', 'success');
@@ -3429,10 +3554,11 @@ function createUICallbacks() {
       }
 
       await runSilentIMessageUpdate({
+        contactId: conv?.id || '',
         contactName: target,
-        playerParts: textOnlyParts,
+        playerParts: structuredParts,
         isFaceTime: false,
-        label: `正在等待 ${target} 回复…`,
+        label: isGroup ? `正在等待「${target}」群友回复…` : `正在等待 ${target} 回复…`,
       });
     },
 
@@ -3444,17 +3570,17 @@ function createUICallbacks() {
         .map((p) => {
           if (typeof p === 'string') {
             const text = p.trim();
-            return text ? { text, imageUrl: '' } : null;
+            return text ? { text, imageUrl: '', quote: null } : null;
           }
           if (p && typeof p === 'object') {
             const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
+            const quote = normalizeIMessageQuote(p.quote);
             const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
-            return text ? { text, imageUrl } : null;
+            return text ? { text, imageUrl, ...(quote ? { quote } : {}) } : null;
           }
           return null;
         })
         .filter(Boolean);
-      const textOnlyParts = structuredParts.map((p) => p.text);
 
       const appended = appendPendingIMessage(runtimeState.chatState, {
         contactName: target,
@@ -3468,11 +3594,15 @@ function createUICallbacks() {
       syncExtensionPrompt();
       renderAll();
 
+      const conv = appended.contact;
+      const isGroup = Boolean(conv?.isGroup);
+      const members = Array.isArray(conv?.members) ? conv.members : [];
+
       if (deliveryMode === 'story_turn') {
-        const actionText = buildIMessageFaceTimeText(target, textOnlyParts);
+        const actionText = buildIMessageFaceTimeText(target, structuredParts, { isGroup, members });
         const sent = dispatchStoryTurnAction(actionText);
         if (sent.ok) {
-          notifyIsland(`已向 ${target} 发起 FaceTime`, 'success');
+          notifyIsland(isGroup ? `已在「${target}」发起群聊 FaceTime` : `已向 ${target} 发起 FaceTime`, 'success');
           runtimeState.isOpen = false;
           renderAll();
         } else {
@@ -3484,10 +3614,11 @@ function createUICallbacks() {
       }
 
       await runSilentIMessageUpdate({
+        contactId: conv?.id || '',
         contactName: target,
-        playerParts: textOnlyParts,
+        playerParts: structuredParts,
         isFaceTime: true,
-        label: `正在接通 ${target} 的 FaceTime…`,
+        label: isGroup ? `正在呼叫「${target}」群成员…` : `正在接通 ${target} 的 FaceTime…`,
       });
     },
 

@@ -79,7 +79,12 @@ function formatReadableIMessageBubble(msg, userName, contactName) {
   if (!isObj(msg)) return '';
   const orig = String(msg.original || '').trim();
   if (!orig) return '';
-  const speaker = msg.side === 'me' ? (cleanOneLine(userName, 14) || '我') : (cleanOneLine(contactName, 16) || '对方');
+  const speaker = msg.side === 'me'
+    ? (cleanOneLine(userName, 14) || '我')
+    : (cleanOneLine(msg.sender || contactName, 16) || '对方');
+  const qText = isObj(msg.quote) && (msg.quote.sender || msg.quote.text)
+    ? `〔引用 ${cleanOneLine(msg.quote.sender, 12)}：${cleanOneLine(msg.quote.text, 26)}〕`
+    : '';
   const share = parseIMessageShareContent(orig);
   if (share && share.isShare) {
     return `${speaker}：[分享 ${cleanOneLine(share.appLabel, 14)} · ${cleanOneLine(share.author, 18)}：${cleanOneLine(share.snippet, 220)}]`;
@@ -93,7 +98,7 @@ function formatReadableIMessageBubble(msg, userName, contactName) {
   if (img && img.isImage) {
     return `${speaker}：[发来照片：${cleanOneLine(img.caption, 42)}]`;
   }
-  return `${speaker}：${cleanOneLine(orig, 76)}`;
+  return `${speaker}：${qText}${cleanOneLine(orig, 76)}`;
 }
 
 function weiboVerifyText(verifyType, label = '') {
@@ -128,6 +133,32 @@ export function buildCrossAppContextForIMessage(
   } = {}
 ) {
   const apps = isObj(chatState?.apps) ? chatState.apps : {};
+  if (contactRecord?.isGroup && Array.isArray(contactRecord.members) && contactRecord.members.length >= 2) {
+    const memberSnips = [];
+    for (const memberName of contactRecord.members.slice(0, 6)) {
+      const singleCtx = buildCrossAppContextForIMessage(chatState, {
+        contactName: memberName,
+        contactRecord: { name: memberName, isGroup: false, aliases: [] },
+        directoryContact: null,
+        charName,
+        userName,
+      });
+      if (singleCtx) {
+        const compactLines = singleCtx
+          .split('\n')
+          .filter((l) => l.startsWith('- ') && !l.startsWith('- 微博关注细节：'))
+          .slice(0, 3);
+        if (compactLines.length > 0) {
+          memberSnips.push(`【群成员「${memberName}」的公开社交账号与动态】\n${compactLines.join('\n')}`);
+        }
+      }
+    }
+    if (memberSnips.length === 0) return '';
+    return [
+      `【群聊「${cleanOneLine(contactRecord.name, 28)}」跨应用公开社交情报（严格隔离任何单人私聊记录，仅含公域与群成员本人公开账号状态）】`,
+      ...memberSnips,
+    ].join('\n\n');
+  }
   const targetDisplay = cleanOneLine(contactRecord?.name || contactName || charName, 32);
   if (!targetDisplay) return '';
 
@@ -432,7 +463,8 @@ export function buildCrossAppContextForSocialApp(
     const relSummary = cleanOneLine(c.memory?.relationship || '', 48);
     if (msgs.length === 0 && openMatters.length === 0 && !relSummary) continue;
 
-    const seeds = [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])];
+    const groupMembers = c.isGroup && Array.isArray(c.members) ? c.members.filter(Boolean) : [];
+    const seeds = [c.name, ...groupMembers, ...(Array.isArray(c.aliases) ? c.aliases : [])];
     const seedHandles = [];
     const preMatch = buildTargetMatcher(seeds, []);
     for (const wbc of wbMainContacts) {
@@ -500,9 +532,12 @@ export function buildCrossAppContextForSocialApp(
       .slice(-sliceLen)
       .map((m) => formatReadableIMessageBubble(m, userName, cName))
       .filter(Boolean);
-    const headerTag = item.isTargeted
-      ? `★ 本次互动直接艾特/关联的私聊对象「${cName}」`
-      : `玩家刚刚在 iMessage 私聊过的「${cName}」（供识别玩家的隔空喊话/暗戳戳动态）`;
+    const gMembers = item.contact.isGroup && Array.isArray(item.contact.members) ? item.contact.members : [];
+    const headerTag = item.contact.isGroup
+      ? `iMessage 群聊「${cName}」（群内知情成员：${gMembers.join('、') || cName}，非本群成员零知情）`
+      : (item.isTargeted
+        ? `★ 本次互动直接艾特/关联的私聊对象「${cName}」`
+        : `玩家刚刚在 iMessage 私聊过的「${cName}」（供识别玩家的隔空喊话/暗戳戳动态）`);
     const metaBits = [
       item.relSummary ? `关系：${item.relSummary}` : '',
       item.openMatters.length > 0 ? `约定/待办：${item.openMatters.slice(0, 2).map((x) => cleanOneLine(x, 36)).join('；')}` : '',
@@ -535,8 +570,21 @@ export function buildCrossAppContextForSocialApp(
   };
 
   if (charName) addPersonSeed(charName);
-  for (const item of selectedIm) addPersonSeed(item.contact.name, item.contact.aliases);
-  for (const c of imContacts.slice(0, 5)) if (c) addPersonSeed(c.name, c.aliases);
+  for (const item of selectedIm) {
+    if (item.contact.isGroup && Array.isArray(item.contact.members)) {
+      for (const gm of item.contact.members) addPersonSeed(gm);
+    } else {
+      addPersonSeed(item.contact.name, item.contact.aliases);
+    }
+  }
+  for (const c of imContacts.slice(0, 5)) {
+    if (!c) continue;
+    if (c.isGroup && Array.isArray(c.members)) {
+      for (const gm of c.members.slice(0, 4)) addPersonSeed(gm);
+    } else {
+      addPersonSeed(c.name, c.aliases);
+    }
+  }
   for (const d of dirItems.slice(0, 6)) if (d) addPersonSeed(d.name, d.aliases);
   for (const w of wbMainContacts.slice(0, 6)) if (w && (w.relation === 'mutual' || w.relation === 'following')) addPersonSeed(w.name);
 
@@ -610,8 +658,9 @@ export function buildCrossAppContextForSocialApp(
   const out = ['【跨应用手机内部记忆联动（跨平台账号映射 & 关联互动互通）】'];
   let secNo = 1;
   if (imBridgeLines.length > 0) {
+    const hasGroupInImBridge = selectedIm.some((item) => item?.contact?.isGroup);
     out.push(
-      `${secNo++}. 关联的 iMessage 一对一私聊记录与约定：`,
+      `${secNo++}. 关联的 iMessage ${hasGroupInImBridge ? '私聊/群聊' : '一对一私聊'}记录与约定：`,
       ...imBridgeLines,
       isWeiboAlt
         ? '⚠️ 匿名小号防掉马铁律：当前玩家使用的是微博匿名小号！除非玩家在帖文里主动自曝身份，否则任何人（包括上述私聊对象）均不得开天眼认出皮下是玩家！'

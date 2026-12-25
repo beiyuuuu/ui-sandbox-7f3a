@@ -2,6 +2,8 @@ import {
   sanitizeIMessageImageUrl,
   parseIMessageMoneyContent,
   parseIMessageMoneyReceipt,
+  normalizeIMessageQuote,
+  parseIMessageQuotePrefix,
 } from './imessage-protocol.js';
 import {
   createFreshFacebookState,
@@ -504,12 +506,17 @@ function normalizeContactList(rawList) {
 
 function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
-  const original = clampString(raw.original, 6000, '');
-  if (!original) return null;
+  const rawOrig = clampString(raw.original, 6000, '');
+  if (!rawOrig) return null;
+  const prefixQuote = parseIMessageQuotePrefix(rawOrig);
+  const original = prefixQuote.hasQuote ? prefixQuote.body : rawOrig;
+  const quote = normalizeIMessageQuote(raw.quote) || (prefixQuote.hasQuote ? prefixQuote.quote : null);
   const sender = clampString(raw.sender, 48, contactName || '');
   const side = raw.side === 'me' ? 'me' : 'other';
   const time = clampString(raw.time, 48, 'Today') || 'Today';
-  const translation = clampString(raw.translation, 6000, '');
+  const rawTr = clampString(raw.translation, 6000, '');
+  const trPrefix = rawTr ? parseIMessageQuotePrefix(rawTr) : null;
+  const translation = trPrefix && trPrefix.hasQuote ? trPrefix.body : rawTr;
   const id = clampString(raw.id, 80, '') || `im_${fallbackIdx}_${side}_${time.replace(/\s+/g, '_')}`;
   const rawMoneyStatus = typeof raw.moneyStatus === 'string' ? raw.moneyStatus.trim() : '';
   const parsedMoney = parseIMessageMoneyContent(original);
@@ -525,6 +532,7 @@ function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
     translation,
     imageUrl: sanitizeIMessageImageUrl(raw.imageUrl),
     moneyStatus,
+    ...(quote ? { quote } : {}),
     pending: raw.pending === true,
   };
 }
@@ -660,9 +668,44 @@ function matchDirectoryContactItem(directoryContacts, { directoryContactId = '',
   return directoryContacts.find((it) => it && nameKeys.has(String(it.name || '').trim().toLowerCase())) || null;
 }
 
+function sanitizeGroupMemberNames(rawMembers, excludeSelfNames = []) {
+  const selfSet = new Set(
+    ['我', 'me', 'self', '{{user}}', ...excludeSelfNames]
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const list = [];
+  const seen = new Set();
+  const candidates = [];
+  for (const item of Array.isArray(rawMembers) ? rawMembers : []) {
+    for (const part of String(item ?? '').split(/[,，、;/／\r\n]+/)) {
+      const clean = clampString(part, 48, '');
+      if (clean) candidates.push(clean);
+    }
+  }
+  for (const m of candidates) {
+    const key = m.toLowerCase();
+    if (selfSet.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    list.push(m);
+    if (list.length >= 16) break;
+  }
+  return list;
+}
+
+function buildDefaultGroupTitle(members) {
+  const clean = Array.isArray(members) ? members.filter(Boolean) : [];
+  if (clean.length === 0) return '新建群聊';
+  const head = clean.slice(0, 3).join('、');
+  const suffix = clean.length > 3 ? ` 等${clean.length}人` : '';
+  return clampString(`${head}${suffix}`, 48, '群聊');
+}
+
 function normalizeIMessageContact(raw, { directoryContacts = [], maxStoredMessages = HARD_MAX_IMESSAGE_PER_CONTACT } = {}) {
   if (!isPlainObject(raw)) return null;
-  const name = clampString(raw.name, 48, '');
+  const members = sanitizeGroupMemberNames(raw.members);
+  const isGroup = raw.isGroup === true || members.length >= 2;
+  const name = clampString(raw.name, 48, '') || (isGroup ? buildDefaultGroupTitle(members) : '');
   if (!name) return null;
   const rawAliases = Array.isArray(raw.aliases) ? raw.aliases : [];
   const aliases = [];
@@ -675,22 +718,32 @@ function normalizeIMessageContact(raw, { directoryContacts = [], maxStoredMessag
     if (aliases.length >= 16) break;
   }
 
-  const matchedDir = matchDirectoryContactItem(directoryContacts, {
-    directoryContactId: raw.directoryContactId,
-    name,
-    aliases,
-  });
-  const directoryContactId = clampString(raw.directoryContactId, 80, '') || (matchedDir?.id || '');
+  const matchedDir = isGroup
+    ? null
+    : matchDirectoryContactItem(directoryContacts, {
+        directoryContactId: raw.directoryContactId,
+        name,
+        aliases,
+      });
+  const directoryContactId = isGroup
+    ? ''
+    : (clampString(raw.directoryContactId, 80, '') || (matchedDir?.id || ''));
   const id = clampString(raw.id, 80, '')
-    || (directoryContactId ? `imc_dir_${directoryContactId}` : `imc_${stableContactHash(name)}`);
+    || (isGroup
+      ? `img_${stableContactHash(`${name}::${members.join('|')}`)}`
+      : (directoryContactId ? `imc_dir_${directoryContactId}` : `imc_${stableContactHash(name)}`));
 
   const safeCap = clampInt(maxStoredMessages, 80, HARD_MAX_IMESSAGE_PER_CONTACT, HARD_MAX_IMESSAGE_PER_CONTACT);
   const rawMsgs = Array.isArray(raw.messages) ? raw.messages : [];
   const messages = [];
   const seenMsgIds = new Set();
+  const fallbackOtherSender = isGroup && members.length > 0 ? members[0] : name;
   for (let i = 0; i < rawMsgs.length; i += 1) {
-    const item = normalizeIMessageItem(rawMsgs[i], name, i);
+    const item = normalizeIMessageItem(rawMsgs[i], fallbackOtherSender, i);
     if (!item || seenMsgIds.has(item.id)) continue;
+    if (isGroup && members.length > 0 && item.side === 'other' && item.sender.toLowerCase() === name.toLowerCase()) {
+      item.sender = members[0];
+    }
     seenMsgIds.add(item.id);
     messages.push(item);
   }
@@ -704,6 +757,8 @@ function normalizeIMessageContact(raw, { directoryContacts = [], maxStoredMessag
     id,
     directoryContactId,
     name,
+    isGroup,
+    members: isGroup ? members : [],
     aliases,
     time: clampString(raw.time, 48, lastMsg?.time || 'Today') || lastMsg?.time || 'Today',
     original: clampString(raw.original, 600, lastMsg?.original || ''),
@@ -2032,14 +2087,48 @@ function mergeSingleIMessageChat(contact, incomingMessages, options = {}) {
   const recentMeCmpTexts = new Set();
 
   const pushUnique = (msg, { checkRecentMeEcho = false } = {}) => {
-    const clean = normalizeIMessageItem(msg, contact.name, merged.length);
+    const defaultSender = contact.isGroup && Array.isArray(contact.members) && contact.members.length > 0
+      ? contact.members[0]
+      : contact.name;
+    const clean = normalizeIMessageItem(msg, defaultSender, merged.length);
     if (!clean) return false;
+    if (
+      contact.isGroup
+      && Array.isArray(contact.members)
+      && contact.members.length > 0
+      && clean.side === 'other'
+      && clean.sender.toLowerCase() === contact.name.toLowerCase()
+    ) {
+      clean.sender = contact.members[0];
+    }
     const cmpText = normalizeIMessageCompareText(clean.original);
     if (checkRecentMeEcho && clean.side === 'me' && cmpText && recentMeCmpTexts.has(cmpText)) {
       return false;
     }
-    const sig = `${clean.side}\u001f${clean.time}\u001f${clean.original}`;
+    const qSig = clean.quote ? `${clean.quote.sender}:${clean.quote.text}` : '';
+    const sig = `${clean.side}\u001f${clean.sender}\u001f${clean.time}\u001f${clean.original}\u001f${qSig}`;
     if (seenIds.has(clean.id) || seenSigs.has(sig)) return false;
+    if (clean.quote && !clean.quote.messageId && clean.quote.text) {
+      const needle = normalizeIMessageCompareText(clean.quote.text).slice(0, 28);
+      const qWho = String(clean.quote.sender || '').trim().toLowerCase();
+      const expectsMe = qWho === '我' || qWho === 'me' || qWho === 'self';
+      if (needle.length >= 2) {
+        for (let qi = merged.length - 1; qi >= 0; qi -= 1) {
+          const prev = merged[qi];
+          if (!prev || !prev.id) continue;
+          if (expectsMe && prev.side !== 'me') continue;
+          if (!expectsMe && qWho) {
+            if (prev.side !== 'other') continue;
+            if (String(prev.sender || '').trim().toLowerCase() !== qWho) continue;
+          }
+          const hay = normalizeIMessageCompareText(prev.original);
+          if (hay && (hay.includes(needle) || needle.includes(hay))) {
+            clean.quote = { ...clean.quote, messageId: prev.id };
+            break;
+          }
+        }
+      }
+    }
     seenIds.add(clean.id);
     seenSigs.add(sig);
     if (clean.side === 'me' && cmpText) recentMeCmpTexts.add(cmpText);
@@ -2366,6 +2455,126 @@ export function createIMessageContact(chatState, { name, contactId = '' } = {}) 
   return { state: next, contact: deepClone(existing), created };
 }
 
+export function createIMessageGroup(
+  chatState,
+  { name = '', members = [], fallbackUserName = '我' } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const cleanMembers = sanitizeGroupMemberNames(members, [fallbackUserName]);
+  if (cleanMembers.length < 2) {
+    return {
+      state: next,
+      contact: null,
+      created: false,
+      error: '群聊至少需要选择或输入 2 位成员',
+    };
+  }
+
+  const im = next.apps.imessage;
+  const customTitle = clampString(name, 48, '');
+  let baseTitle = customTitle || buildDefaultGroupTitle(cleanMembers);
+
+  const memberSig = [...cleanMembers].map((m) => m.toLowerCase()).sort().join('|');
+  let existing = customTitle
+    ? im.contacts.find((c) => c && c.isGroup && c.name.toLowerCase() === customTitle.toLowerCase())
+    : im.contacts.find((c) => {
+        if (!c || !c.isGroup || !Array.isArray(c.members)) return false;
+        const sig = [...c.members].map((m) => m.toLowerCase()).sort().join('|');
+        return sig === memberSig;
+      });
+
+  // Avoid colliding with an existing 1-on-1 contact that shares the exact same name
+  if (!existing && im.contacts.some((c) => c && !c.isGroup && c.name.toLowerCase() === baseTitle.toLowerCase())) {
+    baseTitle = clampString(`${baseTitle} (群聊)`, 48, baseTitle);
+  }
+
+  let created = false;
+  if (!existing) {
+    created = true;
+    const groupId = `img_${stableContactHash(`${baseTitle}::${memberSig}`)}_${Date.now().toString(36).slice(-4)}`;
+    existing = {
+      id: groupId,
+      directoryContactId: '',
+      name: baseTitle,
+      isGroup: true,
+      members: cleanMembers,
+      aliases: [],
+      time: '刚刚',
+      original: '',
+      translation: '',
+      unread: false,
+      translatedMessageIds: [],
+      profile: createFreshIMessageProfile(),
+      memory: createFreshIMessageMemory(),
+      messages: [],
+    };
+    im.contacts.unshift(existing);
+  } else {
+    const mergedMembers = sanitizeGroupMemberNames([...existing.members, ...cleanMembers], [fallbackUserName]);
+    if (mergedMembers.length >= 2) existing.members = mergedMembers;
+  }
+
+  existing.unread = false;
+  moveIMessageContactToFront(im, existing.id);
+  im.activeContact = existing.name;
+  im.activeContactId = existing.id;
+  im.unreadCount = im.contacts.filter((c) => c.unread).length;
+  return { state: next, contact: deepClone(existing), created, error: null };
+}
+
+export function updateIMessageGroupMembers(
+  chatState,
+  {
+    contactId = '',
+    contactName = '',
+    members = null,
+    addMembers = [],
+    removeMember = '',
+    fallbackUserName = '我',
+  } = {}
+) {
+  const next = normalizeChatState(chatState);
+  const im = next.apps.imessage;
+  const target = findIMessageContact(im, { contactId, contactName });
+  if (!target || !target.isGroup) {
+    return { state: next, updated: false, contact: null, error: '未找到对应的群聊会话' };
+  }
+
+  let nextMembers = Array.isArray(members)
+    ? sanitizeGroupMemberNames(members, [fallbackUserName])
+    : sanitizeGroupMemberNames([...(target.members || []), ...(Array.isArray(addMembers) ? addMembers : [])], [fallbackUserName]);
+
+  const cleanRemove = clampString(removeMember, 48, '').toLowerCase();
+  if (cleanRemove) {
+    nextMembers = nextMembers.filter((m) => m.toLowerCase() !== cleanRemove);
+  }
+
+  if (nextMembers.length < 2) {
+    return {
+      state: next,
+      updated: false,
+      contact: deepClone(target),
+      error: '群聊至少需保留 2 位成员',
+    };
+  }
+
+  const prevAutoTitle = buildDefaultGroupTitle(target.members || []);
+  const wasUsingAutoTitle = target.name === prevAutoTitle;
+  target.members = nextMembers;
+  if (wasUsingAutoTitle) {
+    const candidateAuto = buildDefaultGroupTitle(nextMembers);
+    const collides = im.contacts.some((c) => c.id !== target.id && c.name.toLowerCase() === candidateAuto.toLowerCase());
+    if (!collides) {
+      target.name = candidateAuto;
+      if (im.activeContactId === target.id) {
+        im.activeContact = target.name;
+      }
+    }
+  }
+
+  return { state: next, updated: true, contact: deepClone(target), error: null };
+}
+
 export function toggleIMessageTranslation(chatState, { contactId = '', contactName, messageId } = {}) {
   const next = normalizeChatState(chatState);
   const cleanContact = clampString(contactName, 48, next.apps.imessage.activeContact);
@@ -2483,13 +2692,26 @@ export function appendPendingIMessage(
   const normalizedParts = (Array.isArray(parts) ? parts : [])
     .map((p) => {
       if (typeof p === 'string') {
-        const text = clampString(p, 6000, '');
-        return text ? { text, imageUrl: '' } : null;
+        const rawText = clampString(p, 6000, '');
+        if (!rawText) return null;
+        const qPre = parseIMessageQuotePrefix(rawText);
+        return {
+          text: qPre.hasQuote ? qPre.body : rawText,
+          imageUrl: '',
+          quote: qPre.hasQuote ? qPre.quote : null,
+        };
       }
       if (isPlainObject(p)) {
         const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
-        const text = clampString(p.text ?? p.original ?? '', 6000, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
-        return text ? { text, imageUrl } : null;
+        const rawText = clampString(p.text ?? p.original ?? '', 6000, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
+        if (!rawText) return null;
+        const qPre = parseIMessageQuotePrefix(rawText);
+        const quote = normalizeIMessageQuote(p.quote) || (qPre.hasQuote ? qPre.quote : null);
+        return {
+          text: qPre.hasQuote ? qPre.body : rawText,
+          imageUrl,
+          quote,
+        };
       }
       return null;
     })
@@ -2517,6 +2739,7 @@ export function appendPendingIMessage(
       translation: '',
       imageUrl: normalizedParts[i].imageUrl,
       moneyStatus: parsedMoney.isMoney ? (parsedMoney.inlineStatus || 'pending') : '',
+      ...(normalizedParts[i].quote ? { quote: normalizedParts[i].quote } : {}),
       pending: true,
     };
     contact.messages.push(msg);
@@ -2615,11 +2838,14 @@ export function renameIMessageContact(
   }
 
   const prevName = target.name;
+  const isGroupTarget = Boolean(target.isGroup);
   const directoryItems = next.apps.contacts.items;
-  const linkedId = target.directoryContactId || directoryContactId;
-  const directoryItem = linkedId
-    ? directoryItems.find((item) => item.id === linkedId)
-    : directoryItems.find((item) => item.name.toLowerCase() === prevName.toLowerCase());
+  const linkedId = !isGroupTarget ? (target.directoryContactId || directoryContactId) : '';
+  const directoryItem = !isGroupTarget
+    ? (linkedId
+      ? directoryItems.find((item) => item.id === linkedId)
+      : directoryItems.find((item) => item.name.toLowerCase() === prevName.toLowerCase()))
+    : null;
   if (directoryItem && directoryItems.some(
     (item) => item.id !== directoryItem.id && item.name.toLowerCase() === cleanNew.toLowerCase()
   )) {
@@ -2633,12 +2859,32 @@ export function renameIMessageContact(
   }
   target.aliases = target.aliases.filter((a) => a.toLowerCase() !== cleanNew.toLowerCase());
   target.name = cleanNew;
-  if (directoryContactId && !target.directoryContactId) {
+  if (!isGroupTarget && directoryContactId && !target.directoryContactId) {
     target.directoryContactId = clampString(directoryContactId, 80, '');
   }
-  for (const msg of target.messages) {
-    if (msg.side === 'other' && (!msg.sender || msg.sender === prevName)) {
-      msg.sender = cleanNew;
+  if (!isGroupTarget) {
+    for (const msg of target.messages) {
+      if (msg.side === 'other' && (!msg.sender || msg.sender === prevName)) {
+        msg.sender = cleanNew;
+      }
+      if (msg.quote && msg.quote.sender === prevName) {
+        msg.quote.sender = cleanNew;
+      }
+    }
+    // Sync renamed person across any group chats they belong to
+    for (const conv of im.contacts) {
+      if (!conv || !conv.isGroup) continue;
+      if (Array.isArray(conv.members)) {
+        conv.members = conv.members.map((m) => (m.toLowerCase() === prevName.toLowerCase() ? cleanNew : m));
+      }
+      for (const gm of conv.messages || []) {
+        if (gm.side === 'other' && gm.sender && gm.sender.toLowerCase() === prevName.toLowerCase()) {
+          gm.sender = cleanNew;
+        }
+        if (gm.quote && gm.quote.sender && gm.quote.sender.toLowerCase() === prevName.toLowerCase()) {
+          gm.quote.sender = cleanNew;
+        }
+      }
     }
   }
   if (im.activeContactId === target.id || im.activeContact === prevName) {

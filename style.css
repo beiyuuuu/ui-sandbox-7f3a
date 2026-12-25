@@ -7511,3 +7511,543 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
+
+/* ==================== v0.5.9: iMessage 群聊 & iOS 双选项「引用/多选」与引用回复 ==================== */
+#st-cyber-phone-root .st-cp-imapp-compose-panel {
+  margin: 0 14px 10px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--st-cp-im-row-active);
+  border: 0.5px solid var(--st-cp-im-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-panel .st-cp-imapp-newbar {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--st-cp-im-sep);
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--st-cp-im-sub);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-tab .st-cp-icon {
+  width: 14px;
+  height: 14px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-tab.is-active {
+  background: var(--st-cp-im-bg);
+  color: var(--st-cp-im-text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-selected,
+#st-cyber-phone-root .st-cp-imapp-chipwrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 122, 255, 0.14);
+  color: #007AFF;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-group-pill {
+  background: rgba(10, 132, 255, 0.24);
+  color: #5AC8FA;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-pill__x {
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-hint {
+  color: var(--st-cp-im-sub);
+  font-size: 11.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-compose-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* iOS Group Multi-Avatar Collage Cluster */
+#st-cyber-phone-root .st-cp-imapp-group-avatar {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--st-cp-im-sep);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--home {
+  width: 46px;
+  height: 46px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--chat {
+  width: 32px;
+  height: 32px;
+  padding: 2px;
+  gap: 1.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--detail {
+  width: 66px;
+  height: 66px;
+  padding: 4px;
+  gap: 3px;
+  margin: 0 auto;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar__tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--chat .st-cp-imapp-group-avatar__tile {
+  font-size: 8px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--detail .st-cp-imapp-group-avatar__tile {
+  font-size: 13px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--n3 .st-cp-imapp-group-avatar__tile:first-child {
+  grid-column: 1 / span 2;
+  width: 54%;
+  justify-self: center;
+}
+
+#st-cyber-phone-root .st-cp-imapp-home-contact-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-countbadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 122, 255, 0.12);
+  color: #007AFF;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-group-countbadge {
+  background: rgba(10, 132, 255, 0.22);
+  color: #64D2FF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-chat-groupcount {
+  color: var(--st-cp-im-sub);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* Group Incoming Message Layout (Left Avatar + Speaker Name) */
+#st-cyber-phone-root .st-cp-imapp-group-other-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-other-wrap > .st-cp-imapp-bubble-col {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-sender-avatar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+#st-cyber-phone-root .st-cp-imapp-sender-avatar-spacer {
+  flex: none;
+  width: 27px;
+  height: 1px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-sender-name {
+  display: inline-block;
+  margin: 0 0 3px 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--st-cp-im-sub);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-imapp-sender-name:hover {
+  color: #007AFF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-member-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-member-row__av {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+/* iOS iMessage Dual Floating Popover (`引用 | 多选`) */
+#st-cyber-phone-root .st-cp-imapp-bubble-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-col.me {
+  align-items: flex-end;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-col.other {
+  align-items: flex-start;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-menu-open {
+  position: relative;
+  z-index: 18;
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(36, 36, 40, 0.94);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  animation: st-cp-im-pop 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu.is-below {
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu.me {
+  right: 2px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu.other {
+  left: 2px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu__btn .st-cp-icon {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu__btn:hover,
+#st-cyber-phone-root .st-cp-imapp-popmenu__btn:focus-visible {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu__btn:active {
+  transform: scale(0.95);
+}
+
+#st-cyber-phone-root .st-cp-imapp-popmenu__sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Connected iOS Quote Reference Above Message Bubble */
+#st-cyber-phone-root .st-cp-imapp-quote-ref {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 6px;
+  max-width: 74%;
+  margin-bottom: 4px;
+  padding: 5px 10px 5px 8px;
+  border: 0.5px solid var(--st-cp-im-border);
+  border-radius: 13px;
+  background: var(--st-cp-im-row-active);
+  color: var(--st-cp-im-sub);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.me {
+  background: rgba(0, 122, 255, 0.1);
+  border-color: rgba(0, 122, 255, 0.22);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-quote-ref.me {
+  background: rgba(10, 132, 255, 0.18);
+  border-color: rgba(10, 132, 255, 0.32);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref:active {
+  transform: scale(0.98);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__bar {
+  flex: none;
+  width: 2.5px;
+  border-radius: 999px;
+  background: #007AFF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.other .st-cp-imapp-quote-ref__bar {
+  background: var(--st-cp-im-sub);
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__who {
+  color: var(--st-cp-im-text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__who {
+  color: #007AFF;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-imapp-quote-ref.me .st-cp-imapp-quote-ref__who {
+  color: #64D2FF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-quote-ref__txt {
+  color: var(--st-cp-im-sub);
+  font-size: 11.5px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-flash-target {
+  border-radius: 16px;
+  background: rgba(0, 122, 255, 0.14);
+  transition: background-color 0.3s ease;
+}
+
+/* Composer Quote-Reply Preview Bar & Quick @Member Strip */
+#st-cyber-phone-root .st-cp-imapp-replybar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 6px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--st-cp-im-row-active);
+  border: 0.5px solid var(--st-cp-im-border);
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__accent {
+  flex: none;
+  width: 3px;
+  align-self: stretch;
+  border-radius: 999px;
+  background: #007AFF;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__who {
+  color: #007AFF;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__txt {
+  color: var(--st-cp-im-sub);
+  font-size: 12px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__cancel {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--st-cp-im-sep);
+  color: var(--st-cp-im-sub);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-imapp-replybar__cancel:hover {
+  color: var(--st-cp-im-text);
+}
+
+#st-cyber-phone-root .st-cp-imapp-at-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#st-cyber-phone-root .st-cp-imapp-at-strip::-webkit-scrollbar {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-imapp-at-pill {
+  flex: none;
+  padding: 2.5px 9px;
+  border: 0.5px solid var(--st-cp-im-border);
+  border-radius: 999px;
+  background: var(--st-cp-im-row-active);
+  color: var(--st-cp-im-sub);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-imapp-at-pill:hover,
+#st-cyber-phone-root .st-cp-imapp-at-pill.is-active {
+  background: rgba(0, 122, 255, 0.13);
+  border-color: rgba(0, 122, 255, 0.35);
+  color: #007AFF;
+}
+
+@keyframes st-cp-im-pop {
+  0% { opacity: 0; transform: translateY(4px) scale(0.94); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}

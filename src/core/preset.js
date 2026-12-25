@@ -814,7 +814,7 @@ export function exportPresetToStJson(presetsState, scopeId) {
     top_p: preset.sampling?.topP ?? 0.95,
     frequency_penalty: preset.sampling?.frequencyPenalty ?? 0,
     presence_penalty: preset.sampling?.presencePenalty ?? 0,
-    openai_max_tokens: preset.sampling?.maxTokens ?? 4096,
+    openai_max_tokens: preset.sampling?.maxTokens ?? 8192,
     prompts,
     prompt_order: [{ character_id: 100001, order }],
   };

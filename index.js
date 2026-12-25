@@ -1532,6 +1532,29 @@ function buildIsolatedIMessageSnapshotContext(
   };
 }
 
+function resolveSafeBackgroundSampling(presetSampling, context, fallbackDefaults = null, minMaxTokens = 8192) {
+  const hostMax = Number(context?.chatCompletionSettings?.openai_max_tokens) || 0;
+  const floor = Math.max(minMaxTokens, hostMax);
+  if (presetSampling && typeof presetSampling === 'object') {
+    const cur = Number(presetSampling.maxTokens ?? presetSampling.max_tokens) || 0;
+    return {
+      ...presetSampling,
+      maxTokens: Math.max(cur, floor),
+    };
+  }
+  if (fallbackDefaults && typeof fallbackDefaults === 'object') {
+    const cur = Number(fallbackDefaults.maxTokens ?? fallbackDefaults.max_tokens) || 0;
+    return {
+      ...fallbackDefaults,
+      maxTokens: Math.max(cur, floor),
+    };
+  }
+  if (hostMax >= minMaxTokens) {
+    return null;
+  }
+  return { maxTokens: floor };
+}
+
 async function generateIMessageContactProfileInternal({
   context = getHostContext(),
   contactId = '',
@@ -1578,9 +1601,12 @@ async function generateIMessageContactProfileInternal({
     orderedPrompts: presetApplied.orderedPrompts,
   });
 
-  const sampling = presetApplied.sampling?.maxTokens
-    ? presetApplied.sampling
-    : { temperature: 0.65, topP: 0.92, maxTokens: 8192 };
+  const sampling = resolveSafeBackgroundSampling(
+    presetApplied.sampling,
+    context,
+    { temperature: 0.65, topP: 0.92, maxTokens: 8192 },
+    8192
+  );
 
   const rawText = await runBackgroundGeneration({
     orderedPrompts: presetApplied.orderedPrompts,
@@ -1657,9 +1683,12 @@ async function summarizeIMessageContactMemoryInternal({
     orderedPrompts: presetApplied.orderedPrompts,
   });
 
-  const sampling = presetApplied.sampling?.maxTokens
-    ? presetApplied.sampling
-    : { temperature: 0.35, topP: 0.9, maxTokens: 8192 };
+  const sampling = resolveSafeBackgroundSampling(
+    presetApplied.sampling,
+    context,
+    { temperature: 0.35, topP: 0.9, maxTokens: 8192 },
+    8192
+  );
 
   const rawText = await runBackgroundGeneration({
     orderedPrompts: presetApplied.orderedPrompts,
@@ -2555,9 +2584,12 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
     orderedPrompts: presetApplied.orderedPrompts,
   });
 
-  const sampling = presetApplied.sampling?.maxTokens
-    ? presetApplied.sampling
-    : { temperature: 0.35, topP: 0.92, maxTokens: 8192 };
+  const sampling = resolveSafeBackgroundSampling(
+    presetApplied.sampling,
+    context,
+    { temperature: 0.35, topP: 0.92, maxTokens: 8192 },
+    8192
+  );
 
   const rawDossier = await runBackgroundGeneration({
     orderedPrompts: presetApplied.orderedPrompts,
@@ -2658,9 +2690,12 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
       routeSummary: describePresetApiConfig(runtimeState.prefs, 'notes_digest'),
       orderedPrompts: presetApplied.orderedPrompts,
     });
-    const sampling = presetApplied.sampling?.maxTokens
-      ? presetApplied.sampling
-      : { temperature: 0.4, topP: 0.92, maxTokens: 8192 };
+    const sampling = resolveSafeBackgroundSampling(
+      presetApplied.sampling,
+      context,
+      { temperature: 0.4, topP: 0.92, maxTokens: 8192 },
+      8192
+    );
 
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
@@ -6042,7 +6077,7 @@ function createUICallbacks() {
           const rawOut = await runBackgroundGeneration({
             orderedPrompts: presetApplied.orderedPrompts,
             apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'media_tagger'),
-            sampling: presetApplied.sampling || { temperature: 0.75, topP: 0.92, maxTokens: 2048 },
+            sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
             context,
             tavernHelper: globalThis.TavernHelper,
           });
@@ -6289,7 +6324,7 @@ async function generateSingleAvatarFlow({
     const rawOut = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
-      sampling: presetApplied.sampling || { temperature: 0.85, topP: 0.92, maxTokens: 1536 },
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });

@@ -1691,7 +1691,7 @@ const BUILTIN_PRESET_DEFINITIONS = {
           "topP": 0.92,
           "frequencyPenalty": 0,
           "presencePenalty": 0,
-          "maxTokens": 4096
+          "maxTokens": 8192
       },
       "entries": [
           {
@@ -1779,7 +1779,7 @@ const BUILTIN_PRESET_DEFINITIONS = {
           "topP": 0.93,
           "frequencyPenalty": 0,
           "presencePenalty": 0,
-          "maxTokens": 4096
+          "maxTokens": 8192
       },
       "entries": [
           {
@@ -1860,7 +1860,7 @@ export const BUILTIN_AVATAR_STUDIO_VIBE_DEFINITION = {
     "topP": 0.93,
     "frequencyPenalty": 0,
     "presencePenalty": 0,
-    "maxTokens": 4096
+    "maxTokens": 8192
   },
   "entries": [
     {

@@ -2036,7 +2036,7 @@ export function parseImageGenPromptOutput(rawText, { defaultTagType = 'image', d
       characters: [],
       baseAppearances: [],
       rawBlock: '',
-      error: '模型输出为空，未提取到生图提示词',
+      error: '模型输出为空，未提取到生图提示词（若使用思考模型，可在钱包为生图预设调低思维强度或检查上游拦截）',
     };
   }
 

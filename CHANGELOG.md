@@ -4,6 +4,19 @@
 
 ---
 
+## v0.7.2（2026-12-26）
+**设置页更新记录默认仅显示标题（点按展开详情）· 修复切换角色卡后 TikTok 直播间残留上一张卡画面的 Bug**
+
+### 新增
+- **设置页「版本与更新记录」默认折叠为紧凑标题视图**：进入设置页（以及点「查看历次更新」展开历史版本列表）时，每个版本卡片默认仅展示版本号、日期与一句话总标题摘要，轻点该卡片（`详情 ▾ / 收起 ▴`）即可按需展开或收起 `新增 / 修正` 详细条目，大幅缩短设置页首屏滚动距离。
+
+### 修正
+- **根治切换角色卡 / 新开聊天后打开 TikTok LIVE 仍残留上一张卡直播间与弹幕的跨卡串台 Bug**：
+  - 修复 `src/ui/live-ui.js` 中 `resetState()` 将 `renderedRoomsKey` / `renderedCommentKey` 重置为空字符串 `''` 且未清空 `refs.lobbyGrid` / `refs.comments` / `refs.scene` DOM 节点，导致切到新卡（`rooms = []`，序列化键同样为 `''`）时命中 `key === local.renderedRoomsKey` 早退、原封不动保留旧卡直播卡片的缺陷（现统一改为 `null` 哨兵并物理清空容器节点 + 绑定 `chatKey` 变更自检）。
+  - 补齐 `src/ui/phone-ui.js` 在 `chatChanged` 时对 `liveSubApp` 等全部子应用的 `resetState()` 调用，并在 `index.js` 的 `CHAT_CHANGED` 事件入口先执行 `cancelPendingMetadataSave()` 及后台请求跨卡守卫，彻底杜绝旧卡防抖保存或在途请求写串到新卡。
+
+---
+
 ## v0.7.1（2026-12-26）
 **全局生图统一拆分为「重Roll图（零大模型消耗）」与「重写提示词（换构图重画）」双模式**
 

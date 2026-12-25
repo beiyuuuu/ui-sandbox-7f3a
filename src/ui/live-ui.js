@@ -580,11 +580,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rankSheetOpen: false,
     moreMenuOpen: false,
     closeConfirmOpen: false,
-    renderedSceneIds: [],
-    renderedCommentKey: '',
-    lastLiveCommentsKey: '',
-    renderedRoomsKey: '',
-    lastRenderedRoomId: '',
+    renderedSceneIds: null,
+    renderedCommentKey: null,
+    lastLiveCommentsKey: null,
+    renderedRoomsKey: null,
+    lastRenderedRoomId: null,
+    lastChatKey: null,
     directionInputDirty: false,
     directionDraft: '',
     editingHandle: false,
@@ -1324,10 +1325,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.ephemeralContrib.clear();
     local.viewerDelta = 0;
     local.optimisticLikesDelta = 0;
-    local.renderedSceneIds = [];
-    local.renderedCommentKey = '';
-    local.lastLiveCommentsKey = '';
+    local.renderedSceneIds = null;
+    local.renderedCommentKey = null;
+    local.lastLiveCommentsKey = null;
     if (refs) {
+      refs.scene.replaceChildren();
+      refs.comments.replaceChildren();
       refs.giftBanners.replaceChildren();
       refs.hearts.replaceChildren();
       refs.fxStage.replaceChildren();
@@ -1464,10 +1467,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (!refs) return;
     const scenes = Array.isArray(live.scenes) ? live.scenes : [];
     const nextIds = scenes.map((s) => s.id);
+    const prevIds = Array.isArray(local.renderedSceneIds) ? local.renderedSceneIds : null;
 
     const isAppendOnly =
-      nextIds.length >= local.renderedSceneIds.length &&
-      local.renderedSceneIds.every((id, idx) => nextIds[idx] === id);
+      prevIds !== null &&
+      nextIds.length >= prevIds.length &&
+      prevIds.every((id, idx) => nextIds[idx] === id);
 
     if (scenes.length === 0) {
       local.renderedSceneIds = [];
@@ -1483,15 +1488,15 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       !box.clientHeight ||
       box.scrollHeight - (box.scrollTop || 0) - box.clientHeight < 140;
 
-    if (!isAppendOnly || local.renderedSceneIds.length === 0) {
+    if (!isAppendOnly || prevIds.length === 0) {
       refs.scene.replaceChildren();
       for (const sc of scenes) {
         const p = makeEl(doc, 'p', '', sc.text);
         p.dataset.sceneId = sc.id;
         refs.scene.appendChild(p);
       }
-    } else if (nextIds.length > local.renderedSceneIds.length) {
-      for (let i = local.renderedSceneIds.length; i < scenes.length; i += 1) {
+    } else if (nextIds.length > prevIds.length) {
+      for (let i = prevIds.length; i < scenes.length; i += 1) {
         const sc = scenes[i];
         const p = makeEl(doc, 'p', '', sc.text);
         p.dataset.sceneId = sc.id;
@@ -2499,11 +2504,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.rankSheetOpen = false;
     local.moreMenuOpen = false;
     local.closeConfirmOpen = false;
-    local.renderedSceneIds = [];
-    local.renderedCommentKey = '';
-    local.lastLiveCommentsKey = '';
-    local.renderedRoomsKey = '';
-    local.lastRenderedRoomId = '';
+    local.renderedSceneIds = null;
+    local.renderedCommentKey = null;
+    local.lastLiveCommentsKey = null;
+    local.renderedRoomsKey = null;
+    local.lastRenderedRoomId = null;
+    local.lastChatKey = null;
     local.directionInputDirty = false;
     local.directionDraft = '';
     local.editingHandle = false;
@@ -2548,6 +2554,13 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refs.lobbyHandleForm.hidden = true;
       refs.lobbyBrand.hidden = false;
       refs.hostPill.hidden = false;
+      refs.lobbyGrid.replaceChildren();
+      refs.scene.replaceChildren();
+      refs.comments.replaceChildren();
+      refs.rankRow.replaceChildren();
+      refs.rankList.replaceChildren();
+      refs.rankMe.replaceChildren();
+      refs.endedView.hidden = true;
       refs.giftBanners.replaceChildren();
       refs.hearts.replaceChildren();
       refs.fxStage.replaceChildren();
@@ -2577,6 +2590,15 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (!rootEl || rootEl.ownerDocument !== doc) {
       clearAllTimers();
       rootEl = buildShell(doc);
+    }
+    const incomingChatKey = Object.prototype.hasOwnProperty.call(lastVm, 'chatKey')
+      ? str(lastVm.chatKey)
+      : null;
+    if (incomingChatKey !== null && local.lastChatKey !== null && incomingChatKey !== local.lastChatKey) {
+      resetState();
+    }
+    if (incomingChatKey !== null) {
+      local.lastChatKey = incomingChatKey;
     }
     attachDocListeners(doc);
 

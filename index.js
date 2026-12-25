@@ -2176,6 +2176,7 @@ async function generateLiveFrameForCurrentScene({
   rerollImageOnly = false,
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
   const activeLivePlan = resolveActiveImagePlan(camCfg, 'live');
   const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
@@ -2327,6 +2328,10 @@ async function generateLiveFrameForCurrentScene({
     return { ok: false, error: '保存直播画面图片失败' };
   }
 
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+  }
+
   runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
     roomId: targetRoomId,
     sceneId: latestSceneId,
@@ -2378,6 +2383,7 @@ async function runSilentLiveUpdate({
   label = '正在续写直播间画面…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
@@ -2430,6 +2436,8 @@ async function runSilentLiveUpdate({
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     let extracted = extractLivePayload(rawText);
     if ((!extracted.found || !extracted.ok) && typeof rawText === 'string' && rawText.trim()) {
@@ -3206,6 +3214,7 @@ async function runSilentAiChat({
 
 async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
@@ -3249,6 +3258,8 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractLiveLobbyPayload(rawText);
     if (!extracted.found || !extracted.ok) {
@@ -5194,7 +5205,11 @@ function createUICallbacks() {
 
     onClearLiveFrame: ({ roomId = '' } = {}) => {
       const context = getHostContext();
-      runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+      if (getChatKey(getHostContext()) !== startChatKey) {
+    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+  }
+
+  runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
         roomId: roomId || runtimeState.chatState.apps.live?.activeRoomId || '',
         url: '',
       });
@@ -6569,7 +6584,11 @@ function createUICallbacks() {
             url: uploaded.url,
           });
         } else if (appId === 'live') {
-          runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+          if (getChatKey(getHostContext()) !== startChatKey) {
+    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+  }
+
+  runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
             roomId: payload.postId || runtimeState.chatState.apps.live?.activeRoomId || '',
             url: uploaded.url,
           });
@@ -7030,6 +7049,7 @@ function attachHostEvents(context) {
   };
 
   subscribe(eventTypes.CHAT_CHANGED, () => {
+    cancelPendingMetadataSave();
     const ctx = getHostContext();
     runtimeState.activeHostGenType = '';
     runtimeState.chatState = loadChatState(ctx);

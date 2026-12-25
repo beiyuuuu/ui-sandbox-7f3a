@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.1');
-@import url('./src/ui/facebook.css?v=0.7.1');
-@import url('./src/ui/live.css?v=0.7.1');
-@import url('./src/ui/x.css?v=0.7.1');
-@import url('./src/ui/wechat.css?v=0.7.1');
-@import url('./src/ui/contacts.css?v=0.7.1');
-@import url('./src/ui/ai.css?v=0.7.1');
-@import url('./src/ui/notes.css?v=0.7.1');
-@import url('./src/ui/camera.css?v=0.7.1');
-@import url('./src/ui/photos.css?v=0.7.1');
+@import url('./src/ui/reddit.css?v=0.7.2');
+@import url('./src/ui/facebook.css?v=0.7.2');
+@import url('./src/ui/live.css?v=0.7.2');
+@import url('./src/ui/x.css?v=0.7.2');
+@import url('./src/ui/wechat.css?v=0.7.2');
+@import url('./src/ui/contacts.css?v=0.7.2');
+@import url('./src/ui/ai.css?v=0.7.2');
+@import url('./src/ui/notes.css?v=0.7.2');
+@import url('./src/ui/camera.css?v=0.7.2');
+@import url('./src/ui/photos.css?v=0.7.2');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -7525,7 +7525,37 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 /* 4. 设置页 · 版本与更新记录卡片 */
 #st-cyber-phone-root .st-cp-changelog-card {
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-changelog-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-changelog-more {
+  flex-shrink: 0;
+  color: var(--st-cp-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+#st-cyber-phone-root .st-cp-changelog-toggle.is-open .st-cp-changelog-more {
+  color: #007AFF;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-changelog-toggle.is-open .st-cp-changelog-more {
+  color: #409CFF;
 }
 
 #st-cyber-phone-root .st-cp-changelog-head {

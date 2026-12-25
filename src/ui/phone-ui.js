@@ -1154,6 +1154,7 @@ export function createCyberPhoneUI(callbacks) {
     confirmDisable: false,
     confirmClearData: false,
     changelogShowAll: false,
+    changelogExpanded: new Set(),
     dataStatus: null,
     islandNote: null,
     islandSeq: 0,
@@ -4341,6 +4342,7 @@ export function createCyberPhoneUI(callbacks) {
   function buildLive() {
     const liveVm = {
       isOpen: vm.isOpen,
+      chatKey: vm.chatKey,
       charName: vm.charName,
       userName: vm.userName,
       isGenerating: vm.isGenerating,
@@ -11830,10 +11832,13 @@ export function createCyberPhoneUI(callbacks) {
 
     const rows = visibleReleases.map((rel, idx) => {
       const isLatest = idx === 0;
+      const verKey = str(rel.version);
+      const isExpanded = Boolean(ui.changelogExpanded && ui.changelogExpanded.has(verKey));
       const added = Array.isArray(rel.added) ? rel.added.filter(Boolean) : [];
       const fixed = Array.isArray(rel.fixed) ? rel.fixed.filter(Boolean) : [];
       const hasGroups = added.length > 0 || fixed.length > 0;
       const fallbackItems = !hasGroups && Array.isArray(rel.items) ? rel.items.filter(Boolean) : [];
+      const hasDetails = hasGroups || fallbackItems.length > 0;
 
       const renderGroup = (kindKey, label, lines) => (
         lines.length > 0
@@ -11845,27 +11850,49 @@ export function createCyberPhoneUI(callbacks) {
           : null
       );
 
-      return h('div', {
-        class: `st-cp-row st-cp-row--stack st-cp-changelog-card${isLatest ? ' is-latest' : ''}`,
-        'data-cp-version': str(rel.version),
+      const toggleCard = () => {
+        if (!hasDetails) return;
+        if (!ui.changelogExpanded) ui.changelogExpanded = new Set();
+        if (ui.changelogExpanded.has(verKey)) ui.changelogExpanded.delete(verKey);
+        else ui.changelogExpanded.add(verKey);
+        paint(true);
+      };
+
+      const summaryBtn = h('button', {
+        type: 'button',
+        class: `st-cp-changelog-toggle${isExpanded ? ' is-open' : ''}`,
+        'aria-expanded': isExpanded ? 'true' : 'false',
+        'data-cp-focus': `set-changelog-ver-${verKey}`,
+        onclick: toggleCard,
       },
       h('div', { class: 'st-cp-changelog-head' },
         h('div', { class: 'st-cp-changelog-badges' },
           h('span', {
             class: `st-cp-changelog-ver${isLatest ? ' is-latest' : ''}`,
-            text: `v${str(rel.version)}`,
+            text: `v${verKey}`,
           }),
-          isLatest ? h('span', { class: 'st-cp-changelog-tag', text: '当前版本' }) : null),
-        rel.date ? h('span', { class: 'st-cp-changelog-date', text: str(rel.date) }) : null),
-      rel.title ? h('div', { class: 'st-cp-changelog-title', text: str(rel.title) }) : null,
-      hasGroups
-        ? h('div', { class: 'st-cp-changelog-groups' },
-          renderGroup('added', '新增', added),
-          renderGroup('fixed', '修正', fixed))
-        : (fallbackItems.length > 0
-          ? h('ul', { class: 'st-cp-changelog-list' },
-            ...fallbackItems.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) })))
-          : null));
+          isLatest ? h('span', { class: 'st-cp-changelog-tag', text: '当前版本' }) : null,
+          rel.date ? h('span', { class: 'st-cp-changelog-date', text: str(rel.date) }) : null),
+        hasDetails
+          ? h('span', { class: 'st-cp-changelog-more', text: isExpanded ? '收起 ▴' : '详情 ▾' })
+          : null),
+      rel.title ? h('div', { class: 'st-cp-changelog-title', text: str(rel.title) }) : null);
+
+      return h('div', {
+        class: `st-cp-row st-cp-row--stack st-cp-changelog-card${isLatest ? ' is-latest' : ''}${isExpanded ? ' is-expanded' : ''}`,
+        'data-cp-version': verKey,
+      },
+      summaryBtn,
+      isExpanded
+        ? (hasGroups
+          ? h('div', { class: 'st-cp-changelog-groups' },
+            renderGroup('added', '新增', added),
+            renderGroup('fixed', '修正', fixed))
+          : (fallbackItems.length > 0
+            ? h('ul', { class: 'st-cp-changelog-list' },
+              ...fallbackItems.map((line) => h('li', { class: 'st-cp-changelog-item', text: str(line) })))
+            : null))
+        : null);
     });
 
     if (history.length > 1) {
@@ -12326,7 +12353,19 @@ export function createCyberPhoneUI(callbacks) {
       ui.topicFilter = '';
       ui.personFilter = null;
       ui.relationEditing = '';
-      facebookSubApp.resetState();
+      ui.mediaLightbox = null;
+      ui.shareSheet = null;
+      ui.imSelectMode = false;
+      ui.imSelectedIds.clear();
+      ui.imActionBubble = null;
+      try { redditSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { facebookSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { xSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { wechatSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { contactsSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { aiSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { notesSubApp.resetState(); } catch (_) { /* ignore */ }
     }
     const nextAiSig = computeAiStreamSig(vm);
     const forceAiPaint =

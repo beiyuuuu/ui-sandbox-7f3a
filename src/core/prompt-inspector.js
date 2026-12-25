@@ -87,7 +87,8 @@ export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
       { id: 'send_photo', label: '发照片等点评', desc: '点 + 发照片卡片后触发对方点评照片的提示词（仅传画面描述，绝不拼 base64）' },
       { id: 'facetime', label: '发起 FaceTime', desc: '点击 FaceTime 按钮时发出的提示词' },
       { id: 'generate_profile', label: '生成线上人物档案', desc: '首次通讯或重新生成该联系人线上人物档案时的提示词（走信息·档案预设）' },
-      { id: 'summarize_memory', label: '总结内部长期记忆', desc: '对该联系人执行增量/手动记忆总结时的提示词（走信息·总结预设）' },
+      { id: 'summarize_memory', label: '总结单聊内部记忆', desc: '对一对一联系人执行增量/手动记忆总结时的提示词（走信息·总结预设）' },
+      { id: 'summarize_group_memory', label: '总结群聊内部记忆', desc: '对多人群聊执行增量/手动记忆总结时的提示词（走信息·群总结预设）' },
     ],
   },
   {
@@ -277,13 +278,16 @@ export function inspectActionPrompt({
   const isAiUserAction = resolvedAppId === 'ai' && resolvedActionId === 'chat_user';
   const isImProfileAction = resolvedAppId === 'imessage' && resolvedActionId === 'generate_profile';
   const isImMemoryAction = resolvedAppId === 'imessage' && resolvedActionId === 'summarize_memory';
+  const isImGroupMemoryAction = resolvedAppId === 'imessage' && resolvedActionId === 'summarize_group_memory';
   const isNotesDigestAction = resolvedAppId === 'notes';
   const isMediaTaggerAction = resolvedAppId === 'camera' && resolvedActionId === 'media_tagger';
   const isAvatarStudioAction = resolvedAppId === 'camera' && resolvedActionId === 'avatar_studio';
   const presetScopeId = resolvedAppId === 'ai'
     ? (isAiDossierAction ? 'ai_dossier' : (isAiUserAction ? 'ai_user' : 'ai_meta'))
     : resolvedAppId === 'imessage'
-      ? (isImProfileAction ? 'imessage_profile' : (isImMemoryAction ? 'imessage_memory' : 'imessage'))
+      ? (isImProfileAction
+          ? 'imessage_profile'
+          : (isImGroupMemoryAction ? 'imessage_group_memory' : (isImMemoryAction ? 'imessage_memory' : 'imessage')))
       : (isNotesDigestAction
           ? 'notes_digest'
           : (isMediaTaggerAction ? 'media_tagger' : (isAvatarStudioAction ? 'avatar_studio' : resolvedAppId)));
@@ -341,31 +345,96 @@ export function inspectActionPrompt({
   let isolatedDirCardText = '';
   if (resolvedAppId === 'imessage') {
     const imState = apps.imessage || {};
-    isolatedImContact = findIMessageContact(imState, {
-      contactId: imState.activeContactId || '',
-      contactName: imState.activeContact || imState.contacts?.[0]?.name || charName,
-    }) || imState.contacts?.[0] || null;
+    const contactsArr = Array.isArray(imState.contacts) ? imState.contacts : [];
+    if (isImGroupMemoryAction) {
+      const existingGroup = contactsArr.find((c) => c && c.isGroup);
+      isolatedImContact = existingGroup || {
+        id: 'im_preview_group',
+        name: `${charName}、好友小群`,
+        isGroup: true,
+        members: [charName, '同行挚友'],
+        profile: { status: 'ready', content: '日常闲聊与约饭吃瓜小群', revisionPrompt: '', version: 1, updatedAt: 0 },
+        memory: { relationshipStatus: '', openMatters: [], longTermEntries: [], lastSummarizedMsgId: '', lastSummarizedCount: 0, updatedAt: 0 },
+        messages: [
+          { id: 'img_m1', sender: charName, side: 'other', time: 'Today 21:10', original: '刚下戏，群里有人还没睡吗？', translation: '', pending: false },
+          { id: 'img_m2', sender: '同行挚友', side: 'other', time: 'Today 21:12', original: `[引用｜${charName}｜刚下戏，群里有人还没睡吗？] 我在！宵夜走起？`, translation: '', pending: false },
+        ],
+      };
+    } else if (isImMemoryAction || isImProfileAction) {
+      const activeHit = findIMessageContact(imState, {
+        contactId: imState.activeContactId || '',
+        contactName: imState.activeContact || contactsArr[0]?.name || charName,
+      });
+      isolatedImContact = (activeHit && !activeHit.isGroup)
+        ? activeHit
+        : (contactsArr.find((c) => c && !c.isGroup) || activeHit || null);
+    } else {
+      isolatedImContact = findIMessageContact(imState, {
+        contactId: imState.activeContactId || '',
+        contactName: imState.activeContact || contactsArr[0]?.name || charName,
+      }) || contactsArr[0] || null;
+    }
+    const isPreviewGroup = Boolean(
+      isolatedImContact?.isGroup
+      || (Array.isArray(isolatedImContact?.members) && isolatedImContact.members.length >= 2)
+    );
+    const previewMembers = isPreviewGroup
+      ? (Array.isArray(isolatedImContact?.members) ? isolatedImContact.members.filter(Boolean) : [])
+      : [];
     isolatedImName = isolatedImContact?.name || imState.activeContact || charName;
     const dirItems = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
-    const matchedDir = dirItems.find(
-      (it) => it && (
-        (isolatedImContact?.directoryContactId && it.id === isolatedImContact.directoryContactId)
-        || String(it.name || '').toLowerCase() === String(isolatedImName || '').toLowerCase()
-      )
-    ) || null;
+    const matchedDir = !isPreviewGroup
+      ? (dirItems.find(
+          (it) => it && (
+            (isolatedImContact?.directoryContactId && it.id === isolatedImContact.directoryContactId)
+            || String(it.name || '').toLowerCase() === String(isolatedImName || '').toLowerCase()
+          )
+        ) || null)
+      : null;
     isolatedImDir = matchedDir;
-    isolatedDirCardText = formatIMessageDirectoryCard(matchedDir);
+    isolatedDirCardText = isPreviewGroup
+      ? previewMembers
+          .map((mName) => {
+            const dHit = dirItems.find((it) => it && String(it.name || '').trim().toLowerCase() === String(mName).trim().toLowerCase());
+            const txt = formatIMessageDirectoryCard(dHit);
+            return txt ? `--- 群成员：${mName} ---\n${txt}` : '';
+          })
+          .filter(Boolean)
+          .join('\n\n')
+      : formatIMessageDirectoryCard(matchedDir);
     const committedMsgs = Array.isArray(isolatedImContact?.messages)
       ? isolatedImContact.messages.filter((m) => m && !m.pending)
       : [];
     const unsummarizedInfo = getIMessageUnsummarizedMessages(isolatedImContact);
+    let previewProfileText = '';
+    if (isImProfileAction) {
+      previewProfileText = String(isolatedImContact?.profile?.content || '').trim();
+    } else if (isPreviewGroup) {
+      const pChunks = [
+        `【当前为多人 iMessage 群聊：「${isolatedImName}」｜群内全部 NPC 成员：${previewMembers.join('、')}（外加手机主人 ${userName}）】`,
+      ];
+      if (isolatedImContact?.profile?.content) {
+        pChunks.push(`【本群定位与群内氛围设定】\n${String(isolatedImContact.profile.content).trim()}`);
+      }
+      for (const mName of previewMembers) {
+        const singleConv = contactsArr.find((c) => c && !c.isGroup && String(c.name || '').trim().toLowerCase() === String(mName).trim().toLowerCase());
+        const sTxt = String(singleConv?.profile?.content || '').trim();
+        if (sTxt) pChunks.push(`【群成员「${mName}」线上打字声纹档案参考】\n${sTxt.slice(0, 1800)}`);
+      }
+      previewProfileText = pChunks.join('\n\n');
+    } else {
+      previewProfileText = formatIMessageContactProfileForPrompt(isolatedImContact?.profile, isolatedImName);
+    }
     imessageContext = {
       contactId: isolatedImContact?.id || '',
       contactName: isolatedImName,
+      isGroup: isPreviewGroup,
+      groupMembers: previewMembers,
+      groupMembersText: isPreviewGroup && previewMembers.length > 0
+        ? `${previewMembers.join('、')}（外加手机主人 ${userName}）`
+        : '',
       directoryCardText: isolatedDirCardText,
-      profileText: isImProfileAction
-        ? String(isolatedImContact?.profile?.content || '').trim()
-        : formatIMessageContactProfileForPrompt(isolatedImContact?.profile, isolatedImName),
+      profileText: previewProfileText,
       profileRevisionText: String(isolatedImContact?.profile?.revisionPrompt || '').trim(),
       memoryFullText: formatIMessageContactMemoryForPrompt(isolatedImContact?.memory, isolatedImName),
       relationshipText: formatIMessageRelationshipForPrompt(isolatedImContact?.memory),
@@ -375,16 +444,19 @@ export function inspectActionPrompt({
         userName,
         contactName: isolatedImName,
         limit: imCfg.contextMessageCount,
+        isGroup: isPreviewGroup,
       }),
       getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(committedMsgs, {
         userName,
         contactName: isolatedImName,
         limit: overrideLimit || imCfg.contextMessageCount,
+        isGroup: isPreviewGroup,
       }),
       unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
         userName,
         contactName: isolatedImName,
         limit: 200,
+        isGroup: isPreviewGroup,
       }),
       summaryFocusText: '',
     };
@@ -601,10 +673,12 @@ export function inspectActionPrompt({
         suppressRevisionInBase: Boolean(slotInfo.usesImProfileRevisionSlot),
         suppressRecentInBase: Boolean(slotInfo.usesImRecentMessagesSlot),
       });
-    } else if (isImMemoryAction) {
+    } else if (isImMemoryAction || isImGroupMemoryAction) {
       baseOrderedPrompts = buildStandaloneIMessageMemoryPrompt({
         userName,
         contactName: isolatedImName,
+        isGroup: Boolean(imessageContext?.isGroup),
+        groupMembers: imessageContext?.groupMembers || [],
         unsummarizedText: imessageContext?.unsummarizedMessagesText || '',
         existingMemoryText: imessageContext?.memoryFullText || '',
         summaryFocus: imessageContext?.summaryFocusText || '',

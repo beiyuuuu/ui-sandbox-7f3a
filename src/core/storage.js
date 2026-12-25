@@ -154,6 +154,7 @@ const VALID_PRESET_OVERRIDE_SCOPES = new Set([
   'imessage',
   'imessage_profile',
   'imessage_memory',
+  'imessage_group_memory',
   'facebook',
   'forum',
   'live',

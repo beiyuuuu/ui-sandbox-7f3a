@@ -7016,8 +7016,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   background: rgba(10, 132, 255, 0.15);
 }
 
-#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable > .st-cp-imapp-bubble-col {
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable > .st-cp-imapp-bubble-col,
+#st-cyber-phone-root .st-cp-imapp-bubble-row.is-selectable > .st-cp-imapp-group-other-wrap {
   flex: 1 1 auto;
+  min-width: 0;
   pointer-events: none;
 }
 
@@ -7786,19 +7788,22 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   overflow: hidden;
 }
 
-/* iOS iMessage Dual Floating Popover (`引用 | 多选`) */
-#st-cyber-phone-root .st-cp-imapp-bubble-col {
+/* iOS iMessage Dual Floating Popover (`多选 | 引用`) */
+#st-cyber-phone-root .st-cp-imapp-bubble-col,
+#st-cyber-phone-root .st-cp-imapp-bubble-anchor {
   position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
 }
 
-#st-cyber-phone-root .st-cp-imapp-bubble-col.me {
+#st-cyber-phone-root .st-cp-imapp-bubble-col.me,
+#st-cyber-phone-root .st-cp-imapp-bubble-anchor.me {
   align-items: flex-end;
 }
 
-#st-cyber-phone-root .st-cp-imapp-bubble-col.other {
+#st-cyber-phone-root .st-cp-imapp-bubble-col.other,
+#st-cyber-phone-root .st-cp-imapp-bubble-anchor.other {
   align-items: flex-start;
 }
 

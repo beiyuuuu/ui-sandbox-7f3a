@@ -88,6 +88,7 @@ export function createCyberPhoneUI(callbacks) {
     ['imessage', '信息·聊天'],
     ['imessage_profile', '信息·档案'],
     ['imessage_memory', '信息·总结'],
+    ['imessage_group_memory', '信息·群总结'],
     ['facebook', 'Facebook'],
     ['forum', 'Reddit'],
     ['live', 'TikTok'],
@@ -7325,16 +7326,26 @@ export function createCyberPhoneUI(callbacks) {
       });
       focusInp.addEventListener('input', () => { ui.imMemorySummaryFocus = focusInp.value; });
 
+      const memPresetLabel = isGroup ? '信息·群总结' : '信息·总结';
+      const memPresetScopeId = isGroup ? 'imessage_group_memory' : 'imessage_memory';
       const summaryGroup = h('section', { class: 'st-cp-group' },
-        h('div', { class: 'st-cp-group__title', text: '增量记忆总结（走「信息·总结」预设）' }),
+        h('div', { class: 'st-cp-group__title', text: `增量记忆总结（走「${memPresetLabel}」预设）` }),
         h('div', { class: 'st-cp-group__body' }, [
           h('div', { class: 'st-cp-row st-cp-row--stack' },
             h('span', {
               class: 'st-cp-row__desc',
-              text: `当前共保存 ${committedCount} 条私聊消息，其中新增待总结 ${unsummarizedCount} 条（${imCfg.autoSummaryEnabled ? `满 ${imCfg.autoSummaryThreshold} 条自动触发增量总结` : '自动总结已关闭'}）。`,
+              text: `当前共保存 ${committedCount} 条${isGroup ? '群聊' : '私聊'}消息，其中新增待总结 ${unsummarizedCount} 条（${imCfg.autoSummaryEnabled ? `满 ${imCfg.autoSummaryThreshold} 条自动触发增量总结` : '自动总结已关闭'}）。`,
             }),
             focusInp,
             h('div', { class: 'st-cp-row__btns' },
+              h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                onclick: () => {
+                  ui.walletPresetScopeId = memPresetScopeId;
+                  switchScreen('wallet');
+                },
+              }, `去钱包指定${isGroup ? '群总结' : '总结'}专属模型`),
               h('button', {
                 type: 'button',
                 class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
@@ -7360,13 +7371,15 @@ export function createCyberPhoneUI(callbacks) {
               }, busy ? '总结中…' : `立即增量总结 (${unsummarizedCount})`))),
         ]));
 
-      // 2. Relationship Status
+      // 2. Relationship Status / Group Vibe
       const relRows = [];
       if (ui.imRelationshipEditing) {
         const relTa = h('textarea', {
           class: 'st-cp-textarea',
           rows: '3',
-          placeholder: '描述双方当前的线上线下关系温度、默契或张力…',
+          placeholder: isGroup
+            ? '描述本群当前的整体活跃气氛、成员关系张力与对你的群内态度格局…'
+            : '描述双方当前的线上线下关系温度、默契或张力…',
           'data-cp-focus': 'im-rel-input',
         });
         relTa.value = ui.imRelationshipDraft;
@@ -7391,7 +7404,7 @@ export function createCyberPhoneUI(callbacks) {
       } else {
         relRows.push(h('div', { class: 'st-cp-row st-cp-row--stack' },
           h('div', { class: 'st-cp-im-detail-cardhead' },
-            h('span', { class: 'st-cp-row__label', text: '双方当前关系状态' }),
+            h('span', { class: 'st-cp-row__label', text: isGroup ? '本群当前氛围与关系格局' : '双方当前关系状态' }),
             h('button', {
               type: 'button',
               class: 'st-cp-chip',
@@ -8082,10 +8095,24 @@ export function createCyberPhoneUI(callbacks) {
     const isGroup = Boolean(contact.isGroup);
     const groupMembers = isGroup ? arr(contact.members) : [];
 
-    const openBubbleActionMenu = (cleanId) => {
+    const openBubbleActionMenu = (cleanId, anchorNode = null) => {
+      let flipBelow = false;
+      try {
+        if (anchorNode && typeof anchorNode.getBoundingClientRect === 'function') {
+          const anchorEl = (typeof anchorNode.querySelector === 'function' && anchorNode.querySelector('.st-cp-imapp-bubble-anchor')) || anchorNode;
+          const scrollerEl = typeof anchorEl.closest === 'function' ? anchorEl.closest('.st-cp-imapp-message-list') : null;
+          const aRect = anchorEl.getBoundingClientRect();
+          const sRect = scrollerEl && typeof scrollerEl.getBoundingClientRect === 'function'
+            ? scrollerEl.getBoundingClientRect()
+            : null;
+          if (aRect && sRect && (aRect.top - sRect.top) < 54) {
+            flipBelow = true;
+          }
+        }
+      } catch (_) { /* ignore */ }
       ui.imSuppressClickUntil = Date.now() + 450;
       ui.imSuppressClickRowId = cleanId;
-      ui.imActionBubble = { contactName, msgId: cleanId };
+      ui.imActionBubble = { contactName, msgId: cleanId, flipBelow };
       try {
         if (win && win.navigator && typeof win.navigator.vibrate === 'function') {
           win.navigator.vibrate(10);
@@ -8108,20 +8135,12 @@ export function createCyberPhoneUI(callbacks) {
       ));
     };
 
-    const isQuoteGestureBlocked = (targetEl) => {
-      if (!targetEl || typeof targetEl.closest !== 'function') return false;
-      return Boolean(targetEl.closest('.st-cp-imapp-photo-card, .st-cp-imapp-share-card'));
-    };
-
     const attachIMessageLongPress = (rowEl, msgObj, { allowQuote = true } = {}) => {
       const cleanId = str(msgObj && msgObj.id).trim();
       if (!rowEl || !cleanId) return rowEl;
       let pressTimer = 0;
       let startX = 0;
       let startY = 0;
-      let lastTapAt = 0;
-      let lastTapX = 0;
-      let lastTapY = 0;
       const clearPress = () => {
         if (pressTimer && win) {
           win.clearTimeout(pressTimer);
@@ -8134,7 +8153,7 @@ export function createCyberPhoneUI(callbacks) {
           enterMultiSelectWith(cleanId);
           return;
         }
-        openBubbleActionMenu(cleanId);
+        openBubbleActionMenu(cleanId, rowEl);
       };
 
       rowEl.addEventListener('touchstart', (e) => {
@@ -8156,22 +8175,7 @@ export function createCyberPhoneUI(callbacks) {
         }
       }, { passive: true });
 
-      rowEl.addEventListener('touchend', (e) => {
-        const hadTimer = Boolean(pressTimer);
-        clearPress();
-        if (!allowQuote || ui.imSelectMode || !hadTimer || isInteractiveSubControl(e.target) || isQuoteGestureBlocked(e.target)) return;
-        const now = Date.now();
-        if (now - lastTapAt <= 290 && Math.abs(startX - lastTapX) <= 26 && Math.abs(startY - lastTapY) <= 26) {
-          lastTapAt = 0;
-          ui.imSuppressClickUntil = now + 360;
-          ui.imSuppressClickRowId = cleanId;
-          activateIMessageQuote(contactName, msgObj, contact);
-        } else {
-          lastTapAt = now;
-          lastTapX = startX;
-          lastTapY = startY;
-        }
-      }, { passive: true });
+      rowEl.addEventListener('touchend', clearPress, { passive: true });
       rowEl.addEventListener('touchcancel', clearPress, { passive: true });
 
       rowEl.addEventListener('mousedown', (e) => {
@@ -8190,20 +8194,12 @@ export function createCyberPhoneUI(callbacks) {
       rowEl.addEventListener('mouseup', clearPress);
       rowEl.addEventListener('mouseleave', clearPress);
 
-      rowEl.addEventListener('dblclick', (e) => {
-        if (!allowQuote || ui.imSelectMode || isInteractiveSubControl(e.target) || isQuoteGestureBlocked(e.target)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        clearPress();
-        activateIMessageQuote(contactName, msgObj, contact);
-      });
-
       rowEl.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
         clearPress();
         if (!ui.imSelectMode) {
-          if (allowQuote) openBubbleActionMenu(cleanId);
+          if (allowQuote) openBubbleActionMenu(cleanId, rowEl);
           else enterMultiSelectWith(cleanId);
         } else {
           if (ui.imSelectedIds.has(cleanId)) ui.imSelectedIds.delete(cleanId);
@@ -8245,23 +8241,13 @@ export function createCyberPhoneUI(callbacks) {
       ) {
         return null;
       }
+      const showBelow = Boolean(isFirstMsg || ui.imActionBubble.flipBelow);
       return h('div', {
-        class: `st-cp-imapp-popmenu ${sideCls}${isFirstMsg ? ' is-below' : ''}`,
+        class: `st-cp-imapp-popmenu ${sideCls}${showBelow ? ' is-below' : ''}`,
         role: 'menu',
-        'aria-label': '消息快捷操作',
+        'aria-label': '消息操作：多选删除或引用回复',
         onclick: (e) => e.stopPropagation(),
       },
-      h('button', {
-        type: 'button',
-        role: 'menuitem',
-        class: 'st-cp-imapp-popmenu__btn',
-        'data-cp-focus': `im-pop-quote:${msgObj.id}`,
-        onclick: (e) => {
-          e.stopPropagation();
-          activateIMessageQuote(contactName, msgObj, contact);
-        },
-      }, icon('replyturn'), h('span', { text: '引用' })),
-      h('span', { class: 'st-cp-imapp-popmenu__sep', 'aria-hidden': 'true' }),
       h('button', {
         type: 'button',
         role: 'menuitem',
@@ -8271,7 +8257,18 @@ export function createCyberPhoneUI(callbacks) {
           e.stopPropagation();
           enterMultiSelectWith(msgObj.id);
         },
-      }, icon('checklist'), h('span', { text: '多选' })));
+      }, icon('checklist'), h('span', { text: '多选' })),
+      h('span', { class: 'st-cp-imapp-popmenu__sep', 'aria-hidden': 'true' }),
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        class: 'st-cp-imapp-popmenu__btn',
+        'data-cp-focus': `im-pop-quote:${msgObj.id}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          activateIMessageQuote(contactName, msgObj, contact);
+        },
+      }, icon('replyturn'), h('span', { text: '引用' })));
     };
 
     const jumpToQuotedMessage = (quoteObj) => {
@@ -8670,8 +8667,11 @@ export function createCyberPhoneUI(callbacks) {
         const showGroupSenderName = isGroup && m.side === 'other' && !continuous;
         const showGroupSenderAvatar = isGroup && m.side === 'other';
 
-        const bubbleBodyCol = h('div', { class: `st-cp-imapp-bubble-col ${m.side}` },
+        const bubbleAnchor = h('div', { class: `st-cp-imapp-bubble-anchor ${m.side}` },
           renderBubbleDualPopover(m, m.side, i === 0),
+          contentNode);
+
+        const bubbleBodyCol = h('div', { class: `st-cp-imapp-bubble-col ${m.side}` },
           showGroupSenderName
             ? h('button', {
                 type: 'button',
@@ -8689,7 +8689,7 @@ export function createCyberPhoneUI(callbacks) {
               }, senderDisplay)
             : null,
           renderConnectedQuoteRef(m.quote, m.side),
-          contentNode,
+          bubbleAnchor,
           m.translation ? h('button', {
             type: 'button',
             class: 'st-cp-imapp-chat-translation',
@@ -8725,7 +8725,7 @@ export function createCyberPhoneUI(callbacks) {
         const row = h('div', {
           class: `st-cp-imapp-bubble-row ${m.side}${isGroup ? ' is-group-msg' : ''}${continuous ? ' continuous' : ''}${isSelectMode ? ' is-selectable' : ''}${isRowSelected ? ' is-selected' : ''}${isMenuOpenOnRow ? ' is-menu-open' : ''}${isFlashing ? ' is-flash-target' : ''}`,
           'data-msg-id': m.id || null,
-          title: isSelectMode ? '点击勾选或取消勾选' : '双击直接引用回复 · 长按（或右键）弹出「引用 / 多选」',
+          title: isSelectMode ? '点击勾选或取消勾选' : '长按（或右键）弹出「多选 / 引用」',
         },
           isSelectMode
             ? h('span', {

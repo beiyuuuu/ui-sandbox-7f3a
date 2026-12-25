@@ -7,6 +7,7 @@ export const PRESET_SCOPE_IDS = [
   'imessage',
   'imessage_profile',
   'imessage_memory',
+  'imessage_group_memory',
   'facebook',
   'forum',
   'live',
@@ -33,6 +34,7 @@ const PROTOCOL_ANCHOR_TAGS = {
   imessage: '<imessage-app>...</imessage-app>',
   imessage_profile: '<imessage_contact_profile>...</imessage_contact_profile>',
   imessage_memory: '<imessage_memory_update>...</imessage_memory_update>',
+  imessage_group_memory: '<imessage_memory_update>...</imessage_memory_update>',
   forum: '<reddit_home>...</reddit_home> 或 <reddit_post>...</reddit_post>',
   facebook: '<facebook>...</facebook>',
   live: '<live-room>...</live-room>',
@@ -912,6 +914,7 @@ const IM_UNSUMMARIZED_SLOT_RE = /\{\{\s*cp_im_unsummarized_messages\s*\}\}/gi;
 const IM_DIRECTORY_CARD_SLOT_RE = /\{\{\s*cp_im_directory_card\s*\}\}/gi;
 const IM_SUMMARY_FOCUS_SLOT_RE = /\{\{\s*cp_im_summary_focus\s*\}\}/gi;
 const IM_CONTACT_NAME_SLOT_RE = /\{\{\s*cp_im_contact_name\s*\}\}/gi;
+const IM_GROUP_MEMBERS_SLOT_RE = /\{\{\s*cp_im_group_members\s*\}\}/gi;
 const NOTES_DELTA_SLOT_RE = /\{\{\s*cp_notes_delta\s*\}\}/gi;
 const NOTES_FLOOR_SPAN_SLOT_RE = /\{\{\s*cp_notes_floor_span\s*\}\}/gi;
 const NOTES_FOCUS_SLOT_RE = /\{\{\s*cp_notes_focus\s*\}\}/gi;
@@ -1068,6 +1071,10 @@ export function inspectPresetSlots(presetsState, appId) {
     IM_CONTACT_NAME_SLOT_RE.lastIndex = 0;
     if (IM_CONTACT_NAME_SLOT_RE.test(txt)) {
       slotSet.add('{{cp_im_contact_name}}');
+    }
+    IM_GROUP_MEMBERS_SLOT_RE.lastIndex = 0;
+    if (IM_GROUP_MEMBERS_SLOT_RE.test(txt)) {
+      slotSet.add('{{cp_im_group_members}}');
     }
     NOTES_DELTA_SLOT_RE.lastIndex = 0;
     if (NOTES_DELTA_SLOT_RE.test(txt)) {
@@ -1380,6 +1387,11 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     record(normalizeSlotBadge(m), val);
     return val;
   });
+  out = out.replace(/\{\{\s*cp_im_group_members\s*\}\}/gi, (m) => {
+    const val = imSnap.groupMembersText || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
   out = out.replace(/\{\{\s*cp_im_directory_card\s*\}\}/gi, (m) => {
     const val = imSnap.directoryCardText || '';
     record(normalizeSlotBadge(m), val);
@@ -1673,6 +1685,7 @@ export function applyOnlinePresetToOrderedPrompts(
     imessage: /<imessage-app>/i,
     imessage_profile: /<imessage[-_]?contact[-_]?profile>/i,
     imessage_memory: /<imessage[-_]?memory[-_]?update>/i,
+    imessage_group_memory: /<imessage[-_]?memory[-_]?update>/i,
     forum: /<reddit_(?:home|post)>/i,
     facebook: /<facebook>/i,
     live: /<live[-_]?(?:room|lobby|stream)>/i,

@@ -700,7 +700,7 @@ async function prepareAppPromptContext(
   const isAiUserScope = appId === 'ai_user';
   const wbAppId = (appId === 'ai_user' || appId === 'ai_meta' || appId === 'ai_dossier')
     ? 'ai'
-    : ((appId === 'imessage_profile' || appId === 'imessage_memory')
+    : ((appId === 'imessage_profile' || appId === 'imessage_memory' || appId === 'imessage_group_memory')
         ? 'imessage'
         : (appId === 'notes_digest'
             ? 'notes'
@@ -1485,6 +1485,9 @@ function buildIsolatedIMessageSnapshotContext(
     contactName: resolvedName,
     isGroup,
     groupMembers,
+    groupMembersText: isGroup && groupMembers.length > 0
+      ? `${groupMembers.join('、')}（外加手机主人 ${userName}）`
+      : '',
     directoryCardText,
     profileText: compiledProfileText,
     profileRevisionText: String(revisionPrompt || '').trim(),
@@ -1622,9 +1625,10 @@ async function summarizeIMessageContactMemoryInternal({
     return { applied: false, reason: 'no_unsummarized' };
   }
 
-  const ctxPack = await prepareAppPromptContext('imessage_memory', context, {
+  const memoryScopeId = iso.isGroup ? 'imessage_group_memory' : 'imessage_memory';
+  const ctxPack = await prepareAppPromptContext(memoryScopeId, context, {
     includeContactsByDefault: false,
-    extraActionText: iso.resolvedName,
+    extraActionText: [iso.resolvedName, ...(iso.isGroup ? iso.groupMembers : [])].filter(Boolean).join('\n'),
     imessageContext: iso.imessageContext,
   });
 
@@ -1644,9 +1648,9 @@ async function summarizeIMessageContactMemoryInternal({
 
   const presetApplied = ctxPack.finalizePrompts(basePrompts);
   recordPromptTrace({
-    appId: 'imessage_memory',
-    label: runtimeState.generatingLabel || `总结 ${iso.resolvedName} 私聊记忆`,
-    routeSummary: describePresetApiConfig(runtimeState.prefs, 'imessage_memory'),
+    appId: memoryScopeId,
+    label: runtimeState.generatingLabel || (iso.isGroup ? `总结群聊「${iso.resolvedName}」内部记忆` : `总结 ${iso.resolvedName} 私聊记忆`),
+    routeSummary: describePresetApiConfig(runtimeState.prefs, memoryScopeId),
     orderedPrompts: presetApplied.orderedPrompts,
   });
 
@@ -1656,7 +1660,7 @@ async function summarizeIMessageContactMemoryInternal({
 
   const rawText = await runBackgroundGeneration({
     orderedPrompts: presetApplied.orderedPrompts,
-    apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage_memory'),
+    apiConfig: resolvePresetApiConfig(runtimeState.prefs, memoryScopeId),
     sampling,
     context,
     tavernHelper: globalThis.TavernHelper,
@@ -1819,7 +1823,9 @@ async function runSilentIMessageUpdate({
     if (afterContact && iso.imCfg.autoSummaryEnabled !== false) {
       const unsummarized = getIMessageUnsummarizedMessages(afterContact);
       if (unsummarized.unsummarizedMessages.length >= iso.imCfg.autoSummaryThreshold) {
-        runtimeState.generatingLabel = `正在自动总结与 ${afterContact.name} 的私聊记忆…`;
+        runtimeState.generatingLabel = afterContact.isGroup
+          ? `正在自动总结群聊「${afterContact.name}」的内部记忆…`
+          : `正在自动总结与 ${afterContact.name} 的私聊记忆…`;
         renderAll();
         try {
           await summarizeIMessageContactMemoryInternal({

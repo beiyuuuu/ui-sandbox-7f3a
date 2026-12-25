@@ -117,6 +117,7 @@ export const SCHEMA_VERSION = 1;
 const VALID_THEMES = new Set(['day', 'night']);
 const VALID_LANGUAGES = new Set(['zh', 'en']);
 const VALID_SHELL_MODES = new Set(['auto', 'floating', 'fullscreen']);
+const VALID_ORB_STYLES = new Set(['auto', 'tab', 'bar', 'classic']);
 const VALID_SCOPES = new Set(['per_character', 'all']);
 const VALID_REFRESH_TRIGGER_MODES = new Set(['manual_only', 'auto_on_post']);
 const VALID_API_MODES = new Set(['main', 'custom_model']);
@@ -201,6 +202,7 @@ export function createDefaultPrefs() {
     theme: 'day',
     defaultLanguage: 'zh',
     shellMode: 'auto',
+    orbStyle: 'auto',
     orbPosition: { side: 'right', topRatio: 0.72 },
     enabledScope: 'per_character',
     enabledCharacters: {},
@@ -407,6 +409,7 @@ export function sanitizePrefs(raw) {
     theme: VALID_THEMES.has(raw.theme) ? raw.theme : defaults.theme,
     defaultLanguage: VALID_LANGUAGES.has(raw.defaultLanguage) ? raw.defaultLanguage : defaults.defaultLanguage,
     shellMode: VALID_SHELL_MODES.has(raw.shellMode) ? raw.shellMode : defaults.shellMode,
+    orbStyle: VALID_ORB_STYLES.has(raw.orbStyle) ? raw.orbStyle : defaults.orbStyle,
     orbPosition: { side, topRatio },
     enabledScope: VALID_SCOPES.has(raw.enabledScope) ? raw.enabledScope : defaults.enabledScope,
     enabledCharacters,

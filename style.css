@@ -777,25 +777,39 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 /* ==========================================================================
-   悬浮球
+   悬浮入口（三模式合一：tab 灵动侧签 [电脑默认] / bar 极简橙色呼吸条 [手机默认] / classic 原本圆球）
    ========================================================================== */
+@keyframes st-cp-orb-flow {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 0% 100%; }
+  100% { background-position: 0% 0%; }
+}
+
 #st-cyber-phone-orb {
+  --cp-orb-surface: rgba(248, 249, 252, 0.78);
+  --cp-orb-surface-hover: rgba(255, 255, 255, 0.92);
+  --cp-orb-ink: rgba(28, 28, 32, 0.86);
+  --cp-orb-rim: rgba(15, 23, 42, 0.11);
+  --cp-orb-hi: rgba(255, 255, 255, 0.88);
+  --cp-orb-shadow: 0 6px 20px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.08);
+  --cp-bar-orange: linear-gradient(180deg, rgba(255, 166, 46, 0.90) 0%, rgba(255, 126, 16, 0.92) 55%, rgba(255, 84, 48, 0.90) 100%);
+  --cp-bar-orange-shadow: 0 2px 8px rgba(255, 122, 0, 0.28);
   position: fixed;
   z-index: 20000;
-  top: 70%;
-  right: 12px;
+  top: 72%;
+  right: env(safe-area-inset-right, 0px);
+  left: auto;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
+  width: 22px;
+  height: 50px;
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: var(--st-cp-grad);
-  color: #FFFFFF;
+  border-radius: 13px 0 0 13px;
+  background: transparent;
+  color: var(--cp-orb-ink);
   font-family: var(--st-cp-font);
-  box-shadow: 0 10px 24px rgba(255, 96, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.45);
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -804,79 +818,338 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   appearance: none;
   -webkit-tap-highlight-color: transparent;
   outline: none;
-  transition: top 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.1), left 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.1), right 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.1), transform 0.18s ease, box-shadow 0.2s ease, background 0.25s ease;
+  transition:
+    top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    right 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.24s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease;
 }
 
-#st-cyber-phone-orb:hover {
-  transform: scale(1.05);
+#st-cyber-phone-orb[data-cp-theme="night"] {
+  --cp-orb-surface: rgba(32, 34, 42, 0.78);
+  --cp-orb-surface-hover: rgba(44, 47, 58, 0.92);
+  --cp-orb-ink: rgba(245, 245, 247, 0.95);
+  --cp-orb-rim: rgba(255, 255, 255, 0.22);
+  --cp-orb-hi: rgba(255, 255, 255, 0.30);
+  --cp-orb-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --cp-bar-orange: linear-gradient(180deg, rgba(255, 184, 96, 0.88) 0%, rgba(255, 148, 60, 0.90) 55%, rgba(255, 107, 90, 0.88) 100%);
+  --cp-bar-orange-shadow: 0 2px 10px rgba(255, 140, 50, 0.32);
 }
 
-#st-cyber-phone-orb:active {
-  transform: scale(0.95);
+/* 手机打字软键盘弹起时自动隐身让位 */
+#st-cyber-phone-orb.st-cp-orb--kbd-dodge {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: scale(0.84) !important;
 }
 
 #st-cyber-phone-orb:focus-visible {
-  outline: 3px solid var(--st-cp-focus);
-  outline-offset: 3px;
-}
-
-#st-cyber-phone-orb.st-cp-orb--dragging {
-  cursor: grabbing;
-  transform: scale(1.08);
-  transition: none;
-  box-shadow: 0 16px 32px rgba(255, 96, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.2);
-}
-
-#st-cyber-phone-orb.st-cp-orb--open {
-  background: linear-gradient(145deg, #3A3A3C, #1C1C1E);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  outline: 2px solid var(--st-cp-focus);
+  outline-offset: 2px;
 }
 
 #st-cyber-phone-orb .st-cp-orb__glass {
+  position: relative;
   display: grid;
   place-items: center;
   width: 100%;
   height: 100%;
-  border-radius: 50%;
+  border-radius: inherit;
   pointer-events: none;
+  transition: background 0.22s ease, box-shadow 0.22s ease, border-radius 0.22s ease;
 }
 
 #st-cyber-phone-orb svg.st-cp-icon {
   display: block;
+  pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, color 0.2s ease;
+}
+
+/* ==========================================================================
+   模式 1：tab 灵动侧签（电脑/大屏幕默认）
+   ========================================================================== */
+#st-cyber-phone-orb:not([data-cp-orb-style]),
+#st-cyber-phone-orb[data-cp-orb-style="tab"] {
+  width: 22px;
+  height: 50px;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"])::before {
+  content: "";
+  position: absolute;
+  inset: -6px -8px -6px -12px;
+  background: transparent;
+}
+
+#st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"])::before {
+  inset: -6px -12px -6px -8px;
+}
+
+#st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) {
+  left: env(safe-area-inset-left, 0px);
+  right: auto;
+  border-radius: 0 13px 13px 0;
+}
+
+#st-cyber-phone-orb[data-cp-side="right"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) {
+  right: env(safe-area-inset-right, 0px);
+  left: auto;
+  border-radius: 13px 0 0 13px;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) .st-cp-orb__glass {
+  background: var(--cp-orb-surface);
+  box-shadow:
+    0 0 0 0.5px var(--cp-orb-rim),
+    inset 0 1px 0 var(--cp-orb-hi),
+    var(--cp-orb-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  overflow: hidden;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) .st-cp-orb__glass::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3.5px;
+  width: 2px;
+  height: 16px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.24;
+  transform: translateY(-50%);
+  transition: opacity 0.22s ease, height 0.22s ease, background 0.22s ease;
+}
+
+#st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) .st-cp-orb__glass::before {
+  left: auto;
+  right: 3.5px;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--unread .st-cp-orb__glass::before {
+  background: var(--st-cp-red);
+  opacity: 0.92;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) svg.st-cp-icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+  opacity: 0.88;
+  transform: translateX(1.5px);
+}
+
+#st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) svg.st-cp-icon {
+  transform: translateX(-1.5px);
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--open .st-cp-orb__glass {
+  background: rgba(24, 24, 28, 0.86);
+  color: rgba(245, 245, 247, 0.92);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 8px 20px rgba(0, 0, 0, 0.32);
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--open svg.st-cp-icon {
+  transform: scale(0.9);
+  color: var(--st-cp-accent);
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]):active {
+  transform: scale(0.94) !important;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--dragging {
+  cursor: grabbing;
+  width: 34px !important;
+  border-radius: 14px !important;
+  transform: scale(1.06) !important;
+  opacity: 1 !important;
+  transition: width 0.15s ease, border-radius 0.15s ease !important;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle:not(:focus-visible):not(.st-cp-orb--dragging):not(.st-cp-orb--open) {
+  transform: translateX(10px);
+  opacity: 0.68;
+}
+
+#st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle:not(:focus-visible):not(.st-cp-orb--dragging):not(.st-cp-orb--open) {
+  transform: translateX(-10px);
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle svg.st-cp-icon {
+  opacity: 0;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle .st-cp-orb__glass::before {
+  opacity: 0.58;
+  height: 20px;
+}
+
+#st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--busy::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(180deg, rgba(255, 180, 92, 0.15) 0%, #FF9F45 50%, rgba(255, 107, 90, 0.2) 100%);
+  background-size: 100% 220%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: st-cp-orb-flow 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   模式 2：bar 极简橙色呼吸条（手机默认 · 常态 4.5×46px / 静置 3.5×40px 暖橙细条）
+   ========================================================================== */
+#st-cyber-phone-orb[data-cp-orb-style="bar"] {
+  --cp-bar-w: 4.5px;
+  --cp-bar-w-idle: 3.5px;
+  --cp-bar-h: 46px;
+  --cp-bar-h-idle: 40px;
+  --cp-bar-edge: 2.5px;
+  width: var(--cp-bar-w);
+  height: var(--cp-bar-h);
+  border-radius: 999px;
+  right: calc(env(safe-area-inset-right, 0px) + var(--cp-bar-edge));
+  left: auto;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"][data-cp-side="left"] {
+  left: calc(env(safe-area-inset-left, 0px) + var(--cp-bar-edge));
+  right: auto;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"][data-cp-side="right"] {
+  right: calc(env(safe-area-inset-right, 0px) + var(--cp-bar-edge));
+  left: auto;
+}
+
+/* 隐形向内扩展触控热区：视觉极细，拇指点按与拖拽依然顺手 */
+#st-cyber-phone-orb[data-cp-orb-style="bar"]::before {
+  content: "";
+  position: absolute;
+  inset: -8px -4px -8px -18px;
+  background: transparent;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"][data-cp-side="left"]::before {
+  inset: -8px -18px -8px -4px;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"] .st-cp-orb__glass {
+  background: var(--cp-bar-orange);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.36), var(--cp-bar-orange-shadow);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  backdrop-filter: blur(16px) saturate(180%);
+  overflow: hidden;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"] svg.st-cp-icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
+  opacity: 0;
+  transform: scale(0.45);
+}
+
+/* 静置 2.5s 半隐：收细至 3.5×40px 柔和暖橙细丝，保留橙色质感，绝不像灰色滚动条 */
+#st-cyber-phone-orb[data-cp-orb-style="bar"].st-cp-orb--idle:not(:focus-visible):not(.st-cp-orb--dragging):not(.st-cp-orb--open):not(.st-cp-orb--unread):not(.st-cp-orb--busy) {
+  width: var(--cp-bar-w-idle);
+  height: var(--cp-bar-h-idle);
+  opacity: 0.54;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"].st-cp-orb--open .st-cp-orb__glass {
+  background: rgba(24, 24, 28, 0.86);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"].st-cp-orb--unread .st-cp-orb__glass {
+  background: var(--cp-bar-orange);
+  box-shadow: 0 0 10px rgba(255, 140, 50, 0.46), inset 0 0 0 0.5px rgba(255, 255, 255, 0.45);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"].st-cp-orb--busy .st-cp-orb__glass {
+  background: linear-gradient(180deg, rgba(255, 222, 168, 0.45) 0%, #FF9F45 45%, #FF453A 70%, rgba(255, 222, 168, 0.45) 100%);
+  background-size: 100% 240%;
+  box-shadow: 0 0 12px rgba(255, 159, 69, 0.55);
+  animation: st-cp-orb-flow 1.4s ease-in-out infinite;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"]:active {
+  transform: scaleY(0.94);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"].st-cp-orb--dragging {
+  cursor: grabbing;
+  width: 6px !important;
+  height: 50px !important;
+  border-radius: 999px !important;
+  opacity: 1 !important;
+  transition: width 0.12s ease, height 0.12s ease !important;
+}
+
+/* ==========================================================================
+   模式 3：classic 经典圆球（100% 还原原版 v0.5.8 56×56px 悬浮球）
+   ========================================================================== */
+#st-cyber-phone-orb[data-cp-orb-style="classic"] {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  right: 12px;
+  left: auto;
+  color: #FFFFFF;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"][data-cp-side="left"] {
+  left: 12px;
+  right: auto;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"][data-cp-side="right"] {
+  right: 12px;
+  left: auto;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"] .st-cp-orb__glass {
+  border-radius: 50%;
+  background: var(--st-cp-grad);
+  box-shadow: 0 10px 24px rgba(255, 96, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"].st-cp-orb--open .st-cp-orb__glass {
+  background: linear-gradient(145deg, #3A3A3C, #1C1C1E);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"] svg.st-cp-icon {
   width: 26px;
   height: 26px;
-  pointer-events: none;
+  opacity: 1;
 }
 
-#st-cyber-phone-orb .st-cp-orb__badge {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border: 2px solid #FFFFFF;
-  border-radius: 10px;
-  background: #FF3B30;
-  color: #FFFFFF;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-  pointer-events: none;
-  animation: st-cp-pop-in 0.35s cubic-bezier(0.3, 1.6, 0.5, 1);
+#st-cyber-phone-orb[data-cp-orb-style="classic"]:active {
+  transform: scale(0.95);
 }
 
-#st-cyber-phone-orb[data-cp-side="right"] .st-cp-orb__badge {
-  right: auto;
-  left: -4px;
+#st-cyber-phone-orb[data-cp-orb-style="classic"].st-cp-orb--dragging {
+  cursor: grabbing;
+  transform: scale(1.08);
+  transition: none;
 }
 
-#st-cyber-phone-orb .st-cp-orb__badge:empty {
-  display: none;
+#st-cyber-phone-orb[data-cp-orb-style="classic"].st-cp-orb--dragging .st-cp-orb__glass {
+  box-shadow: 0 16px 32px rgba(255, 96, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.2);
 }
 
-#st-cyber-phone-orb.st-cp-orb--busy::after {
+#st-cyber-phone-orb[data-cp-orb-style="classic"].st-cp-orb--busy::after {
   content: "";
   position: absolute;
   inset: -4px;
@@ -884,6 +1157,122 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   border-radius: 50%;
   animation: st-cp-ring 1.4s ease-out infinite;
   pointer-events: none;
+}
+
+/* ---------- 仅电脑端真鼠标启用 :hover 动画，彻底杜绝手机触屏伪 hover 粘滞 ---------- */
+@media (hover: hover) and (pointer: fine) {
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]):hover:not(.st-cp-orb--dragging) {
+    width: 30px;
+    transform: translateX(0);
+    opacity: 1;
+  }
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]):hover:not(.st-cp-orb--dragging) .st-cp-orb__glass {
+    background: var(--cp-orb-surface-hover);
+  }
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]):hover:not(.st-cp-orb--dragging) svg.st-cp-icon {
+    transform: translateX(0) scale(1.05);
+    opacity: 1;
+  }
+  #st-cyber-phone-orb[data-cp-orb-style="bar"]:hover:not(.st-cp-orb--dragging) {
+    width: 24px;
+    height: 48px;
+    border-radius: 12px;
+    opacity: 1;
+  }
+  #st-cyber-phone-orb[data-cp-orb-style="bar"]:hover:not(.st-cp-orb--dragging) .st-cp-orb__glass {
+    background: var(--cp-orb-surface-hover);
+    box-shadow: 0 0 0 0.5px var(--cp-orb-rim), 0 8px 20px rgba(0, 0, 0, 0.28);
+    animation: none;
+  }
+  #st-cyber-phone-orb[data-cp-orb-style="bar"]:hover:not(.st-cp-orb--dragging) svg.st-cp-icon {
+    opacity: 1;
+    transform: scale(1);
+  }
+  #st-cyber-phone-orb[data-cp-orb-style="classic"]:hover:not(.st-cp-orb--dragging) {
+    transform: scale(1.05);
+  }
+}
+
+/* 手机端若手动切到「侧签」，微调厚度与半隐留白防手机壳卡手 */
+@media (pointer: coarse), (max-width: 768px) {
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]) {
+    width: 24px;
+    height: 48px;
+  }
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"])::before {
+    inset: -8px -4px -8px -18px;
+  }
+  #st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"])::before {
+    inset: -8px -18px -8px -4px;
+  }
+  #st-cyber-phone-orb:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle:not(.st-cp-orb--dragging):not(.st-cp-orb--open) {
+    transform: translateX(9px);
+  }
+  #st-cyber-phone-orb[data-cp-side="left"]:is(:not([data-cp-orb-style]), [data-cp-orb-style="tab"]).st-cp-orb--idle:not(.st-cp-orb--dragging):not(.st-cp-orb--open) {
+    transform: translateX(-9px);
+  }
+}
+
+/* ---------- 未读小红点角标（纯圆点无数字，严格内收防屏幕边缘穿模） ---------- */
+#st-cyber-phone-orb .st-cp-orb__badge {
+  display: none;
+  position: absolute;
+  top: 3px;
+  left: -3px;
+  right: auto;
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #FF3B30;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 2px 5px rgba(255, 59, 48, 0.45);
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
+  animation: st-cp-pop-in 0.3s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+#st-cyber-phone-orb[data-cp-theme="night"] .st-cp-orb__badge {
+  background: #FF453A;
+  box-shadow: 0 0 0 1.5px rgba(20, 20, 26, 0.90), 0 0 7px rgba(255, 69, 58, 0.65);
+}
+
+#st-cyber-phone-orb.st-cp-orb--unread .st-cp-orb__badge {
+  display: block;
+}
+
+#st-cyber-phone-orb[data-cp-side="left"] .st-cp-orb__badge {
+  left: auto;
+  right: -3px;
+}
+
+/* 呼吸条专属小巧红点（7px，精准停靠顶角内侧，留足屏幕边缘安全距绝不穿模） */
+#st-cyber-phone-orb[data-cp-orb-style="bar"] .st-cp-orb__badge {
+  top: -3px;
+  left: -3.5px;
+  width: 7px;
+  height: 7px;
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="bar"][data-cp-side="left"] .st-cp-orb__badge {
+  left: auto;
+  right: -3.5px;
+}
+
+/* 原版圆球小红点（11px） */
+#st-cyber-phone-orb[data-cp-orb-style="classic"] .st-cp-orb__badge {
+  top: 1px;
+  left: 1px;
+  width: 11px;
+  height: 11px;
+  box-shadow: 0 0 0 2px #FFFFFF, 0 2px 5px rgba(0, 0, 0, 0.22);
+}
+
+#st-cyber-phone-orb[data-cp-orb-style="classic"][data-cp-side="left"] .st-cp-orb__badge {
+  left: auto;
+  right: 1px;
 }
 
 /* ==========================================================================
@@ -5863,7 +6252,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   #st-cyber-phone-root *::after,
   #st-cyber-phone-orb,
   #st-cyber-phone-orb *,
-  #st-cyber-phone-orb::after {
+  #st-cyber-phone-orb::before,
+  #st-cyber-phone-orb::after,
+  #st-cyber-phone-orb *::before,
+  #st-cyber-phone-orb *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -7635,15 +8027,20 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-imapp-group-avatar--home {
-  width: 46px;
-  height: 46px;
+  position: absolute;
+  left: 18px;
+  top: 15px;
+  width: 40px;
+  height: 40px;
+  pointer-events: none;
 }
 
 #st-cyber-phone-root .st-cp-imapp-group-avatar--chat {
-  width: 32px;
-  height: 32px;
-  padding: 2px;
-  gap: 1.5px;
+  width: 42px;
+  height: 42px;
+  margin-bottom: 3px;
+  padding: 3px;
+  gap: 2px;
 }
 
 #st-cyber-phone-root .st-cp-imapp-group-avatar--detail {
@@ -7669,17 +8066,32 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-imapp-group-avatar--chat .st-cp-imapp-group-avatar__tile {
-  font-size: 8px;
+  font-size: 9.5px;
 }
 
 #st-cyber-phone-root .st-cp-imapp-group-avatar--detail .st-cp-imapp-group-avatar__tile {
   font-size: 13px;
 }
 
+#st-cyber-phone-root .st-cp-imapp-group-avatar--n2 {
+  grid-template-rows: 1fr;
+  align-items: center;
+  padding: 5px 3px;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--n2 .st-cp-imapp-group-avatar__tile {
+  aspect-ratio: 1 / 1;
+  height: auto;
+}
+
 #st-cyber-phone-root .st-cp-imapp-group-avatar--n3 .st-cp-imapp-group-avatar__tile:first-child {
   grid-column: 1 / span 2;
-  width: 54%;
+  width: calc(50% - 1px);
   justify-self: center;
+}
+
+#st-cyber-phone-root .st-cp-imapp-group-avatar--detail.st-cp-imapp-group-avatar--n3 .st-cp-imapp-group-avatar__tile:first-child {
+  width: calc(50% - 1.5px);
 }
 
 #st-cyber-phone-root .st-cp-imapp-home-contact-wrap {

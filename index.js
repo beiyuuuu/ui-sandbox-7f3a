@@ -1,4 +1,5 @@
 import { createCyberPhoneUI } from './src/ui/phone-ui.js';
+import { CURRENT_PHONE_VERSION } from './src/core/changelog.js';
 import {
   extractWeiboPayload,
   hasWeiboBlockMarkup,
@@ -475,6 +476,7 @@ function buildViewModel() {
       theme: runtimeState.prefs.theme,
       defaultLanguage: runtimeState.prefs.defaultLanguage,
       shellMode: runtimeState.prefs.shellMode,
+      orbStyle: runtimeState.prefs.orbStyle || 'auto',
       orbPosition: { ...runtimeState.prefs.orbPosition },
       enabledScope: runtimeState.prefs.enabledScope,
       refreshTriggerMode: runtimeState.prefs.refreshTriggerMode,
@@ -3044,6 +3046,15 @@ function createUICallbacks() {
       runtimeState.prefs = savePrefs(getHostContext(), {
         ...runtimeState.prefs,
         shellMode,
+      });
+      renderAll();
+    },
+
+    onChangeOrbStyle: (orbStyle) => {
+      if (orbStyle !== 'auto' && orbStyle !== 'tab' && orbStyle !== 'bar' && orbStyle !== 'classic') return;
+      runtimeState.prefs = savePrefs(getHostContext(), {
+        ...runtimeState.prefs,
+        orbStyle,
       });
       renderAll();
     },
@@ -6347,12 +6358,14 @@ function syncSettingsDrawerUI(vm) {
   const chkAll = root.querySelector('#st_cp_toggle_all_chars');
   const chkInject = root.querySelector('#st_cp_toggle_inject_context');
   const selMode = root.querySelector('#st_cp_select_shell_mode');
+  const selOrbStyle = root.querySelector('#st_cp_select_orb_style');
   const modelStatus = root.querySelector('#st_cp_model_status_text');
 
   if (chkCurrent) chkCurrent.checked = Boolean(vm.isEnabledForCurrentChar);
   if (chkAll) chkAll.checked = vm.prefs.enabledScope === 'all';
   if (chkInject) chkInject.checked = vm.prefs.injectMainContext !== false;
   if (selMode) selMode.value = vm.prefs.shellMode;
+  if (selOrbStyle) selOrbStyle.value = vm.prefs.orbStyle || 'auto';
   if (modelStatus) modelStatus.textContent = describeApiConfig(vm.prefs.apiConfig);
 }
 
@@ -6438,6 +6451,9 @@ async function mountSettingsDrawer(callbacks) {
   const onShellModeChange = (e) => {
     callbacks.onChangeShellMode(e.target.value);
   };
+  const onOrbStyleChange = (e) => {
+    callbacks.onChangeOrbStyle(e.target.value);
+  };
 
   const btnOpen = settingsNode.querySelector('#st_cp_btn_open');
   const btnReset = settingsNode.querySelector('#st_cp_btn_reset_orb');
@@ -6447,6 +6463,7 @@ async function mountSettingsDrawer(callbacks) {
   const btnExport = settingsNode.querySelector('#st_cp_btn_export_data');
   const btnClear = settingsNode.querySelector('#st_cp_btn_clear_data');
   const selMode = settingsNode.querySelector('#st_cp_select_shell_mode');
+  const selOrbStyle = settingsNode.querySelector('#st_cp_select_orb_style');
 
   btnOpen?.addEventListener('click', onOpenClick);
   btnReset?.addEventListener('click', onResetOrbClick);
@@ -6456,6 +6473,7 @@ async function mountSettingsDrawer(callbacks) {
   btnExport?.addEventListener('click', onExportDataClick);
   btnClear?.addEventListener('click', onClearDataClick);
   selMode?.addEventListener('change', onShellModeChange);
+  selOrbStyle?.addEventListener('change', onOrbStyleChange);
 
   disposers.push(() => {
     btnOpen?.removeEventListener('click', onOpenClick);
@@ -6466,6 +6484,7 @@ async function mountSettingsDrawer(callbacks) {
     btnExport?.removeEventListener('click', onExportDataClick);
     btnClear?.removeEventListener('click', onClearDataClick);
     selMode?.removeEventListener('change', onShellModeChange);
+    selOrbStyle?.removeEventListener('change', onOrbStyleChange);
     settingsNode.remove();
   });
 
@@ -6737,6 +6756,21 @@ function initOnce() {
 
   const context = getHostContext();
   initialized = true;
+
+  try {
+    const links = doc.querySelectorAll?.('link[rel="stylesheet"]');
+    if (links) {
+      for (const link of links) {
+        const href = String(link.getAttribute('href') || '');
+        if (href.includes('st-cyber-phone/style.css') && !href.includes(`v=${CURRENT_PHONE_VERSION}`)) {
+          const baseHref = href.split('?')[0];
+          link.setAttribute('href', `${baseHref}?v=${encodeURIComponent(CURRENT_PHONE_VERSION)}`);
+        }
+      }
+    }
+  } catch {
+    // Ignore stylesheet cache-bust errors in restricted hosts.
+  }
 
   runtimeState.prefs = loadPrefs(context);
   runtimeState.chatState = loadChatState(context);

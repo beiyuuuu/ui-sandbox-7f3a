@@ -111,6 +111,8 @@ export function createCyberPhoneUI(callbacks) {
   const MAX_SHELL_SCALE = 1.45;
   const RESIZE_DIRS = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
   const ORB_SIZE = 56;
+  const ORB_IDLE_DELAY = 2500;
+  const ORB_STYLE_PREFS = ['auto', 'tab', 'bar', 'classic'];
   const POST_MAX = 500;
   const COMMENT_MAX = 200;
   const DELIVERY = ['silent_refresh', 'story_turn'];
@@ -440,6 +442,7 @@ export function createCyberPhoneUI(callbacks) {
         theme: oneOf(prefs.theme, ['day', 'night'], 'day'),
         defaultLanguage: oneOf(prefs.defaultLanguage, ['zh', 'en'], 'zh'),
         shellMode: oneOf(prefs.shellMode, ['auto', 'floating', 'fullscreen'], 'auto'),
+        orbStyle: oneOf(prefs.orbStyle, ORB_STYLE_PREFS, 'auto'),
         refreshTriggerMode: oneOf(prefs.refreshTriggerMode, ['manual_only', 'auto_on_post'], 'manual_only'),
         injectMainContext,
         orbPosition: {
@@ -1155,7 +1158,7 @@ export function createCyberPhoneUI(callbacks) {
   };
 
   const refs = {};
-  const timers = { clock: 0, ticker: 0, island: 0, flush: 0, notesToast: 0 };
+  const timers = { clock: 0, ticker: 0, island: 0, flush: 0, notesToast: 0, orbIdle: 0, orbKbd: 0 };
   const listeners = [];
   let composing = false;
   let composingEl = null;
@@ -1164,6 +1167,9 @@ export function createCyberPhoneUI(callbacks) {
   let shellPos = null;
   let shellScale = 1;
   let orbDrag = null;
+  let resolvedOrbStyle = 'tab';
+  let lastOrbUnreadCount = 0;
+  let orbWasIdleOnDown = false;
   let shellDrag = null;
   let shellResize = null;
   let suppressOrbClickUntil = 0;
@@ -1804,14 +1810,22 @@ export function createCyberPhoneUI(callbacks) {
   /* ------------------------------------------------------------------ *
    * 计算属性
    * ------------------------------------------------------------------ */
-  function computeFullscreen() {
-    const mode = vm.prefs.shellMode;
-    if (mode === 'fullscreen') return true;
-    if (mode === 'floating') return false;
+  function isCompactOrTouch() {
     if (!win) return false;
     let coarse = false;
     try { coarse = !!(win.matchMedia && win.matchMedia('(pointer: coarse)').matches); } catch (_) { coarse = false; }
     return win.innerWidth <= 768 || coarse;
+  }
+  function computeFullscreen() {
+    const mode = vm.prefs.shellMode;
+    if (mode === 'fullscreen') return true;
+    if (mode === 'floating') return false;
+    return isCompactOrTouch();
+  }
+  function computeOrbStyle() {
+    const mode = vm.prefs.orbStyle;
+    if (mode === 'tab' || mode === 'bar' || mode === 'classic') return mode;
+    return isCompactOrTouch() ? 'bar' : 'tab';
   }
   function activeAccount() { return vm.weibo.accounts[vm.weibo.activeAccount]; }
   function accountName(acc) {
@@ -1957,6 +1971,14 @@ export function createCyberPhoneUI(callbacks) {
     vm.prefs.shellMode = m;
     paint(true);
     emit('onChangeShellMode', m);
+  }
+  function setOrbStyle(m) {
+    const next = oneOf(m, ORB_STYLE_PREFS, 'auto');
+    if (next === vm.prefs.orbStyle) return;
+    vm.prefs.orbStyle = next;
+    wakeOrb();
+    paint(true);
+    emit('onChangeOrbStyle', next);
   }
   function setRefreshTriggerMode(mode) {
     const next = oneOf(mode, ['manual_only', 'auto_on_post'], 'manual_only');
@@ -2887,14 +2909,32 @@ export function createCyberPhoneUI(callbacks) {
     on(root, 'wheel', (e) => e.stopPropagation(), { passive: true });
     on(root, 'touchmove', (e) => e.stopPropagation(), { passive: true });
 
+    on(orb, 'pointerenter', (e) => { if (e.pointerType === 'mouse') wakeOrb(); });
+    on(orb, 'pointerleave', (e) => { if (e.pointerType === 'mouse') scheduleOrbIdle(); });
+    on(orb, 'focus', wakeOrb);
+    on(orb, 'blur', scheduleOrbIdle);
     on(orb, 'pointerdown', onOrbPointerDown);
     on(orb, 'pointermove', onOrbPointerMove);
     on(orb, 'pointerup', onOrbPointerUp);
     on(orb, 'pointercancel', onOrbPointerUp);
-    on(orb, 'click', () => {
+    on(orb, 'click', (e) => {
       if (nowMs() < suppressOrbClickUntil) return;
+      const isPointerClick = !e || e.detail !== 0;
+      const twoStepGuard = isPointerClick
+        && resolvedOrbStyle !== 'classic'
+        && !vm.isOpen
+        && isCompactOrTouch()
+        && orbWasIdleOnDown
+        && lastOrbUnreadCount === 0;
+      orbWasIdleOnDown = false;
+      if (twoStepGuard) {
+        wakeOrb();
+        return;
+      }
       setOpen(!vm.isOpen);
     });
+    on(doc, 'focusin', scheduleHostKeyboardCheck);
+    on(doc, 'focusout', scheduleHostKeyboardCheck);
     on(orb, 'keydown', (e) => {
       if (e.key === 'Escape' && vm.isOpen) { e.preventDefault(); e.stopPropagation(); setOpen(false); }
     });
@@ -2963,8 +3003,10 @@ export function createCyberPhoneUI(callbacks) {
     refs.root.style.setProperty('--st-cp-vvh', `${Math.round(hgt)}px`);
     refs.root.style.setProperty('--st-cp-vvtop', `${Math.max(0, Math.round(top))}px`);
     const fs = computeFullscreen();
-    if (fs !== isFullscreen) { applyRootState(); paintOrb(); }
+    const nextOrb = computeOrbStyle();
+    if (fs !== isFullscreen || nextOrb !== resolvedOrbStyle) { applyRootState(); paintOrb(); }
     applyShellPos();
+    syncHostKeyboardDodge();
     positionOrb();
   }
 
@@ -3216,21 +3258,92 @@ export function createCyberPhoneUI(callbacks) {
     if (vm.activeScreen === 'settings') paint(true);
   }
 
+  function fallbackOrbHeight() {
+    if (resolvedOrbStyle === 'classic') return 56;
+    if (resolvedOrbStyle === 'bar') return 46;
+    return 50;
+  }
+  function fallbackOrbWidth() {
+    if (resolvedOrbStyle === 'classic') return 56;
+    if (resolvedOrbStyle === 'bar') return 6;
+    return 24;
+  }
+  function isTypingInHostPage() {
+    if (!doc) return false;
+    const a = doc.activeElement;
+    if (!a || (refs.root && refs.root.contains(a))) return false;
+    if (a.isContentEditable) return true;
+    if (a.tagName === 'TEXTAREA') return true;
+    if (a.tagName === 'INPUT') {
+      return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color', 'hidden'].includes(a.type);
+    }
+    return false;
+  }
+  function syncHostKeyboardDodge() {
+    if (!refs.orb || !win) return;
+    if (resolvedOrbStyle === 'classic' || vm.isOpen || !isCompactOrTouch()) {
+      refs.orb.classList.remove('st-cp-orb--kbd-dodge');
+      return;
+    }
+    const vv = win.visualViewport;
+    const kbdShrunk = !!(vv && win.innerHeight - vv.height > 140);
+    refs.orb.classList.toggle('st-cp-orb--kbd-dodge', isTypingInHostPage() || kbdShrunk);
+  }
+  function scheduleHostKeyboardCheck() {
+    if (!win) return;
+    if (timers.orbKbd) win.clearTimeout(timers.orbKbd);
+    timers.orbKbd = win.setTimeout(() => {
+      timers.orbKbd = 0;
+      syncHostKeyboardDodge();
+    }, 90);
+  }
+  function scheduleOrbIdle() {
+    if (!win || !refs.orb) return;
+    if (timers.orbIdle) { win.clearTimeout(timers.orbIdle); timers.orbIdle = 0; }
+    if (!vm.isEnabledForCurrentChar || resolvedOrbStyle === 'classic' || vm.isOpen || vm.isGenerating || orbDrag) {
+      refs.orb.classList.remove('st-cp-orb--idle');
+      return;
+    }
+    timers.orbIdle = win.setTimeout(() => {
+      timers.orbIdle = 0;
+      if (!refs.orb || !vm.isEnabledForCurrentChar || resolvedOrbStyle === 'classic' || vm.isOpen || vm.isGenerating || orbDrag) return;
+      refs.orb.classList.add('st-cp-orb--idle');
+    }, ORB_IDLE_DELAY);
+  }
+  function wakeOrb() {
+    if (!refs.orb) return;
+    refs.orb.classList.remove('st-cp-orb--idle');
+    scheduleOrbIdle();
+  }
   function positionOrb() {
     const o = refs.orb;
     if (!o || orbDrag) return;
     const pos = vm.prefs.orbPosition;
-    const maxTop = Math.max(8, win.innerHeight - ORB_SIZE - 8);
-    const top = clamp(pos.topRatio * (win.innerHeight - ORB_SIZE), 8, maxTop);
+    const oh = o.offsetHeight || fallbackOrbHeight();
+    const touch = resolvedOrbStyle !== 'classic' && isCompactOrTouch();
+    const minTop = touch ? 48 : 8;
+    const bottomPad = touch ? 64 : 8;
+    const maxTop = Math.max(minTop, win.innerHeight - oh - bottomPad);
+    const top = clamp(pos.topRatio * (win.innerHeight - oh), minTop, maxTop);
     o.style.top = `${Math.round(top)}px`;
-    if (pos.side === 'left') { o.style.left = '12px'; o.style.right = 'auto'; }
-    else { o.style.right = '12px'; o.style.left = 'auto'; }
+    o.style.left = '';
+    o.style.right = '';
     o.setAttribute('data-cp-side', pos.side);
   }
   function onOrbPointerDown(e) {
     if (e.button !== undefined && e.button !== 0) return;
+    orbWasIdleOnDown = refs.orb.classList.contains('st-cp-orb--idle');
     const r = refs.orb.getBoundingClientRect();
-    orbDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
+    orbDrag = {
+      id: e.pointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: r.left,
+      oy: r.top,
+      w: r.width || fallbackOrbWidth(),
+      h: r.height || fallbackOrbHeight(),
+      moved: false,
+    };
     try { refs.orb.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
   }
   function onOrbPointerMove(e) {
@@ -3239,9 +3352,18 @@ export function createCyberPhoneUI(callbacks) {
     const dy = e.clientY - orbDrag.sy;
     if (!orbDrag.moved && Math.hypot(dx, dy) < 6) return;
     orbDrag.moved = true;
+    orbWasIdleOnDown = false;
+    refs.orb.classList.remove('st-cp-orb--idle');
     refs.orb.classList.add('st-cp-orb--dragging');
-    const left = clamp(orbDrag.ox + dx, 4, win.innerWidth - ORB_SIZE - 4);
-    const top = clamp(orbDrag.oy + dy, 4, win.innerHeight - ORB_SIZE - 4);
+    const isClassic = resolvedOrbStyle === 'classic';
+    const touch = !isClassic && isCompactOrTouch();
+    const padX = isClassic ? 4 : (resolvedOrbStyle === 'bar' ? 2 : 0);
+    const minTop = touch ? 44 : (isClassic ? 4 : 8);
+    const bottomPad = touch ? 56 : (isClassic ? 4 : 8);
+    const dragW = isClassic ? ORB_SIZE : (resolvedOrbStyle === 'bar' ? 6 : 34);
+    const dragH = isClassic ? ORB_SIZE : (resolvedOrbStyle === 'bar' ? 50 : orbDrag.h);
+    const left = clamp(orbDrag.ox + dx, padX, Math.max(padX, win.innerWidth - dragW - padX));
+    const top = clamp(orbDrag.oy + dy, minTop, Math.max(minTop, win.innerHeight - dragH - bottomPad));
     refs.orb.style.left = `${Math.round(left)}px`;
     refs.orb.style.right = 'auto';
     refs.orb.style.top = `${Math.round(top)}px`;
@@ -3253,11 +3375,18 @@ export function createCyberPhoneUI(callbacks) {
     orbDrag = null;
     try { refs.orb.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     refs.orb.classList.remove('st-cp-orb--dragging');
+    if (e.type === 'pointercancel') {
+      orbWasIdleOnDown = false;
+      scheduleOrbIdle();
+      return;
+    }
     if (!d.moved) return;
+    scheduleOrbIdle();
     suppressOrbClickUntil = nowMs() + 400;
     const r = refs.orb.getBoundingClientRect();
+    const oh = r.height || fallbackOrbHeight();
     const side = r.left + r.width / 2 < win.innerWidth / 2 ? 'left' : 'right';
-    const topRatio = Math.round(clamp(r.top / Math.max(1, win.innerHeight - ORB_SIZE), 0, 1) * 1000) / 1000;
+    const topRatio = Math.round(clamp(r.top / Math.max(1, win.innerHeight - oh), 0, 1) * 1000) / 1000;
     vm.prefs.orbPosition = { side, topRatio };
     positionOrb();
     emit('onSaveOrbPosition', { side, topRatio });
@@ -3326,10 +3455,23 @@ export function createCyberPhoneUI(callbacks) {
       + (has('live') ? vm.live.unreadCount : 0)
       + (has('x') ? vm.x.unreadCount : 0)
       + vm.contacts.unreadCount;
-    refs.orbBadge.textContent = n > 0 ? `+${n > 99 ? 99 : n}` : '';
+    const prevStyle = resolvedOrbStyle;
+    resolvedOrbStyle = computeOrbStyle();
+    o.setAttribute('data-cp-orb-style', resolvedOrbStyle);
+    refs.orbBadge.textContent = '';
     o.classList.toggle('st-cp-orb--unread', n > 0);
     o.classList.toggle('st-cp-orb--open', vm.isOpen);
     o.classList.toggle('st-cp-orb--busy', vm.isGenerating);
+    if (!vm.isEnabledForCurrentChar || resolvedOrbStyle === 'classic') {
+      if (timers.orbIdle) { win.clearTimeout(timers.orbIdle); timers.orbIdle = 0; }
+      o.classList.remove('st-cp-orb--idle');
+    } else if (prevStyle !== resolvedOrbStyle || n > lastOrbUnreadCount || vm.isGenerating || vm.isOpen) {
+      wakeOrb();
+    } else if (!timers.orbIdle && !o.classList.contains('st-cp-orb--idle')) {
+      scheduleOrbIdle();
+    }
+    lastOrbUnreadCount = n;
+    syncHostKeyboardDodge();
     o.setAttribute('aria-expanded', vm.isOpen ? 'true' : 'false');
     o.setAttribute('aria-label', `${vm.isOpen ? '收起' : '打开'}赛博小手机${n > 0 ? `，有 ${n} 条未读消息` : ''}`);
     positionOrb();
@@ -3445,6 +3587,10 @@ export function createCyberPhoneUI(callbacks) {
         ui.imAutoScroll = false;
       } else {
         el.scrollTop = ui.scroll[k] || 0;
+      }
+      el.__cpRestoredAt = Date.now();
+      if (ui.imActionBubble && k && k.startsWith('imessage:chat:')) {
+        ui.imActionBubble.openScrollTop = el.scrollTop;
       }
     }
     if (ui.focusRequest) {
@@ -6600,14 +6746,25 @@ export function createCyberPhoneUI(callbacks) {
   }
   function renderIMessageGroupAvatar(members, variant = 'home') {
     const list = arr(members).filter(Boolean);
-    const shown = list.length ? list.slice(0, 4) : ['群', '聊'];
+    const entries = list.slice(0, 4).map((mName) => ({ name: mName, isMe: false }));
+    if (entries.length >= 2 && entries.length < 4) {
+      const meLabel = str(vm.userName).trim() || '我';
+      if (!entries.some((it) => it.name.toLowerCase() === meLabel.toLowerCase())) {
+        entries.push({ name: meLabel, isMe: true });
+      }
+    }
+    const shown = entries.length ? entries.slice(0, 4) : [{ name: '群', isMe: false }, { name: '聊', isMe: false }];
     const countCls = `st-cp-imapp-group-avatar--n${Math.min(4, Math.max(2, shown.length))}`;
-    const tiles = shown.map((mName) => {
+    const tiles = shown.map((item) => {
+      const mName = item.name;
       const tile = h('span', {
         class: `st-cp-imapp-group-avatar__tile st-cp-imapp-avatar-tone-${imAvatarTone(mName)}`,
         text: imFirstLetter(mName),
       });
-      attachCustomAvatarImg(tile, resolveCustomAvatarUrl(vm.prefs, { name: mName }));
+      const avUrl = item.isMe
+        ? (resolveCustomAvatarUrl(vm.prefs, { key: 'me:main', name: mName }) || resolveCustomAvatarUrl(vm.prefs, { name: mName }))
+        : resolveCustomAvatarUrl(vm.prefs, { name: mName });
+      attachCustomAvatarImg(tile, avUrl);
       return tile;
     });
     return h('div', {
@@ -6838,6 +6995,9 @@ export function createCyberPhoneUI(callbacks) {
     const d = getImDraft(contactName);
     d.replyQuote = q;
     ui.imActionBubble = null;
+    ui.imPointerHoldingMenu = false;
+    ui.imSuppressClickUntil = 0;
+    ui.imSuppressClickRowId = '';
     ui.focusRequest = 'im-input';
     paint(true);
   }
@@ -8032,9 +8192,10 @@ export function createCyberPhoneUI(callbacks) {
 
   function buildIMessageChat() {
     const im = vm.imessage;
-    const contactName = im.activeContact;
-    const contact = im.contacts.find((c) => c.name === contactName)
-      || { name: contactName, time: '刚刚', original: '', translation: '', unread: false, translatedMessageIds: [], messages: [] };
+    const rawActiveName = im.activeContact;
+    const contact = im.contacts.find((c) => (im.activeContactId && c.id === im.activeContactId) || c.name === rawActiveName)
+      || { name: rawActiveName, time: '刚刚', original: '', translation: '', unread: false, translatedMessageIds: [], messages: [] };
+    const contactName = contact.name || rawActiveName;
     const otherUnread = im.contacts.filter((c) => c.unread && c.name !== contactName).length;
     const draft = getImDraft(contactName);
     const delivery = oneOf(ui.imDelivery, DELIVERY, 'silent_refresh');
@@ -8095,34 +8256,121 @@ export function createCyberPhoneUI(callbacks) {
     const isGroup = Boolean(contact.isGroup);
     const groupMembers = isGroup ? arr(contact.members) : [];
 
-    const openBubbleActionMenu = (cleanId, anchorNode = null) => {
+    const closeBubbleActionMenuInPlace = () => {
+      ui.imActionBubble = null;
+      if (refs.screen && typeof refs.screen.querySelectorAll === 'function') {
+        refs.screen.querySelectorAll('.st-cp-imapp-popmenu').forEach((n) => n.remove());
+        refs.screen.querySelectorAll('.st-cp-imapp-bubble-row.is-menu-open').forEach((n) => n.classList.remove('is-menu-open'));
+      }
+    };
+
+    const createBubbleDualPopoverNode = (msgObj, sideCls, showBelow) => h('div', {
+      class: `st-cp-imapp-popmenu ${sideCls}${showBelow ? ' is-below' : ''}`,
+      role: 'menu',
+      'aria-label': '消息操作：多选删除或引用回复',
+      onclick: (e) => e.stopPropagation(),
+      oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); },
+    },
+    h('button', {
+      type: 'button',
+      role: 'menuitem',
+      class: 'st-cp-imapp-popmenu__btn',
+      'data-cp-focus': `im-pop-select:${msgObj.id}`,
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        enterMultiSelectWith(msgObj.id);
+      },
+    }, icon('checklist'), h('span', { text: '多选' })),
+    h('span', { class: 'st-cp-imapp-popmenu__sep', 'aria-hidden': 'true' }),
+    h('button', {
+      type: 'button',
+      role: 'menuitem',
+      class: 'st-cp-imapp-popmenu__btn',
+      'data-cp-focus': `im-pop-quote:${msgObj.id}`,
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activateIMessageQuote(contactName, msgObj, contact);
+      },
+    }, icon('replyturn'), h('span', { text: '引用' })));
+
+    const openBubbleActionMenu = (cleanId, anchorNode = null, msgObj = null, { fromHold = false } = {}) => {
       let flipBelow = false;
+      let scrollerEl = null;
+      let anchorEl = null;
       try {
-        if (anchorNode && typeof anchorNode.getBoundingClientRect === 'function') {
-          const anchorEl = (typeof anchorNode.querySelector === 'function' && anchorNode.querySelector('.st-cp-imapp-bubble-anchor')) || anchorNode;
-          const scrollerEl = typeof anchorEl.closest === 'function' ? anchorEl.closest('.st-cp-imapp-message-list') : null;
-          const aRect = anchorEl.getBoundingClientRect();
-          const sRect = scrollerEl && typeof scrollerEl.getBoundingClientRect === 'function'
-            ? scrollerEl.getBoundingClientRect()
-            : null;
-          if (aRect && sRect && (aRect.top - sRect.top) < 54) {
-            flipBelow = true;
+        if (anchorNode) {
+          anchorEl = (typeof anchorNode.querySelector === 'function' && anchorNode.querySelector('.st-cp-imapp-bubble-anchor')) || anchorNode;
+          scrollerEl = typeof anchorNode.closest === 'function' ? anchorNode.closest('.st-cp-imapp-message-list') : null;
+          if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+            const aRect = anchorEl.getBoundingClientRect();
+            const sRect = scrollerEl && typeof scrollerEl.getBoundingClientRect === 'function'
+              ? scrollerEl.getBoundingClientRect()
+              : null;
+            if (aRect && sRect && (aRect.top - sRect.top) < 54) {
+              flipBelow = true;
+            }
           }
         }
       } catch (_) { /* ignore */ }
-      ui.imSuppressClickUntil = Date.now() + 450;
+
+      const resolvedMsg = msgObj || contact.messages.find((m) => m && m.id === cleanId) || null;
+      const isFirstMsg = Boolean(contact.messages.length > 0 && contact.messages[0] && contact.messages[0].id === cleanId);
+      const sideCls = resolvedMsg && resolvedMsg.side === 'me' ? 'me' : 'other';
+      const now = Date.now();
+
+      ui.imSuppressClickUntil = fromHold ? (now + 450) : (now + 80);
       ui.imSuppressClickRowId = cleanId;
-      ui.imActionBubble = { contactName, msgId: cleanId, flipBelow };
+      if (fromHold) {
+        ui.imPointerHoldingMenu = true;
+        if (win && typeof win.addEventListener === 'function') {
+          let released = false;
+          const onRelease = () => {
+            if (released) return;
+            released = true;
+            ui.imPointerHoldingMenu = false;
+            ui.imSuppressClickUntil = Date.now() + 380;
+            win.removeEventListener('mouseup', onRelease, true);
+            win.removeEventListener('touchend', onRelease, true);
+            win.removeEventListener('touchcancel', onRelease, true);
+          };
+          win.addEventListener('mouseup', onRelease, true);
+          win.addEventListener('touchend', onRelease, true);
+          win.addEventListener('touchcancel', onRelease, true);
+        }
+      }
+
+      closeBubbleActionMenuInPlace();
+      ui.imActionBubble = {
+        contactName,
+        msgId: cleanId,
+        flipBelow,
+        openedAt: now,
+        openScrollTop: scrollerEl ? (scrollerEl.scrollTop || 0) : (ui.scroll[`imessage:chat:${contactName}`] || 0),
+      };
+
       try {
         if (win && win.navigator && typeof win.navigator.vibrate === 'function') {
           win.navigator.vibrate(10);
         }
       } catch (_) { /* ignore */ }
-      paint(true);
+
+      // Mount directly in-place without rebuilding chatScroller (prevents programmatic scrollTop restore from firing scroll & self-closing!)
+      if (resolvedMsg && anchorEl && anchorNode && anchorNode.isConnected !== false) {
+        const popNode = createBubbleDualPopoverNode(resolvedMsg, sideCls, Boolean(isFirstMsg || flipBelow));
+        anchorEl.insertBefore(popNode, anchorEl.firstChild || null);
+        if (anchorNode.classList) anchorNode.classList.add('is-menu-open');
+      } else {
+        paint(true);
+      }
     };
 
     const enterMultiSelectWith = (cleanId) => {
       ui.imActionBubble = null;
+      ui.imPointerHoldingMenu = false;
+      ui.imSuppressClickUntil = 0;
+      ui.imSuppressClickRowId = '';
       ui.imSelectMode = true;
       ui.imSelectedIds = new Set([cleanId]);
       paint(true);
@@ -8153,7 +8401,7 @@ export function createCyberPhoneUI(callbacks) {
           enterMultiSelectWith(cleanId);
           return;
         }
-        openBubbleActionMenu(cleanId, rowEl);
+        openBubbleActionMenu(cleanId, rowEl, msgObj, { fromHold: true });
       };
 
       rowEl.addEventListener('touchstart', (e) => {
@@ -8179,11 +8427,11 @@ export function createCyberPhoneUI(callbacks) {
       rowEl.addEventListener('touchcancel', clearPress, { passive: true });
 
       rowEl.addEventListener('mousedown', (e) => {
-        if (ui.imSelectMode || e.button !== 0 || isInteractiveSubControl(e.target)) return;
+        if (ui.imSelectMode || e.button !== 0 || e.ctrlKey || isInteractiveSubControl(e.target)) return;
         startX = e.clientX;
         startY = e.clientY;
         clearPress();
-        if (win) pressTimer = win.setTimeout(triggerMenu, 440);
+        if (win) pressTimer = win.setTimeout(triggerMenu, 420);
       });
       rowEl.addEventListener('mousemove', (e) => {
         if (!pressTimer) return;
@@ -8195,11 +8443,16 @@ export function createCyberPhoneUI(callbacks) {
       rowEl.addEventListener('mouseleave', clearPress);
 
       rowEl.addEventListener('contextmenu', (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('.st-cp-imapp-popmenu')) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         clearPress();
         if (!ui.imSelectMode) {
-          if (allowQuote) openBubbleActionMenu(cleanId, rowEl);
+          if (allowQuote) openBubbleActionMenu(cleanId, rowEl, msgObj, { fromHold: false });
           else enterMultiSelectWith(cleanId);
         } else {
           if (ui.imSelectedIds.has(cleanId)) ui.imSelectedIds.delete(cleanId);
@@ -8212,7 +8465,7 @@ export function createCyberPhoneUI(callbacks) {
         if (!ui.imSelectMode && isInteractiveSubControl(e.target)) {
           return;
         }
-        if (ui.imSuppressClickRowId === cleanId && Date.now() < (ui.imSuppressClickUntil || 0)) {
+        if (ui.imPointerHoldingMenu || (ui.imSuppressClickRowId === cleanId && Date.now() < (ui.imSuppressClickUntil || 0))) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -8224,8 +8477,9 @@ export function createCyberPhoneUI(callbacks) {
           return;
         }
         if (ui.imActionBubble) {
-          ui.imActionBubble = null;
-          paint(true);
+          e.preventDefault();
+          e.stopPropagation();
+          closeBubbleActionMenuInPlace();
         }
       }, true);
 
@@ -8242,33 +8496,7 @@ export function createCyberPhoneUI(callbacks) {
         return null;
       }
       const showBelow = Boolean(isFirstMsg || ui.imActionBubble.flipBelow);
-      return h('div', {
-        class: `st-cp-imapp-popmenu ${sideCls}${showBelow ? ' is-below' : ''}`,
-        role: 'menu',
-        'aria-label': '消息操作：多选删除或引用回复',
-        onclick: (e) => e.stopPropagation(),
-      },
-      h('button', {
-        type: 'button',
-        role: 'menuitem',
-        class: 'st-cp-imapp-popmenu__btn',
-        'data-cp-focus': `im-pop-select:${msgObj.id}`,
-        onclick: (e) => {
-          e.stopPropagation();
-          enterMultiSelectWith(msgObj.id);
-        },
-      }, icon('checklist'), h('span', { text: '多选' })),
-      h('span', { class: 'st-cp-imapp-popmenu__sep', 'aria-hidden': 'true' }),
-      h('button', {
-        type: 'button',
-        role: 'menuitem',
-        class: 'st-cp-imapp-popmenu__btn',
-        'data-cp-focus': `im-pop-quote:${msgObj.id}`,
-        onclick: (e) => {
-          e.stopPropagation();
-          activateIMessageQuote(contactName, msgObj, contact);
-        },
-      }, icon('replyturn'), h('span', { text: '引用' })));
+      return createBubbleDualPopoverNode(msgObj, sideCls, showBelow);
     };
 
     const jumpToQuotedMessage = (quoteObj) => {
@@ -9246,29 +9474,43 @@ export function createCyberPhoneUI(callbacks) {
 
     const chatScroller = scroller(`imessage:chat:${contactName}`, 'st-cp-imapp-message-list', msgNodes);
     chatScroller.addEventListener('scroll', () => {
-      if (ui.imActionBubble) {
-        ui.imActionBubble = null;
-        if (typeof chatScroller.querySelectorAll === 'function') {
-          chatScroller.querySelectorAll('.st-cp-imapp-popmenu').forEach((n) => n.remove());
-          chatScroller.querySelectorAll('.st-cp-imapp-bubble-row.is-menu-open').forEach((n) => n.classList.remove('is-menu-open'));
-        }
+      if (!ui.imActionBubble) return;
+      const now = Date.now();
+      if (now - (chatScroller.__cpRestoredAt || 0) < 120 || now - (ui.imActionBubble.openedAt || 0) < 120) {
+        return;
+      }
+      const baseScroll = typeof ui.imActionBubble.openScrollTop === 'number'
+        ? ui.imActionBubble.openScrollTop
+        : chatScroller.scrollTop;
+      if (Math.abs((chatScroller.scrollTop || 0) - baseScroll) > 8) {
+        closeBubbleActionMenuInPlace();
       }
     }, { passive: true });
 
-    return h('section', {
+    const chatSection = h('section', {
       class: 'st-cp-app st-cp-imapp st-cp-imapp-chat',
       'aria-label': `与 ${contactName} 的聊天`,
-      onclick: () => {
-        if (ui.imActionBubble) {
-          ui.imActionBubble = null;
-          paint(true);
-        }
-      },
     },
       header,
       chatScroller,
       inputArea,
       lightboxNode);
+
+    chatSection.addEventListener('click', (e) => {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('.st-cp-imapp-popmenu')) {
+        return;
+      }
+      if (ui.imPointerHoldingMenu || Date.now() < (ui.imSuppressClickUntil || 0)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (ui.imActionBubble) {
+        closeBubbleActionMenuInPlace();
+      }
+    }, true);
+
+    return chatSection;
   }
 
   /* ---------------------------- 线上专属预设（设置内） ---------------------------- */
@@ -11636,6 +11878,18 @@ export function createCyberPhoneUI(callbacks) {
 
             return [
               row('主题', segmented([{ value: 'day', label: '日间' }, { value: 'night', label: '夜间' }], vm.prefs.theme, setTheme, '主题', 'set-theme')),
+              h('div', { class: 'st-cp-row st-cp-row--stack' },
+                h('span', { class: 'st-cp-row__label', text: '缩小悬浮样式' }),
+                segmented([
+                  { value: 'auto', label: '自动' },
+                  { value: 'tab', label: '侧签' },
+                  { value: 'bar', label: '呼吸条' },
+                  { value: 'classic', label: '原本' },
+                ], vm.prefs.orbStyle || 'auto', setOrbStyle, '缩小悬浮样式', 'set-orb-style', 'st-cp-seg--block st-cp-seg--sm'),
+                h('span', {
+                  class: 'st-cp-row__desc',
+                  text: `自动模式下电脑/大屏默认「侧签」，手机默认「呼吸条」（当前生效：${resolvedOrbStyle === 'bar' ? '极简呼吸条' : resolvedOrbStyle === 'classic' ? '原版圆球' : '灵动侧签'}）。`,
+                })),
               row('默认显示语言', segmented([{ value: 'zh', label: '中文' }, { value: 'en', label: '英文' }], vm.prefs.defaultLanguage, setDefaultLanguage, '默认显示语言', 'set-lang'), '双语消息与海外帖子默认先看中文译文还是英文原文，单条仍可随时点按钮切换。'),
               h('div', { class: 'st-cp-row st-cp-row--stack' },
                 h('div', { class: 'st-cp-set-media-line' },
@@ -11834,7 +12088,8 @@ export function createCyberPhoneUI(callbacks) {
     const avatarEntries = Object.entries(vm.prefs.customAvatars);
     const chatAvatarEntries = Object.entries(vm.prefs.chatAvatars || {});
     const prevChatAvatars = prevPrefs.chatAvatars || {};
-    const appearanceChanged = prevPrefs.wallpaper !== vm.prefs.wallpaper ||
+    const appearanceChanged = prevPrefs.orbStyle !== vm.prefs.orbStyle ||
+      prevPrefs.wallpaper !== vm.prefs.wallpaper ||
       prevPrefs.wallpaperTextMode !== vm.prefs.wallpaperTextMode ||
       prevPrefs.wallpaperAutoTone !== vm.prefs.wallpaperAutoTone ||
       Object.keys(prevPrefs.customAvatars).length !== avatarEntries.length ||

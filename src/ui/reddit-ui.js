@@ -3,7 +3,7 @@ import {
   parseRedditMediaSegments,
   buildRedditCommentTree,
 } from '../core/reddit-protocol.js';
-import { sanitizeGeneratedImageUrl } from '../core/image-bridge.js';
+import { sanitizeGeneratedImageUrl, toDisplayImageUrl } from '../core/image-bridge.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const COMMUNITY_COLORS = ['#8ba8b6', '#a88bb6', '#91b88b', '#b69b79', '#7f9fc2', '#ae8992'];
@@ -179,6 +179,21 @@ function normalizeForumState(vm) {
           title: str(p.title),
           body: str(p.body),
           commentsLoaded: p.commentsLoaded === true,
+          generatedMedia: (() => {
+            const out = {};
+            if (isObj(p.generatedMedia)) {
+              for (const [k, v] of Object.entries(p.generatedMedia)) {
+                const cu = sanitizeGeneratedImageUrl(toDisplayImageUrl(v) || v);
+                if (cu) out[String(k)] = cu;
+              }
+            } else if (Array.isArray(p.generatedMedia)) {
+              p.generatedMedia.forEach((v, mi) => {
+                const cu = sanitizeGeneratedImageUrl(toDisplayImageUrl(v) || v);
+                if (cu) out[String(mi)] = cu;
+              });
+            }
+            return out;
+          })(),
           comments: Array.isArray(p.comments)
             ? p.comments
                 .filter(isObj)
@@ -540,22 +555,32 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return badge;
   }
 
-  function appendRichBody(doc, container, text, clampText, post = null) {
+  function appendRichBody(doc, container, text, clampText, post = null, fallbackMediaSegs = null) {
     const segments = parseRedditMediaSegments(text);
-    const mediaSegs = segments.filter((s) => s.type !== 'text');
-    let mediaCounter = 0;
-    for (const seg of segments) {
+    const hasOwnMedia = segments.some((s) => s.type !== 'text');
+    const finalSegments = (!hasOwnMedia && Array.isArray(fallbackMediaSegs) && fallbackMediaSegs.length > 0)
+      ? [...segments, ...fallbackMediaSegs]
+      : segments;
+    const photoSegs = finalSegments.filter((s) => s.type === 'photo');
+    let photoCounter = 0;
+    for (const seg of finalSegments) {
       if (seg.type === 'text') {
         container.appendChild(
           makeEl(doc, 'p', `st-cp-rd-body${clampText ? ' st-cp-rd-body--clamp' : ''}`, seg.content)
         );
       } else {
-        const currentMediaIdx = mediaCounter;
-        mediaCounter += 1;
-        const genUrl = post && post.generatedMedia
-          ? sanitizeGeneratedImageUrl(post.generatedMedia[String(currentMediaIdx)] || post.generatedMedia[currentMediaIdx] || '')
+        const isPhoto = seg.type === 'photo';
+        const currentPhotoIdx = isPhoto ? photoCounter : -1;
+        if (isPhoto) photoCounter += 1;
+        const genUrl = isPhoto && post && post.generatedMedia
+          ? sanitizeGeneratedImageUrl(
+              toDisplayImageUrl(post.generatedMedia[String(currentPhotoIdx)] || post.generatedMedia[currentPhotoIdx] || '')
+              || post.generatedMedia[String(currentPhotoIdx)]
+              || post.generatedMedia[currentPhotoIdx]
+              || ''
+            )
           : '';
-        const clickable = Boolean(post && seg.type === 'photo' && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function');
+        const clickable = Boolean(post && isPhoto && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function');
         const media = makeEl(
           doc,
           clickable ? 'button' : 'div',
@@ -567,12 +592,14 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
           media.setAttribute('aria-label', `显影或查看配图：${seg.content}`);
           media.addEventListener('click', (e) => {
             e.stopPropagation();
-            const photoSegs = mediaSegs.filter((s) => s.type === 'photo');
-            const items = photoSegs.map((ps, i) => ({
-              mediaIndex: i,
-              caption: ps.content,
-              url: sanitizeGeneratedImageUrl(post?.generatedMedia?.[String(i)] || post?.generatedMedia?.[i] || ''),
-            }));
+            const items = photoSegs.map((ps, i) => {
+              const rawU = post?.generatedMedia?.[String(i)] || post?.generatedMedia?.[i] || '';
+              return {
+                mediaIndex: i,
+                caption: ps.content,
+                url: sanitizeGeneratedImageUrl(toDisplayImageUrl(rawU) || rawU),
+              };
+            });
             lastCallbacks.onOpenMediaLightbox({
               appId: 'forum',
               postId: post.id,
@@ -581,7 +608,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
               time: post.time || '',
               isPlayerPost: false,
               isAltAccount: false,
-              mediaIndex: currentMediaIdx,
+              mediaIndex: currentPhotoIdx,
               totalMediaCount: Math.max(1, items.length),
               items,
             });
@@ -655,6 +682,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const preferZh = local.defaultLang === 'zh';
     const showTr = parts.hasTranslation && (preferZh ? !local.translatedKeys.has(translationKey) : local.translatedKeys.has(translationKey));
 
+    const origMediaFallback = parseRedditMediaSegments(parts.original).filter((s) => s.type !== 'text');
     const origBox = makeEl(doc, 'div', 'st-cp-rd-rich-original');
     appendRichBody(doc, origBox, parts.original, clampText, post);
     origBox.hidden = showTr;
@@ -662,7 +690,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     if (parts.hasTranslation) {
       const trBox = makeEl(doc, 'div', 'st-cp-rd-rich-translation st-cp-rd-text-translation');
-      appendRichBody(doc, trBox, parts.translation, clampText, post);
+      appendRichBody(doc, trBox, parts.translation, clampText, post, origMediaFallback);
       trBox.hidden = !showTr;
       wrapper.appendChild(trBox);
 

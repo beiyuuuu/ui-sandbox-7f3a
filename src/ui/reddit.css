@@ -1381,11 +1381,28 @@
   cursor: pointer;
 }
 
+#st-cyber-phone-root .st-cp-rd-media.has-img {
+  aspect-ratio: auto;
+  max-height: none;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
 #st-cyber-phone-root .st-cp-rd-media-img {
   width: 100%;
-  max-height: 280px;
+  max-height: 360px;
   object-fit: cover;
-  border-radius: 10px;
+  border-radius: 0;
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 0;
+}
+
+#st-cyber-phone-root .st-cp-rd-media.has-img .st-cp-rd-media-desc {
+  padding: 8px 12px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
 }

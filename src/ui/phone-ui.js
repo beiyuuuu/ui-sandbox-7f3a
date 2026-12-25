@@ -12230,6 +12230,7 @@ export function createCyberPhoneUI(callbacks) {
     const prevPrefs = vm.prefs;
     const prevAiSig = computeAiStreamSig(vm);
     const prevIdentitySig = computeIdentitySig(vm);
+    const prevPhotosCount = arr(vm.photos?.items).length;
     const prevImContact = vm.imessage.activeContact;
     const prevImMsgCount = prevImContact
       ? ((vm.imessage.contacts.find((c) => c.name === prevImContact) || {}).messages || []).length
@@ -12279,9 +12280,10 @@ export function createCyberPhoneUI(callbacks) {
       avatarEntries.some(([key, url]) => prevPrefs.customAvatars[key] !== url) ||
       Object.keys(prevChatAvatars).length !== chatAvatarEntries.length ||
       chatAvatarEntries.some(([key, url]) => prevChatAvatars[key] !== url);
+    const photosChanged = prevPhotosCount !== arr(vm.photos?.items).length;
     const mediaScreensActive = vm.activeScreen === 'camera' || vm.activeScreen === 'photos' || Boolean(ui.mediaLightbox);
     const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
-    const shouldForcePaint = chatChanged || appearanceChanged || identityChanged || forceAiPaint || mediaScreensActive ||
+    const shouldForcePaint = chatChanged || appearanceChanged || photosChanged || identityChanged || forceAiPaint || mediaScreensActive ||
       prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen ||
       (vm.isOpen && !prevOpen);
     paint(shouldForcePaint);

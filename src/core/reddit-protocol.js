@@ -86,7 +86,7 @@ export function splitRedditTranslation(text) {
 export function parseRedditMediaSegments(text) {
   const value = String(text ?? '');
   if (!value.trim()) return [];
-  const pattern = /\[(Photo|Video):([\s\S]*?)\]/gi;
+  const pattern = /\[(Photo|Video|图片|视频)[:：]([\s\S]*?)\]/gi;
   const segments = [];
   let at = 0;
   let match;
@@ -95,7 +95,8 @@ export function parseRedditMediaSegments(text) {
     if (before) {
       segments.push({ type: 'text', content: before });
     }
-    const kind = match[1].toLowerCase() === 'video' ? 'video' : 'photo';
+    const rawKind = match[1].toLowerCase();
+    const kind = rawKind === 'video' || rawKind === '视频' ? 'video' : 'photo';
     segments.push({ type: kind, content: match[2].trim() });
     at = pattern.lastIndex;
   }

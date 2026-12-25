@@ -16,7 +16,16 @@ import { createWeChatSubApp } from './wechat-ui.js';
 import { createContactsSubApp } from './contacts-ui.js';
 import { createAiSubApp } from './ai-ui.js';
 import { createNotesSubApp } from './notes-ui.js';
+import { createCameraSubApp } from './camera-ui.js';
+import { createPhotosSubApp } from './photos-ui.js';
 import { NATIVE_APP_ICONS } from './app-icons.js';
+import {
+  sanitizeCameraConfig,
+  normalizePhotosState,
+  extractWeiboMediaSegments,
+  sanitizeGeneratedImageUrl,
+  toDisplayImageUrl,
+} from '../core/image-bridge.js';
 import {
   createFreshNotesState,
   normalizeNotesState,
@@ -50,7 +59,7 @@ export function createCyberPhoneUI(callbacks) {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const ROOT_ID = 'st-cyber-phone-root';
   const ORB_ID = 'st-cyber-phone-orb';
-  const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'notes', 'wallet', 'appstore', 'contacts', 'settings'];
+  const SCREENS = ['home', 'weibo', 'wechat', 'imessage', 'forum', 'facebook', 'live', 'x', 'ai', 'notes', 'camera', 'photos', 'wallet', 'appstore', 'contacts', 'settings'];
   const TOGGLEABLE_APPS = ['weibo', 'wechat', 'forum', 'facebook', 'live', 'x', 'ai'];
   const WEIBO_TABS = ['feed', 'following', 'hot', 'mutual', 'me'];
   const RELATIONS = ['mutual', 'following', 'follower', 'none'];
@@ -84,6 +93,8 @@ export function createCyberPhoneUI(callbacks) {
     ['ai_meta', 'AI·Meta'],
     ['ai_dossier', 'AI·蒸馏'],
     ['notes_digest', '备忘录·总结'],
+    ['media_tagger', '配图·生图'],
+    ['avatar_studio', '相机·头像'],
   ];
   const PRESET_SCOPE_IDS = PRESET_SCOPES.map(([id]) => id);
   const AI_SHARE_RECIPIENT = '__ai_assistant__';
@@ -290,6 +301,21 @@ export function createCyberPhoneUI(callbacks) {
       likedByMe: p.likedByMe === true,
       isPlayerPost: p.isPlayerPost === true,
       accountMode: oneOf(p.accountMode, ['main', 'alt'], 'main'),
+      generatedImages: (() => {
+        const out = {};
+        if (isObj(p.generatedImages)) {
+          for (const [k, v] of Object.entries(p.generatedImages)) {
+            const cu = toDisplayImageUrl(v);
+            if (cu) out[String(k)] = cu;
+          }
+        } else if (Array.isArray(p.generatedImages)) {
+          p.generatedImages.forEach((v, idx) => {
+            const cu = toDisplayImageUrl(v);
+            if (cu) out[String(idx)] = cu;
+          });
+        }
+        return out;
+      })(),
       comments: arr(p.comments).map((c, ci) => normComment(c, ci, id)).filter(Boolean),
     };
   }
@@ -485,6 +511,17 @@ export function createCyberPhoneUI(callbacks) {
           }
           return outMap;
         })(),
+        chatAvatars: (() => {
+          const rawMap = isObj(cs.avatars) ? cs.avatars : (isObj(prefs.chatAvatars) ? prefs.chatAvatars : {});
+          const outMap = {};
+          for (const [k, v] of Object.entries(rawMap)) {
+            const ck = normalizeCustomAvatarKey(k);
+            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+            if (ck && cv) outMap[ck] = cv;
+          }
+          return outMap;
+        })(),
+        cameraConfig: sanitizeCameraConfig(prefs.cameraConfig),
       },
       memoryStatus: {
         baibaiDetected: memStatusRaw.baibaiDetected === true,
@@ -516,6 +553,19 @@ export function createCyberPhoneUI(callbacks) {
       contacts: contactsNorm,
       ai: aiNorm,
       notes: notesNorm,
+      photos: normalizePhotosState(apps.photos),
+      avatars: (() => {
+        const rawMap = isObj(cs.avatars) ? cs.avatars : {};
+        const outMap = {};
+        for (const [k, v] of Object.entries(rawMap)) {
+          const ck = normalizeCustomAvatarKey(k);
+          const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+          if (ck && cv) outMap[ck] = cv;
+        }
+        return outMap;
+      })(),
+      imageStatus: isObj(r.imageStatus) ? r.imageStatus : null,
+      cameraTask: isObj(r.cameraTask) ? r.cameraTask : null,
       notesDeltaReport,
       currentStoryFloor,
       dataStats: normDataStats(r.dataStats, {
@@ -1013,6 +1063,7 @@ export function createCyberPhoneUI(callbacks) {
     modelListOpen: { phone: true, ai: true },
     presetListOpen: { phone: true, ai: true },
     imLightbox: null,
+    mediaLightbox: null,
     shareSheet: null,
     imCurrency: '',
     inspectorTab: 'main',
@@ -1124,6 +1175,16 @@ export function createCyberPhoneUI(callbacks) {
     notifyIsland: (text, kind) => notifyIsland(text, kind),
   });
   const aiSubApp = createAiSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const cameraSubApp = createCameraSubApp({
+    getDoc: () => doc,
+    getWin: () => win,
+    notifyIsland: (text, kind) => notifyIsland(text, kind),
+  });
+  const photosSubApp = createPhotosSubApp({
     getDoc: () => doc,
     getWin: () => win,
     notifyIsland: (text, kind) => notifyIsland(text, kind),
@@ -3312,13 +3373,21 @@ export function createCyberPhoneUI(callbacks) {
           h('div', { class: 'st-cp-empty__desc', text: '数据有点乱，回桌面重新进一次试试。' }),
           h('button', { type: 'button', class: 'st-cp-btn st-cp-btn--primary', onclick: () => switchScreen('home') }, '回到桌面')));
     }
-    const overlay = ui.shareSheet ? buildShareSheetOverlay() : null;
-    if (overlay) {
+    const overlays = [];
+    if (ui.shareSheet) {
+      const sh = buildShareSheetOverlay();
+      if (sh) overlays.push(sh);
+    }
+    if (ui.mediaLightbox) {
+      const ml = buildGlobalMediaLightbox();
+      if (ml) overlays.push(ml);
+    }
+    if (overlays.length > 0) {
       if (host.firstChild === view) {
         while (host.childNodes.length > 1) host.removeChild(host.lastChild);
-        host.appendChild(overlay);
+        for (const ov of overlays) host.appendChild(ov);
       } else {
-        host.replaceChildren(view, overlay);
+        host.replaceChildren(view, ...overlays);
       }
     } else if (host.childNodes.length !== 1 || host.firstChild !== view) {
       host.replaceChildren(view);
@@ -3358,6 +3427,8 @@ export function createCyberPhoneUI(callbacks) {
     if (vm.activeScreen === 'x') return buildX();
     if (vm.activeScreen === 'ai') return buildAi();
     if (vm.activeScreen === 'notes') return buildNotes();
+    if (vm.activeScreen === 'camera') return buildCamera();
+    if (vm.activeScreen === 'photos') return buildPhotos();
     if (vm.activeScreen === 'wallet') return buildWallet();
     if (vm.activeScreen === 'appstore') return buildAppStore();
     if (vm.activeScreen === 'contacts') return buildContacts();
@@ -3433,6 +3504,383 @@ export function createCyberPhoneUI(callbacks) {
     return notesSubApp.render(doc, notesVm);
   }
 
+  function buildCamera() {
+    const safeCamCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => notifyIsland(errText(err, '相机操作失败'), 'error'));
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '相机操作失败'), 'error');
+        return undefined;
+      }
+    };
+    const camVm = {
+      charName: vm.charName,
+      userName: vm.userName,
+      chatKey: vm.chatKey,
+      isGenerating: vm.isGenerating,
+      generatingLabel: vm.generatingLabel,
+      prefs: vm.prefs,
+      imageStatus: vm.imageStatus,
+      cameraTask: vm.cameraTask,
+      chatState: {
+        avatars: vm.avatars,
+        apps: {
+          weibo: vm.weibo,
+          wechat: vm.wechat,
+          imessage: vm.imessage,
+          x: vm.x,
+          contacts: vm.contacts,
+          photos: vm.photos,
+        },
+      },
+    };
+    const camCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onUpdateCameraConfig: (patch) => safeCamCall('onUpdateCameraConfig', patch),
+      onRefreshImageBackend: () => safeCamCall('onRefreshImageBackend'),
+      onGenerateAvatar: (payload) => safeCamCall('onGenerateAvatar', payload),
+      onBatchGenerateAvatars: (payload) => safeCamCall('onBatchGenerateAvatars', payload),
+      onCancelBatchAvatars: () => safeCamCall('onCancelBatchAvatars'),
+      onResetChatAvatar: (payload) => safeCamCall('onResetChatAvatar', payload),
+      onResetAllChatAvatars: () => safeCamCall('onResetAllChatAvatars'),
+    };
+    return cameraSubApp.render(camVm, camCallbacks);
+  }
+
+  function buildPhotos() {
+    const safePhCall = (name, payload) => {
+      try {
+        const res = payload === undefined ? emit(name) : emit(name, payload);
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => notifyIsland(errText(err, '相册操作失败'), 'error'));
+        }
+        return res;
+      } catch (err) {
+        notifyIsland(errText(err, '相册操作失败'), 'error');
+        return undefined;
+      }
+    };
+    const phVm = {
+      charName: vm.charName,
+      userName: vm.userName,
+      chatKey: vm.chatKey,
+      prefs: vm.prefs,
+      chatState: {
+        avatars: vm.avatars,
+        apps: {
+          weibo: vm.weibo,
+          wechat: vm.wechat,
+          imessage: vm.imessage,
+          forum: vm.forum,
+          facebook: vm.facebook,
+          x: vm.x,
+          photos: vm.photos,
+        },
+      },
+    };
+    const phCallbacks = {
+      onSwitchScreen: (s) => switchScreen(s),
+      onToggleOpen: (next) => setOpen(next),
+      onDeletePhotos: (payload) => safePhCall('onDeletePhotos', payload),
+      onReapplyPhoto: (payload) => safePhCall('onReapplyPhoto', payload),
+    };
+    return photosSubApp.render(phVm, phCallbacks);
+  }
+
+  function resolveLiveMediaUrl(lb, mediaIdx) {
+    if (!lb) return '';
+    const idx = Math.max(0, Number(mediaIdx) || 0);
+    if (lb.appId === 'weibo') {
+      const p = arr(vm.weibo.posts).find((x) => x && x.id === lb.postId);
+      if (p && isObj(p.generatedImages) && p.generatedImages[String(idx)]) {
+        return sanitizeGeneratedImageUrl(p.generatedImages[String(idx)]);
+      }
+    } else if (lb.appId === 'wechat') {
+      const m = arr(vm.wechat.moments).find((x) => x && x.id === lb.postId);
+      if (m && Array.isArray(m.images) && m.images[idx]?.url) {
+        return sanitizeGeneratedImageUrl(m.images[idx].url);
+      }
+    } else if (lb.appId === 'x') {
+      const p = arr(vm.x.posts).find((x) => x && x.id === lb.postId);
+      if (p && Array.isArray(p.media) && p.media[idx]?.url) {
+        return sanitizeGeneratedImageUrl(p.media[idx].url);
+      }
+    } else if (lb.appId === 'facebook') {
+      const p = arr(vm.facebook.posts).find((x) => x && x.id === lb.postId);
+      if (p) {
+        if (lb.commentId && Array.isArray(p.comments)) {
+          const c = p.comments.find((x) => x && x.id === lb.commentId);
+          if (c?.imageUrl) return sanitizeGeneratedImageUrl(c.imageUrl);
+        }
+        if (Array.isArray(p.images) && p.images[idx]?.url) {
+          return sanitizeGeneratedImageUrl(p.images[idx].url);
+        }
+      }
+    } else if (lb.appId === 'forum') {
+      const p = arr(vm.forum.posts).find((x) => x && x.id === lb.postId);
+      if (p && isObj(p.generatedMedia) && p.generatedMedia[String(idx)]) {
+        return sanitizeGeneratedImageUrl(p.generatedMedia[String(idx)]);
+      }
+    } else if (lb.appId === 'imessage') {
+      for (const c of arr(vm.imessage.contacts)) {
+        const m = arr(c.messages).find((x) => x && x.id === (lb.messageId || lb.postId));
+        if (m?.imageUrl) return sanitizeGeneratedImageUrl(m.imageUrl);
+      }
+    }
+    const fallbackItem = Array.isArray(lb.items) ? lb.items[idx] : null;
+    return sanitizeGeneratedImageUrl(fallbackItem?.url || '');
+  }
+
+  function findLatestPhotoForLightbox(lb, mediaIdx) {
+    if (!lb) return null;
+    const pid = String(lb.messageId || lb.postId || '');
+    const idx = Math.max(0, Number(mediaIdx) || 0);
+    return arr(vm.photos?.items).find((it) => (
+      it && it.sourceApp === lb.appId && it.sourcePostId === pid && Number(it.mediaIndex || 0) === idx
+    )) || null;
+  }
+
+  function openMediaLightbox(payload) {
+    if (!isObj(payload)) return;
+    const items = Array.isArray(payload.items) && payload.items.length > 0
+      ? payload.items.map((it, i) => ({
+          mediaIndex: Number.isFinite(Number(it?.mediaIndex)) ? Number(it.mediaIndex) : i,
+          caption: str(it?.caption).trim() || `配图 ${i + 1}`,
+          url: sanitizeGeneratedImageUrl(it?.url || ''),
+        }))
+      : [{ mediaIndex: 0, caption: str(payload.caption).trim() || '配图', url: sanitizeGeneratedImageUrl(payload.url || '') }];
+    const idx = clamp(Number(payload.mediaIndex) || 0, 0, Math.max(0, items.length - 1));
+    ui.mediaLightbox = {
+      appId: str(payload.appId) || 'weibo',
+      postId: str(payload.postId),
+      commentId: str(payload.commentId),
+      messageId: str(payload.messageId),
+      contactId: str(payload.contactId),
+      contactName: str(payload.contactName),
+      authorName: str(payload.authorName),
+      authorHandle: str(payload.authorHandle),
+      time: str(payload.time),
+      isPlayerPost: Boolean(payload.isPlayerPost),
+      isAltAccount: Boolean(payload.isAltAccount),
+      index: idx,
+      totalMediaCount: Math.max(items.length, Number(payload.totalMediaCount) || 1),
+      items,
+      redrawOpen: false,
+      redrawMode: 'direction', // 'direction' | 'direct_tag'
+      userDirection: '',
+      directPrompt: '',
+      directNegative: '',
+      directSize: 'portrait',
+      busy: false,
+      progressText: '',
+      error: '',
+    };
+    const prevPhoto = findLatestPhotoForLightbox(ui.mediaLightbox, items[idx].mediaIndex);
+    if (prevPhoto) {
+      ui.mediaLightbox.directPrompt = prevPhoto.prompt || '';
+      ui.mediaLightbox.directNegative = prevPhoto.negative || '';
+      ui.mediaLightbox.directSize = prevPhoto.size || 'portrait';
+    }
+    paint(true);
+  }
+
+  async function triggerMediaDevelop({ useDirectTag = false } = {}) {
+    const lb = ui.mediaLightbox;
+    if (!lb || lb.busy) return;
+    const curItem = lb.items[lb.index] || lb.items[0];
+    if (!curItem) return;
+    if (useDirectTag && !lb.directPrompt.trim()) {
+      notifyIsland('请先输入英文生图 Tag 再直出', 'info');
+      return;
+    }
+    lb.busy = true;
+    lb.error = '';
+    lb.progressText = useDirectTag ? '正在直连生图插件绘制…' : '正在按预设生成生图词并绘制…';
+    paint(true);
+    try {
+      const res = await emit('onDevelopMedia', {
+        appId: lb.appId,
+        postId: lb.postId,
+        commentId: lb.commentId,
+        messageId: lb.messageId,
+        contactId: lb.contactId,
+        contactName: lb.contactName,
+        authorName: lb.authorName,
+        authorHandle: lb.authorHandle,
+        isPlayerPost: lb.isPlayerPost,
+        isAltAccount: lb.isAltAccount,
+        mediaIndex: curItem.mediaIndex,
+        totalMediaCount: lb.totalMediaCount,
+        caption: curItem.caption,
+        userDirection: useDirectTag ? '' : lb.userDirection.trim(),
+        directPrompt: useDirectTag ? lb.directPrompt.trim() : '',
+        directNegative: useDirectTag ? lb.directNegative.trim() : '',
+        directSize: useDirectTag ? lb.directSize : '',
+      });
+      if (ui.mediaLightbox === lb) {
+        if (res && res.ok && res.url) {
+          curItem.url = sanitizeGeneratedImageUrl(res.url);
+          if (res.prompt) lb.directPrompt = res.prompt;
+          if (res.negative !== undefined) lb.directNegative = res.negative;
+          if (res.size) lb.directSize = res.size;
+          lb.redrawOpen = false;
+        } else if (res && res.error) {
+          lb.error = str(res.error);
+        }
+      }
+    } catch (err) {
+      if (ui.mediaLightbox === lb) {
+        lb.error = errText(err, '配图显影失败');
+      }
+    } finally {
+      if (ui.mediaLightbox === lb) {
+        lb.busy = false;
+        lb.progressText = '';
+        paint(true);
+      }
+    }
+  }
+
+  function buildGlobalMediaLightbox() {
+    const lb = ui.mediaLightbox;
+    if (!lb) return null;
+    const curItem = lb.items[lb.index] || lb.items[0];
+    if (!curItem) return null;
+    const liveUrl = resolveLiveMediaUrl(lb, curItem.mediaIndex) || curItem.url;
+    const appTitleMap = { weibo: '微博', wechat: '朋友圈', x: 'X', facebook: 'Facebook', forum: 'Reddit', imessage: 'iMessage' };
+    const headTitle = [
+      appTitleMap[lb.appId] || lb.appId,
+      lb.authorName,
+      lb.items.length > 1 ? `(${lb.index + 1}/${lb.items.length})` : '',
+    ].filter(Boolean).join(' · ');
+
+    const switchIdx = (nextIdx) => {
+      lb.index = clamp(nextIdx, 0, lb.items.length - 1);
+      const nextIt = lb.items[lb.index];
+      const prevPh = findLatestPhotoForLightbox(lb, nextIt.mediaIndex);
+      lb.directPrompt = prevPh?.prompt || '';
+      lb.directNegative = prevPh?.negative || '';
+      lb.directSize = prevPh?.size || 'portrait';
+      lb.error = '';
+      paint(true);
+    };
+
+    const redrawPanel = lb.redrawOpen
+      ? h('div', { class: 'st-cp-ml-redraw', onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'st-cp-ml-redraw__tabs' },
+          h('button', {
+            type: 'button',
+            class: `st-cp-ml-rtab${lb.redrawMode === 'direction' ? ' is-active' : ''}`,
+            onclick: () => { lb.redrawMode = 'direction'; paint(true); },
+          }, '中文改词（走预设）'),
+          h('button', {
+            type: 'button',
+            class: `st-cp-ml-rtab${lb.redrawMode === 'direct_tag' ? ' is-active' : ''}`,
+            onclick: () => { lb.redrawMode = 'direct_tag'; paint(true); },
+          }, '手改英文 Tag 直出（省 LLM）')),
+        lb.redrawMode === 'direction'
+          ? h('div', { class: 'st-cp-ml-redraw__body' },
+            h('input', {
+              type: 'text',
+              class: 'st-cp-ml-input',
+              'data-cp-focus': 'ml-direction',
+              placeholder: '输入补充画面要求（如：改成侧颜夜景、温暖咖啡馆光线）',
+              value: lb.userDirection,
+              oninput: (e) => { lb.userDirection = e.target.value; },
+            }),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-ml-submit',
+              disabled: lb.busy ? true : null,
+              onclick: () => triggerMediaDevelop({ useDirectTag: false }),
+            }, lb.busy ? '显影中…' : '✨ 按此要求重写并出图'))
+          : h('div', { class: 'st-cp-ml-redraw__body' },
+            h('textarea', {
+              class: 'st-cp-ml-textarea',
+              rows: '3',
+              'data-cp-focus': 'ml-direct-prompt',
+              placeholder: '输入或修改英文生图 Tag（直接发给生图插件，不消耗 LLM）',
+              value: lb.directPrompt,
+              oninput: (e) => { lb.directPrompt = e.target.value; },
+            }),
+            h('div', { class: 'st-cp-ml-size-row' },
+              ['portrait', 'square', 'landscape'].map((sz) => h('button', {
+                type: 'button',
+                class: `st-cp-ml-szbtn${lb.directSize === sz ? ' is-active' : ''}`,
+                onclick: () => { lb.directSize = sz; paint(true); },
+              }, sz === 'portrait' ? '竖图' : (sz === 'square' ? '方图 1:1' : '横图')))),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-ml-submit',
+              disabled: lb.busy ? true : null,
+              onclick: () => triggerMediaDevelop({ useDirectTag: true }),
+            }, lb.busy ? '绘制中…' : '⚡ 按此 Tag 直出')))
+      : null;
+
+    return h('div', {
+      class: 'st-cp-ml-overlay',
+      role: 'dialog',
+      'aria-label': '配图显影与预览',
+      onclick: () => { if (!lb.busy) { ui.mediaLightbox = null; paint(true); } },
+    },
+    h('div', { class: 'st-cp-ml-top', onclick: (e) => e.stopPropagation() },
+      h('span', { class: 'st-cp-ml-title', text: headTitle }),
+      h('button', {
+        type: 'button',
+        class: 'st-cp-ml-close',
+        'aria-label': '关闭配图预览',
+        onclick: () => { ui.mediaLightbox = null; paint(true); },
+      }, '×')),
+    h('div', { class: 'st-cp-ml-stage', onclick: (e) => e.stopPropagation() },
+      liveUrl
+        ? h('img', { class: 'st-cp-ml-img', src: liveUrl, alt: curItem.caption })
+        : h('div', { class: 'st-cp-ml-scene' },
+          h('div', { class: 'st-cp-ml-scene__badge', text: '尚未显影 · 文字画面描述' }),
+          h('div', { class: 'st-cp-ml-scene__text', text: curItem.caption })),
+      lb.busy
+        ? h('div', { class: 'st-cp-ml-loading', text: lb.progressText || '正在显影生图…' })
+        : null,
+      lb.error
+        ? h('div', { class: 'st-cp-ml-error', text: lb.error })
+        : null),
+    h('div', { class: 'st-cp-ml-caption', onclick: (e) => e.stopPropagation(), text: curItem.caption }),
+    redrawPanel,
+    h('div', { class: 'st-cp-ml-actions', onclick: (e) => e.stopPropagation() },
+      lb.items.length > 1
+        ? h('button', {
+          type: 'button',
+          class: 'st-cp-ml-btn st-cp-ml-btn--nav',
+          disabled: lb.index <= 0 || lb.busy ? true : null,
+          onclick: () => switchIdx(lb.index - 1),
+        }, '‹')
+        : null,
+      h('button', {
+        type: 'button',
+        class: 'st-cp-ml-btn st-cp-ml-btn--primary',
+        disabled: lb.busy ? true : null,
+        onclick: () => triggerMediaDevelop({ useDirectTag: false }),
+      }, lb.busy ? '显影中…' : (liveUrl ? '↻ 重Roll' : '✨ 显影生图')),
+      h('button', {
+        type: 'button',
+        class: `st-cp-ml-btn st-cp-ml-btn--ghost${lb.redrawOpen ? ' is-active' : ''}`,
+        disabled: lb.busy ? true : null,
+        onclick: () => { lb.redrawOpen = !lb.redrawOpen; paint(true); },
+      }, '✏️ 改词重绘'),
+      lb.items.length > 1
+        ? h('button', {
+          type: 'button',
+          class: 'st-cp-ml-btn st-cp-ml-btn--nav',
+          disabled: lb.index >= lb.items.length - 1 || lb.busy ? true : null,
+          onclick: () => switchIdx(lb.index + 1),
+        }, '›')
+        : null));
+  }
+
   function buildWeChat() {
     const wechatVm = {
       isOpen: vm.isOpen,
@@ -3471,6 +3919,7 @@ export function createCyberPhoneUI(callbacks) {
       onDeleteWeChatComment: (payload) => safeWeChatCall('onDeleteWeChatComment', payload),
       onEditWeChatMoment: (payload) => safeWeChatCall('onEditWeChatMoment', payload),
       onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
+      onOpenMediaLightbox: (payload) => openMediaLightbox(payload),
     };
     return wechatSubApp.render(wechatVm, wechatCallbacks);
   }
@@ -3559,6 +4008,7 @@ export function createCyberPhoneUI(callbacks) {
       onUpdateXFollow: (payload) => safeXCall('onUpdateXFollow', payload),
       onMarkXNotificationsRead: (payload) => safeXCall('onMarkXNotificationsRead', payload),
       onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
+      onOpenMediaLightbox: (payload) => openMediaLightbox(payload),
     };
     return xSubApp.render(xVm, xCallbacks);
   }
@@ -3645,6 +4095,7 @@ export function createCyberPhoneUI(callbacks) {
       onMarkFacebookNotificationRead: (payload) => safeFbCall('onMarkFacebookNotificationRead', payload),
       onEditFacebookCache: (payload) => safeFbCall('onEditFacebookCache', payload),
       onRequestAvatarUpload: (payload) => openAvatarFilePicker(payload),
+      onOpenMediaLightbox: (payload) => openMediaLightbox(payload),
     };
     return facebookSubApp.render(fbVm, fbCallbacks);
   }
@@ -3682,6 +4133,7 @@ export function createCyberPhoneUI(callbacks) {
       onDeleteForumComment: (payload) => safeForumCall('onDeleteForumComment', payload),
       onToggleJoinForumCommunity: (payload) => safeForumCall('onToggleJoinForumCommunity', payload),
       onSetForumPlayerHandle: (payload) => safeForumCall('onSetForumPlayerHandle', payload),
+      onOpenMediaLightbox: (payload) => openMediaLightbox(payload),
     };
     return redditSubApp.render(forumVm, forumCallbacks);
   }
@@ -3940,6 +4392,7 @@ export function createCyberPhoneUI(callbacks) {
     const xImg = nativeIconImg('x');
     const aiImg = nativeIconImg(aiBrand);
     const notesImg = nativeIconImg('notes');
+    const cameraImg = nativeIconImg('camera');
     const walletImg = nativeIconImg('wallet');
     const appstoreImg = nativeIconImg('appstore');
     const msgImg = nativeIconImg('messages');
@@ -3976,6 +4429,15 @@ export function createCyberPhoneUI(callbacks) {
           : (notesQueued > 0 ? `备忘录，${notesQueued} 条待带入正戏` : '备忘录'),
         onClick: () => switchScreen('notes'),
       }),
+      appIcon({
+        key: 'camera',
+        label: '相机',
+        glyph: cameraImg || icon('camera', 'st-cp-glyph-icon'),
+        hasImg: !!cameraImg,
+        badge: 0,
+        aria: '相机 · 全员头像工坊与生图设置',
+        onClick: () => switchScreen('camera'),
+      }),
       appIcon({ key: 'wallet', label: '钱包', glyph: walletImg || icon('wallet', 'st-cp-glyph-icon'), hasImg: !!walletImg, badge: 0, aria: '钱包 · API 与算力中心', onClick: () => switchScreen('wallet') }),
       appIcon({ key: 'appstore', label: 'App Store', glyph: appstoreImg || h('span', { class: 'st-cp-glyph', text: 'A' }), hasImg: !!appstoreImg, badge: 0, aria: 'App Store · 管理桌面应用', onClick: () => switchScreen('appstore') }),
     );
@@ -3987,7 +4449,7 @@ export function createCyberPhoneUI(callbacks) {
     const dock = h('nav', { class: 'st-cp-dock', 'aria-label': '程序坞' },
       dockIcon('msg', '信息', msgImg || icon('bubble'), () => switchScreen('imessage'), vm.imessage.unreadCount, !!msgImg),
       dockIcon('contacts', '通讯录', contactsImg || icon('contactsbook'), () => switchScreen('contacts'), contactsUnread, !!contactsImg),
-      dockIcon('photos', '相册', photosImg || icon('flower'), () => notifyIsland('相册 · 后续版本解锁', 'info'), 0, !!photosImg),
+      dockIcon('photos', '相册', photosImg || icon('flower'), () => switchScreen('photos'), 0, !!photosImg),
       dockIcon('settings', '设置', settingsImg || icon('gear'), () => switchScreen('settings'), 0, !!settingsImg));
 
     return h('div', { class: 'st-cp-app st-cp-home' },
@@ -4656,7 +5118,51 @@ export function createCyberPhoneUI(callbacks) {
       p.topicTag && !p.content.includes(p.topicTag)
         ? h('div', { class: 'st-cp-post__topicline' }, richText(p.topicTag, 'st-cp-post__topicwrap'))
         : null,
-      p.content ? richText(p.content, 'st-cp-post__content') : h('div', { class: 'st-cp-post__content st-cp-muted', text: '（这条微博没有文字）' }),
+      (() => {
+        const wbMedia = extractWeiboMediaSegments(p.content);
+        const nodes = [];
+        if (wbMedia.cleanText) {
+          nodes.push(richText(wbMedia.cleanText, 'st-cp-post__content'));
+        } else if (wbMedia.captions.length === 0) {
+          nodes.push(h('div', { class: 'st-cp-post__content st-cp-muted', text: '（这条微博没有文字）' }));
+        }
+        if (wbMedia.captions.length > 0) {
+          const genMap = isObj(p.generatedImages) ? p.generatedImages : {};
+          const items = wbMedia.captions.map((cap, idx) => ({
+            mediaIndex: idx,
+            caption: cap,
+            url: sanitizeGeneratedImageUrl(genMap[String(idx)] || ''),
+          }));
+          const mediaGrid = h('div', { class: `st-cp-wb-media-grid${items.length === 1 ? ' is-single' : ''}` },
+            items.map((it) => h('button', {
+              type: 'button',
+              class: `st-cp-wb-media-card${it.url ? ' has-img' : ''}`,
+              'aria-label': `查看或显影微博配图：${it.caption}`,
+              onclick: (e) => {
+                e.stopPropagation();
+                openMediaLightbox({
+                  appId: 'weibo',
+                  postId: p.id,
+                  authorName: p.authorName,
+                  authorHandle: p.authorHandle || '',
+                  time: p.createdAtLabel || '',
+                  isPlayerPost: Boolean(p.isPlayerPost),
+                  isAltAccount: p.accountMode === 'alt',
+                  mediaIndex: it.mediaIndex,
+                  totalMediaCount: items.length,
+                  items,
+                });
+              },
+            },
+            it.url
+              ? h('img', { class: 'st-cp-wb-media-img', src: it.url, alt: it.caption, loading: 'lazy' })
+              : h('div', { class: 'st-cp-wb-media-scene' },
+                h('span', { class: 'st-cp-wb-media-badge', text: items.length > 1 ? `配图 ${it.mediaIndex + 1}/${items.length} · 点击显影` : '配图 · 点击显影' }),
+                h('span', { class: 'st-cp-wb-media-cap', text: it.caption })))));
+          nodes.push(mediaGrid);
+        }
+        return nodes;
+      })(),
       h('div', { class: 'st-cp-post__actions' },
         h('button', {
           type: 'button',
@@ -7237,24 +7743,59 @@ export function createCyberPhoneUI(callbacks) {
     }
     if (banners.length) msgNodes.push(h('div', { class: 'st-cp-imapp-banners' }, banners));
 
-    const renderPhotoCard = ({ text, imageUrl, pendingFlag, draftFlag, focusKey }) => {
+    const renderPhotoCard = ({ text, imageUrl, messageId = '', senderName = '', isMe = false, pendingFlag, draftFlag, focusKey }) => {
       const cleanUrl = sanitizeIMessageImageUrl(imageUrl);
       const parsed = parseIMessageImageContent(text);
       const caption = parsed.isImage ? parsed.caption : (str(text).trim() || '照片');
       const stateCls = `${pendingFlag ? ' is-pending' : ''}${draftFlag ? ' is-draft' : ''}`;
+      const canDevelop = !draftFlag && Boolean(messageId);
+      const openImMedia = () => {
+        if (canDevelop) {
+          openMediaLightbox({
+            appId: 'imessage',
+            postId: messageId,
+            messageId,
+            contactId: activeObj?.id || '',
+            contactName,
+            authorName: isMe ? (vm.userName || '我') : (senderName || contactName),
+            authorHandle: '',
+            time: '',
+            isPlayerPost: Boolean(isMe),
+            isAltAccount: false,
+            mediaIndex: 0,
+            totalMediaCount: 1,
+            items: [{ mediaIndex: 0, caption, url: cleanUrl }],
+          });
+          return;
+        }
+        if (cleanUrl) {
+          ui.imLightbox = { url: cleanUrl, caption };
+          paint(true);
+        }
+      };
       if (cleanUrl) {
         return h('button', {
           type: 'button',
           class: `st-cp-imapp-photo-card st-cp-imapp-photo-card--img${stateCls}`,
           'data-cp-focus': focusKey || null,
-          'aria-label': `查看照片大图：${caption}`,
-          onclick: () => {
-            ui.imLightbox = { url: cleanUrl, caption };
-            paint(true);
-          },
+          'aria-label': `查看照片大图或重绘：${caption}`,
+          onclick: openImMedia,
         },
         h('img', { class: 'st-cp-imapp-photo-img', src: cleanUrl, alt: caption, draggable: 'false' }),
         caption ? h('span', { class: 'st-cp-imapp-photo-captionbar', text: caption }) : null);
+      }
+      if (canDevelop) {
+        return h('button', {
+          type: 'button',
+          class: `st-cp-imapp-photo-card st-cp-imapp-photo-card--scene${stateCls}`,
+          'data-cp-focus': focusKey || null,
+          'aria-label': `点击显影照片：${caption}`,
+          onclick: openImMedia,
+        },
+        h('div', { class: 'st-cp-imapp-photo-head' },
+          h('span', { class: 'st-cp-imapp-photo-badge' }, icon('photo'), h('span', { text: 'PHOTO · 点击显影' })),
+          h('span', { class: 'st-cp-imapp-photo-lens', 'aria-hidden': 'true' })),
+        h('div', { class: 'st-cp-imapp-photo-scene', text: caption }));
       }
       return h('div', {
         class: `st-cp-imapp-photo-card st-cp-imapp-photo-card--scene${stateCls}`,
@@ -7444,6 +7985,9 @@ export function createCyberPhoneUI(callbacks) {
           contentNode = renderPhotoCard({
             text: photoText,
             imageUrl: m.imageUrl,
+            messageId: m.id,
+            senderName: m.sender || contactName,
+            isMe: m.side === 'me',
             pendingFlag: m.pending,
             draftFlag: false,
             focusKey: `im-photo-view:${m.id}`,
@@ -8767,9 +9311,12 @@ export function createCyberPhoneUI(callbacks) {
     });
 
     const systemCatalog = [
+      ['notes', '备忘录', '跨应用增量纪要与防天眼主线同步'],
+      ['camera', '相机', '全员头像工坊、画师串胶卷盒与生图设置'],
       ['wallet', '钱包', '社交刷帖与 AI 助手双算力路由中心'],
       ['messages', '信息（Dock）', '双语私聊、多条暂存与 FaceTime'],
       ['contacts', '通讯录（Dock）', '剧情自动建档、拼音索引与一键私聊'],
+      ['photos', '相册（Dock）', '按聊天隔离归档生图产物与物理删盘'],
       ['settings', '设置（Dock）', '主题、语言、线上专属预设与世界书'],
     ];
     const systemRows = systemCatalog.map(([iconKey, name, desc]) => h('div', { class: 'st-cp-as-row' },
@@ -9416,6 +9963,7 @@ export function createCyberPhoneUI(callbacks) {
     { appId: 'contacts', appLabel: '通讯录', actions: [{ id: 'sync', label: '根据剧情生成', desc: '从最近剧情提取联系人' }] },
     { appId: 'ai', appLabel: 'AI 助手', actions: [{ id: 'chat_user', label: 'User 随身陪聊', desc: '手机内随身 AI 对话' }, { id: 'chat_meta', label: 'Meta / 人设工坊', desc: '戏外聊剧情与打磨人设' }, { id: 'distill_dossier', label: '蒸馏 AI 公共常识档案', desc: '生成/更新 User 模式公共常识库时发出的完整提示词' }] },
     { appId: 'notes', appLabel: '备忘录', actions: [{ id: 'notes_digest', label: '生成增量备忘录', desc: '跨应用增量动态总结' }] },
+    { appId: 'camera', appLabel: '相机 · 生图', actions: [{ id: 'media_tagger', label: '配图显影写词', desc: '六大应用配图原地显影与改词重绘' }, { id: 'avatar_studio', label: '全员头像工坊写词', desc: '为玩家/小号/角色生成头像' }] },
   ];
   function approxUiTokenCount(rawText, precomputed) {
     const pre = num(precomputed);
@@ -10491,13 +11039,18 @@ export function createCyberPhoneUI(callbacks) {
     for (const id of Array.from(ui.expanded)) if (!vm.weibo.posts.some((p) => p.id === id)) ui.expanded.delete(id);
     if (ui.relationEditing && !vm.weibo.contacts[vm.weibo.activeAccount].some((c) => c.id === ui.relationEditing)) ui.relationEditing = '';
     const avatarEntries = Object.entries(vm.prefs.customAvatars);
+    const chatAvatarEntries = Object.entries(vm.prefs.chatAvatars || {});
+    const prevChatAvatars = prevPrefs.chatAvatars || {};
     const appearanceChanged = prevPrefs.wallpaper !== vm.prefs.wallpaper ||
       prevPrefs.wallpaperTextMode !== vm.prefs.wallpaperTextMode ||
       prevPrefs.wallpaperAutoTone !== vm.prefs.wallpaperAutoTone ||
       Object.keys(prevPrefs.customAvatars).length !== avatarEntries.length ||
-      avatarEntries.some(([key, url]) => prevPrefs.customAvatars[key] !== url);
+      avatarEntries.some(([key, url]) => prevPrefs.customAvatars[key] !== url) ||
+      Object.keys(prevChatAvatars).length !== chatAvatarEntries.length ||
+      chatAvatarEntries.some(([key, url]) => prevChatAvatars[key] !== url);
+    const mediaScreensActive = vm.activeScreen === 'camera' || vm.activeScreen === 'photos' || Boolean(ui.mediaLightbox);
     const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
-    const shouldForcePaint = chatChanged || appearanceChanged || identityChanged || forceAiPaint ||
+    const shouldForcePaint = chatChanged || appearanceChanged || identityChanged || forceAiPaint || mediaScreensActive ||
       prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen ||
       (vm.isOpen && !prevOpen);
     paint(shouldForcePaint);

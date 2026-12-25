@@ -454,13 +454,33 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function openImageLightbox(moment, startIndex = 0) {
     if (!moment || !Array.isArray(moment.images) || moment.images.length === 0) return;
     local.openMenuMomentId = '';
+    const idx = Math.max(0, Math.min(moment.images.length - 1, startIndex));
+    if (lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
+      lastCallbacks.onOpenMediaLightbox({
+        appId: 'wechat',
+        postId: moment.id,
+        authorName: moment.authorName,
+        authorHandle: '',
+        time: moment.timeLabel || '',
+        isPlayerPost: Boolean(moment.isPlayerPost),
+        isAltAccount: false,
+        mediaIndex: idx,
+        totalMediaCount: moment.images.length,
+        items: moment.images.map((img, i) => ({
+          mediaIndex: i,
+          caption: img?.caption || `朋友圈图片 ${i + 1}`,
+          url: safeWeChatUrl(img?.url || ''),
+        })),
+      });
+      return;
+    }
     local.overlay = {
       kind: 'lightbox',
       authorName: moment.authorName,
       timeLabel: moment.timeLabel,
       location: moment.location,
       images: moment.images,
-      index: Math.max(0, Math.min(moment.images.length - 1, startIndex)),
+      index: idx,
     };
     rerenderSelf();
   }

@@ -56,6 +56,17 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_notes_delta}}', label: '备忘录：自上次水位线以来勾选保留的各 App 新增手机互动原始记录', group: 'notes' },
   { token: '{{cp_notes_floor_span}}', label: '备忘录：本次手机互动所处的主对话楼层锚点描述', group: 'notes' },
   { token: '{{cp_notes_focus}}', label: '备忘录：玩家选填的本次总结侧重提示（为空自动填默认高信噪比说明）', group: 'notes' },
+  { token: '{{cp_img_scene_kind}}', label: '配图生图：配图所属平台与载体（微博/朋友圈/X/Facebook/Reddit/iMessage）', group: 'media' },
+  { token: '{{cp_img_author_profile}}', label: '配图生图：发帖人/发图人身份摘要（姓名、账号、大小号属性、通讯录备注）', group: 'media' },
+  { token: '{{cp_img_target_caption}}', label: '配图生图：当前点击显影的单张图片文字描述（多图自动注明第 k/N 张防混图）', group: 'media' },
+  { token: '{{cp_img_source_context}}', label: '配图生图：靶向上下文切片（完整帖子+前5条评论，或 iMessage 前6后2条对话窗口）', group: 'media' },
+  { token: '{{cp_img_candidate_appearances}}', label: '配图生图：相关人物外貌锚点表（优先匹配柏宝绘固定外貌库，其次角色卡/人设）', group: 'media' },
+  { token: '{{cp_img_backend_hint}}', label: '配图生图：当前生图后端能力提示（是否支持多角色 char: 分栏与 nl: 自然语言）', group: 'media' },
+  { token: '{{cp_img_user_direction}}', label: '配图生图：玩家在「改词重绘」时输入的额外画面要求（为空则自动跳过纯宏条目）', group: 'media' },
+  { token: '{{cp_av_target_profile}}', label: '头像工坊：目标人物身份卡（主账号/匿名小号/主角色/通讯录联系人与简介备注）', group: 'avatar' },
+  { token: '{{cp_av_appearance}}', label: '头像工坊：目标人物外貌锚点（优先匹配柏宝绘外貌库，其次人设/角色卡）', group: 'avatar' },
+  { token: '{{cp_av_style_mode}}', label: '头像工坊：当前头像模式指令（真实网感人设模式 / 全员露脸肖像模式）', group: 'avatar' },
+  { token: '{{cp_av_user_direction}}', label: '头像工坊：玩家为该角色补充的头像偏好要求（为空则自动跳过纯宏条目）', group: 'avatar' },
 ]);
 
 const SELF_EXTENSION_PROMPT_KEYS = new Set([
@@ -1686,6 +1697,8 @@ export function buildMemoryBridgeSnapshot({
   aiPublicDossierText = '',
   imessageContext = null,
   notesContext = null,
+  mediaTaggerContext = null,
+  avatarStudioContext = null,
   incognitoNoPersona = false,
   maxRequestedHistoryDepth = 0,
   suppressHistory = false,
@@ -1718,6 +1731,23 @@ export function buildMemoryBridgeSnapshot({
     deltaText: redactSecrets(String(notesCtxSrc.deltaText || '').trim()),
     floorSpanText: redactSecrets(String(notesCtxSrc.floorSpanText || '').trim()),
     focusText: rawNotesFocus || '（无额外侧重，请按标准高信噪比原则提取）',
+  };
+  const mediaCtxSrc = isPlainObject(mediaTaggerContext) ? mediaTaggerContext : {};
+  const normalizedMediaContext = {
+    sceneKind: redactSecrets(String(mediaCtxSrc.sceneKind || '').trim()),
+    authorProfile: redactSecrets(String(mediaCtxSrc.authorProfile || '').trim()),
+    targetCaption: redactSecrets(String(mediaCtxSrc.targetCaption || '').trim()),
+    sourceContext: redactSecrets(String(mediaCtxSrc.sourceContext || '').trim()),
+    candidateAppearances: redactSecrets(String(mediaCtxSrc.candidateAppearances || '').trim()),
+    backendHint: redactSecrets(String(mediaCtxSrc.backendHint || '').trim()),
+    userDirection: redactSecrets(String(mediaCtxSrc.userDirection || '').trim()),
+  };
+  const avatarCtxSrc = isPlainObject(avatarStudioContext) ? avatarStudioContext : {};
+  const normalizedAvatarContext = {
+    targetProfile: redactSecrets(String(avatarCtxSrc.targetProfile || '').trim()),
+    appearance: redactSecrets(String(avatarCtxSrc.appearance || '').trim()),
+    styleMode: redactSecrets(String(avatarCtxSrc.styleMode || '').trim()),
+    userDirection: redactSecrets(String(avatarCtxSrc.userDirection || '').trim()),
   };
 
   if (!enabledForContext) {
@@ -1761,6 +1791,8 @@ export function buildMemoryBridgeSnapshot({
       crossAppContextText: '',
       imessage: normalizedImContext,
       notes: normalizedNotesContext,
+      mediaTagger: normalizedMediaContext,
+      avatarStudio: normalizedAvatarContext,
       expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
     };
   }
@@ -1920,6 +1952,8 @@ export function buildMemoryBridgeSnapshot({
     crossAppContextText: cleanCrossAppContext,
     imessage: normalizedImContext,
     notes: normalizedNotesContext,
+    mediaTagger: normalizedMediaContext,
+    avatarStudio: normalizedAvatarContext,
     expandHostMacros: (txt) => expandHostMacrosSafely(txt, { context, charName, userName }),
   };
 }

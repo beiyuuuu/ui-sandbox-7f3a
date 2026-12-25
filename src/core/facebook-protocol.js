@@ -141,6 +141,11 @@ export function safeFacebookUrl(value, { allowDataImage = true, maxDataLength = 
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
   if (allowDataImage && trimmed.startsWith('data:')) {
     if (trimmed.length > maxDataLength) return '';
     if (!DATA_IMAGE_URL_RE.test(trimmed)) return '';

@@ -16,6 +16,8 @@ export const PRESET_SCOPE_IDS = [
   'ai_meta',
   'ai_dossier',
   'notes_digest',
+  'media_tagger',
+  'avatar_studio',
 ];
 export const PRESET_SETTINGS_KEY = 'st_cyber_phone_presets';
 export const LOCAL_PRESET_KEY = 'st_cyber_phone_presets_v1';
@@ -41,6 +43,8 @@ const PROTOCOL_ANCHOR_TAGS = {
   ai_meta: '',
   ai_dossier: '<world_public_commonsense>...</world_public_commonsense>',
   notes_digest: '<notes_digest>...</notes_digest>',
+  media_tagger: '<cp_image_gen>...</cp_image_gen>',
+  avatar_studio: '<cp_avatar_gen>...</cp_avatar_gen>',
 };
 
 function isPlainObject(value) {
@@ -282,7 +286,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier|notes_(?:delta|floor_span|focus))$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier|notes_(?:delta|floor_span|focus)|img_(?:scene_kind|author_profile|target_caption|source_context|candidate_appearances|backend_hint|user_direction)|av_(?:target_profile|appearance|style_mode|user_direction))$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -911,6 +915,8 @@ const IM_CONTACT_NAME_SLOT_RE = /\{\{\s*cp_im_contact_name\s*\}\}/gi;
 const NOTES_DELTA_SLOT_RE = /\{\{\s*cp_notes_delta\s*\}\}/gi;
 const NOTES_FLOOR_SPAN_SLOT_RE = /\{\{\s*cp_notes_floor_span\s*\}\}/gi;
 const NOTES_FOCUS_SLOT_RE = /\{\{\s*cp_notes_focus\s*\}\}/gi;
+const IMG_SLOTS_RE = /\{\{\s*cp_img_(?:scene_kind|author_profile|target_caption|source_context|candidate_appearances|backend_hint|user_direction)\s*\}\}/gi;
+const AV_SLOTS_RE = /\{\{\s*cp_av_(?:target_profile|appearance|style_mode|user_direction)\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
@@ -946,6 +952,8 @@ export function inspectPresetSlots(presetsState, appId) {
     usesNotesDeltaSlot: false,
     usesNotesFloorSpanSlot: false,
     usesNotesFocusSlot: false,
+    usesMediaTaggerSlot: false,
+    usesAvatarStudioSlot: false,
     activeSlotNames: [],
   };
   if (!info.hasPreset) return info;
@@ -1076,6 +1084,18 @@ export function inspectPresetSlots(presetsState, appId) {
       info.usesNotesFocusSlot = true;
       slotSet.add('{{cp_notes_focus}}');
     }
+    IMG_SLOTS_RE.lastIndex = 0;
+    let imgm;
+    while ((imgm = IMG_SLOTS_RE.exec(txt)) !== null) {
+      info.usesMediaTaggerSlot = true;
+      slotSet.add(imgm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
+    }
+    AV_SLOTS_RE.lastIndex = 0;
+    let avm;
+    while ((avm = AV_SLOTS_RE.exec(txt)) !== null) {
+      info.usesAvatarStudioSlot = true;
+      slotSet.add(avm[0].trim().replace(/^\{\{\s*/, '{{').replace(/\s*\}\}$/, '}}'));
+    }
   }
   info.activeSlotNames = [...slotSet];
   return info;
@@ -1163,6 +1183,8 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
       .replace(/\{\{\s*cp_ai_public_dossier\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_im_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_notes_[a-z0-9_]+\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_img_[a-z0-9_]+\s*\}\}/gi, '')
+      .replace(/\{\{\s*cp_av_[a-z0-9_]+\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_cross_app\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_cross_app\s*\}\}/gi, '')
       .replace(/\{\{\s*cp_no_history\s*\}\}/gi, '')
@@ -1429,6 +1451,65 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
     return val;
   });
 
+  const mediaSnap = memorySnapshot.mediaTagger || {};
+  out = out.replace(/\{\{\s*cp_img_scene_kind\s*\}\}/gi, (m) => {
+    const val = mediaSnap.sceneKind || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_author_profile\s*\}\}/gi, (m) => {
+    const val = mediaSnap.authorProfile || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_target_caption\s*\}\}/gi, (m) => {
+    const val = mediaSnap.targetCaption || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_source_context\s*\}\}/gi, (m) => {
+    const val = mediaSnap.sourceContext || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_candidate_appearances\s*\}\}/gi, (m) => {
+    const val = mediaSnap.candidateAppearances || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_backend_hint\s*\}\}/gi, (m) => {
+    const val = mediaSnap.backendHint || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_img_user_direction\s*\}\}/gi, (m) => {
+    const val = mediaSnap.userDirection || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+
+  const avSnap = memorySnapshot.avatarStudio || {};
+  out = out.replace(/\{\{\s*cp_av_target_profile\s*\}\}/gi, (m) => {
+    const val = avSnap.targetProfile || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_av_appearance\s*\}\}/gi, (m) => {
+    const val = avSnap.appearance || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_av_style_mode\s*\}\}/gi, (m) => {
+    const val = avSnap.styleMode || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_av_user_direction\s*\}\}/gi, (m) => {
+    const val = avSnap.userDirection || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+
   return out;
 }
 
@@ -1599,6 +1680,8 @@ export function applyOnlinePresetToOrderedPrompts(
     contacts: /<(?:contacts[-_]?app|phone[-_]?contacts)>/i,
     ai_dossier: /<world_public_commonsense>/i,
     notes_digest: /<notes[-_]?digest>/i,
+    media_tagger: /<cp_image_gen>/i,
+    avatar_studio: /<cp_avatar_gen>/i,
   };
 
   const allPresetCombined = [...beforeMsgs, ...afterMsgs].map((m) => m.content).join('\n');

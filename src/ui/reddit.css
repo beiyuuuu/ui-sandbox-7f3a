@@ -1374,3 +1374,18 @@
 #st-cyber-phone-root .st-cp-rd-comment.is-collapsed > .st-cp-rd-comment-actions .st-cp-rd-del-comment-btn {
   display: none;
 }
+
+#st-cyber-phone-root .st-cp-rd-media.is-clickable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-rd-media-img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: 10px;
+  display: block;
+  margin-bottom: 6px;
+}

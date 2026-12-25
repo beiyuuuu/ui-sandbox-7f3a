@@ -90,6 +90,14 @@ import {
   createFreshNotesState,
   normalizeNotesState,
 } from './notes-protocol.js';
+import {
+  createDefaultCameraConfig,
+  sanitizeCameraConfig,
+  createFreshPhotosState,
+  normalizePhotosState,
+  sanitizeGeneratedImageUrl,
+  toDisplayImageUrl,
+} from './image-bridge.js';
 
 export const EXTENSION_SETTINGS_KEY = 'st_cyber_phone';
 export const CHAT_METADATA_KEY = 'cyber_phone';
@@ -146,6 +154,8 @@ const VALID_PRESET_OVERRIDE_SCOPES = new Set([
   'ai_meta',
   'ai_dossier',
   'notes_digest',
+  'media_tagger',
+  'avatar_studio',
 ]);
 const MAX_FORUM_POSTS = 60;
 const MAX_FORUM_COMMENTS_PER_POST = 120;
@@ -210,6 +220,7 @@ export function createDefaultPrefs() {
     wallpaperTextMode: 'auto',
     wallpaperAutoTone: 'light',
     customAvatars: {},
+    cameraConfig: createDefaultCameraConfig(),
   };
 }
 
@@ -217,10 +228,19 @@ export function sanitizeCustomMediaUrl(url, { maxDataLen = MAX_CUSTOM_AVATAR_DAT
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+    return '';
+  }
+  if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
   if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed.length <= maxDataLen ? trimmed : '';
   }
-  if (/^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed) && trimmed.length <= 2048) {
+  if (/^https?:\/\/[^\s"'<>\\()]+$/i.test(trimmed) && trimmed.length <= 2048) {
     return trimmed;
   }
   return '';
@@ -229,7 +249,13 @@ export function sanitizeCustomMediaUrl(url, { maxDataLen = MAX_CUSTOM_AVATAR_DAT
 export function normalizeCustomAvatarKey(rawKey) {
   const s = clampString(rawKey, 80, '').toLowerCase();
   if (!s) return '';
-  if (s === '__self__' || s === '__weibo_alt__' || s === '__x_priv__') return s;
+  if (
+    s === '__self__'
+    || s === '__weibo_alt__'
+    || s === '__x_priv__'
+    || s === '__forum_self__'
+    || s === '__live_self__'
+  ) return s;
   if (s.startsWith('name:') || s.startsWith('handle:')) {
     const body = s.slice(s.indexOf(':') + 1).trim();
     return body ? `${s.slice(0, s.indexOf(':') + 1)}${body}` : '';
@@ -260,23 +286,37 @@ export function sanitizeCustomAvatarsMap(raw) {
 
 export function resolveCustomAvatarUrl(
   prefs,
-  { isSelf = false, altScope = '', name = '', handle = '', fallbackUrl = '' } = {}
+  { isSelf = false, altScope = '', name = '', handle = '', fallbackUrl = '', chatAvatars = null } = {}
 ) {
-  const map = isPlainObject(prefs?.customAvatars) ? prefs.customAvatars : {};
+  const chatMap = isPlainObject(chatAvatars)
+    ? chatAvatars
+    : (isPlainObject(prefs?.chatAvatars) ? prefs.chatAvatars : {});
+  const globalMap = isPlainObject(prefs?.customAvatars) ? prefs.customAvatars : {};
+  const lookup = (key) => {
+    if (!key) return '';
+    if (chatMap[key]) return chatMap[key];
+    if (globalMap[key]) return globalMap[key];
+    return '';
+  };
+
   if (altScope) {
     const altKey = normalizeCustomAvatarKey(altScope);
-    if (altKey && map[altKey]) return map[altKey];
+    const hit = lookup(altKey);
+    if (hit) return hit;
   }
-  if (isSelf && map.__self__) {
-    return map.__self__;
+  if (isSelf) {
+    const hit = lookup('__self__');
+    if (hit) return hit;
   }
   const cleanHandle = String(handle || '').trim().replace(/^@+/, '').toLowerCase();
-  if (cleanHandle && map[`handle:${cleanHandle}`]) {
-    return map[`handle:${cleanHandle}`];
+  if (cleanHandle) {
+    const hit = lookup(`handle:${cleanHandle}`);
+    if (hit) return hit;
   }
   const cleanName = String(name || '').trim().toLowerCase();
-  if (cleanName && map[`name:${cleanName}`]) {
-    return map[`name:${cleanName}`];
+  if (cleanName) {
+    const hit = lookup(`name:${cleanName}`);
+    if (hit) return hit;
   }
   return typeof fallbackUrl === 'string' ? fallbackUrl.trim() : '';
 }
@@ -382,6 +422,7 @@ export function sanitizePrefs(raw) {
     wallpaperTextMode: VALID_WALLPAPER_TEXT_MODES.has(raw.wallpaperTextMode) ? raw.wallpaperTextMode : 'auto',
     wallpaperAutoTone: VALID_WALLPAPER_AUTO_TONES.has(raw.wallpaperAutoTone) ? raw.wallpaperAutoTone : 'light',
     customAvatars: sanitizeCustomAvatarsMap(raw.customAvatars),
+    cameraConfig: sanitizeCameraConfig(raw.cameraConfig),
   };
 }
 
@@ -758,6 +799,18 @@ function normalizeForumPost(raw, fallbackIdx = 0) {
     comments.push(c);
   }
   const voteDir = raw.voteDir === 1 ? 1 : (raw.voteDir === -1 ? -1 : 0);
+  const generatedMedia = {};
+  if (isPlainObject(raw.generatedMedia)) {
+    for (const [k, v] of Object.entries(raw.generatedMedia)) {
+      const cleanU = toDisplayImageUrl(v);
+      if (cleanU) generatedMedia[String(k)] = cleanU;
+    }
+  } else if (Array.isArray(raw.generatedMedia)) {
+    raw.generatedMedia.forEach((v, idx) => {
+      const cleanU = toDisplayImageUrl(v);
+      if (cleanU) generatedMedia[String(idx)] = cleanU;
+    });
+  }
   return {
     id,
     community,
@@ -770,6 +823,7 @@ function normalizeForumPost(raw, fallbackIdx = 0) {
     body: clampString(raw.body, 4000, ''),
     commentsLoaded: Boolean(raw.commentsLoaded || comments.length > 0),
     comments,
+    generatedMedia,
   };
 }
 
@@ -806,6 +860,7 @@ export function createDefaultChatState() {
     schemaVersion: SCHEMA_VERSION,
     processedFingerprints: [],
     desktop: createDefaultDesktopState(),
+    avatars: {},
     apps: {
       weibo: {
         activeAccount: 'main',
@@ -866,6 +921,7 @@ export function createDefaultChatState() {
       contacts: createFreshContactsState('玩家'),
       ai: createFreshAiState(),
       notes: createFreshNotesState(),
+      photos: createFreshPhotosState(),
     },
   };
 }
@@ -999,6 +1055,7 @@ export function normalizeChatState(raw) {
     schemaVersion: SCHEMA_VERSION,
     processedFingerprints: fingerprints,
     desktop: normalizeDesktopState(raw.desktop),
+    avatars: sanitizeCustomAvatarsMap(raw.avatars),
     apps: {
       weibo: {
         activeAccount: VALID_ACCOUNT_MODES.has(rawWeibo.activeAccount) ? rawWeibo.activeAccount : 'main',
@@ -1045,6 +1102,7 @@ export function normalizeChatState(raw) {
       contacts: normalizedContactsApp,
       ai: normalizeAiState(raw.apps?.ai),
       notes: normalizeNotesState(raw.apps?.notes),
+      photos: normalizePhotosState(raw.apps?.photos),
     },
   };
 }
@@ -1111,6 +1169,10 @@ export function loadPrefs(context, storageImpl = globalThis.localStorage) {
     customAvatars: isPlainObject(extData?.customAvatars)
       ? { ...extData.customAvatars }
       : (isPlainObject(localData?.customAvatars) ? { ...localData.customAvatars } : {}),
+    cameraConfig: {
+      ...(isPlainObject(localData?.cameraConfig) ? localData.cameraConfig : {}),
+      ...(isPlainObject(extData?.cameraConfig) ? extData.cameraConfig : {}),
+    },
   };
   return sanitizePrefs(merged);
 }
@@ -4195,6 +4257,8 @@ export function summarizeChatStateCounts(chatState) {
   }
 
   const notesCount = Array.isArray(apps.notes?.items) ? apps.notes.items.length : 0;
+  const photosCount = Array.isArray(apps.photos?.items) ? apps.photos.items.length : 0;
+  const chatAvatarsCount = isPlainObject(safe.avatars) ? Object.keys(safe.avatars).length : 0;
 
   const totalItems =
     weiboPosts
@@ -4208,7 +4272,8 @@ export function summarizeChatStateCounts(chatState) {
     + xPosts
     + contactsCount
     + aiMessages
-    + notesCount;
+    + notesCount
+    + photosCount;
 
   return {
     weiboPosts,
@@ -4223,6 +4288,8 @@ export function summarizeChatStateCounts(chatState) {
     contactsCount,
     aiMessages,
     notesCount,
+    photosCount,
+    chatAvatarsCount,
     totalItems,
   };
 }
@@ -4348,6 +4415,124 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
   fresh.apps.ai.publicDossier = { text: '', updatedAt: 0 };
 
   fresh.apps.notes = createFreshNotesState();
+  fresh.apps.photos = createFreshPhotosState();
+  fresh.avatars = {};
 
   return normalizeChatState(fresh);
+}
+
+/* -------------------------------------------------------------------------- *
+ * Chat-Scoped Avatars & 6-App Media Development Mutators (v0.6.0)
+ * -------------------------------------------------------------------------- */
+
+export function setChatAvatar(chatState, { key = '', url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanKey = normalizeCustomAvatarKey(key);
+  const cleanUrl = sanitizeCustomMediaUrl(url, { maxDataLen: MAX_CUSTOM_AVATAR_DATA_URL_LEN });
+  if (!cleanKey) return next;
+  if (!cleanUrl) {
+    delete next.avatars[cleanKey];
+  } else {
+    next.avatars[cleanKey] = cleanUrl;
+  }
+  return next;
+}
+
+export function removeChatAvatar(chatState, { key = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const cleanKey = normalizeCustomAvatarKey(key);
+  if (cleanKey && next.avatars[cleanKey]) {
+    delete next.avatars[cleanKey];
+  }
+  return next;
+}
+
+export function clearAllChatAvatars(chatState) {
+  const next = normalizeChatState(chatState);
+  next.avatars = {};
+  return next;
+}
+
+export function setWeiboPostGeneratedImage(chatState, { postId = '', mediaIndex = 0, url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const pid = clampString(postId, 120, '');
+  const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  const cleanUrl = toDisplayImageUrl(url);
+  const post = (next.apps.weibo?.posts || []).find((p) => p && p.id === pid);
+  if (!post) return next;
+  if (!isPlainObject(post.generatedImages)) post.generatedImages = {};
+  if (cleanUrl) post.generatedImages[String(idx)] = cleanUrl;
+  else delete post.generatedImages[String(idx)];
+  return next;
+}
+
+export function setWeChatMomentImageUrl(chatState, { momentId = '', mediaIndex = 0, url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const mid = clampString(momentId, 120, '');
+  const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  const cleanUrl = toDisplayImageUrl(url);
+  const moment = (next.apps.wechat?.moments || []).find((m) => m && m.id === mid);
+  if (!moment || !Array.isArray(moment.images) || !moment.images[idx]) return next;
+  moment.images[idx].url = cleanUrl;
+  return next;
+}
+
+export function setXPostMediaUrl(chatState, { postId = '', mediaIndex = 0, url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const pid = clampString(postId, 120, '');
+  const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  const cleanUrl = toDisplayImageUrl(url);
+  const post = (next.apps.x?.posts || []).find((p) => p && p.id === pid);
+  if (!post || !Array.isArray(post.media) || !post.media[idx]) return next;
+  post.media[idx].url = cleanUrl;
+  return next;
+}
+
+export function setFacebookMediaUrl(chatState, { postId = '', commentId = '', mediaIndex = 0, url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const pid = clampString(postId, 120, '');
+  const cid = clampString(commentId, 120, '');
+  const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  const cleanUrl = toDisplayImageUrl(url);
+  const post = (next.apps.facebook?.posts || []).find((p) => p && p.id === pid);
+  if (!post) return next;
+  if (cid && Array.isArray(post.comments)) {
+    const c = post.comments.find((x) => x && x.id === cid);
+    if (c) c.imageUrl = cleanUrl;
+    return next;
+  }
+  if (Array.isArray(post.images) && post.images[idx]) {
+    post.images[idx].url = cleanUrl;
+  }
+  return next;
+}
+
+export function setRedditPostGeneratedMedia(chatState, { postId = '', mediaIndex = 0, url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const pid = clampString(postId, 120, '');
+  const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
+  const cleanUrl = toDisplayImageUrl(url);
+  const post = (next.apps.forum?.posts || []).find((p) => p && p.id === pid);
+  if (!post) return next;
+  if (!isPlainObject(post.generatedMedia)) post.generatedMedia = {};
+  if (cleanUrl) post.generatedMedia[String(idx)] = cleanUrl;
+  else delete post.generatedMedia[String(idx)];
+  return next;
+}
+
+export function setIMessageGeneratedImage(chatState, { contactId = '', contactName = '', messageId = '', url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const mid = clampString(messageId, 120, '');
+  const cleanUrl = sanitizeGeneratedImageUrl(url);
+  const contacts = Array.isArray(next.apps.imessage?.contacts) ? next.apps.imessage.contacts : [];
+  const targetContact = contacts.find((c) => (
+    (contactId && c.id === contactId)
+    || (contactName && c.name === contactName)
+  )) || contacts.find((c) => Array.isArray(c.messages) && c.messages.some((m) => m && m.id === mid));
+  if (!targetContact || !Array.isArray(targetContact.messages)) return next;
+  const msg = targetContact.messages.find((m) => m && m.id === mid);
+  if (msg) {
+    msg.imageUrl = cleanUrl;
+  }
+  return next;
 }

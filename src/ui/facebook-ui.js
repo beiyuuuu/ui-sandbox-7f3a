@@ -1248,7 +1248,33 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
   }
 
-  function openLightbox({ image, authorName = '', time = '', caption = '', isStory = false }) {
+  function openLightbox({ image, post = null, commentId = '', mediaIndex = 0, authorName = '', time = '', caption = '', isStory = false }) {
+    if (!isStory && post && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
+      const items = commentId
+        ? [{ mediaIndex: 0, caption: caption || image?.alt || '评论配图', url: image?.url || '' }]
+        : (Array.isArray(post.images) && post.images.length > 0
+            ? post.images.map((im, i) => ({
+                mediaIndex: i,
+                caption: im?.alt || `帖子配图 ${i + 1}`,
+                url: im?.url || '',
+              }))
+            : [{ mediaIndex: 0, caption: caption || image?.alt || 'Photo', url: image?.url || '' }]);
+      const safeIdx = Math.max(0, Math.min(items.length - 1, Number(mediaIndex) || 0));
+      lastCallbacks.onOpenMediaLightbox({
+        appId: 'facebook',
+        postId: post.id,
+        commentId: commentId || '',
+        authorName: authorName || '',
+        authorHandle: '',
+        time: time || post.time || '',
+        isPlayerPost: Boolean(post.author === 'me'),
+        isAltAccount: false,
+        mediaIndex: safeIdx,
+        totalMediaCount: items.length,
+        items,
+      });
+      return;
+    }
     local.overlay = {
       kind: 'lightbox',
       image: image || { url: '', alt: caption || 'Photo' },
@@ -1587,6 +1613,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           e.stopPropagation();
           openLightbox({
             image,
+            post,
+            mediaIndex: index,
             authorName: owner.name,
             time: post.time,
             caption: image.alt || '',
@@ -2837,11 +2865,13 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     let count = 0;
     for (const post of posts.filter((p) => isVisible(state, p))) {
       const owner = resolvePerson(state, post.author);
-      (post.images || []).forEach((item) => {
+      (post.images || []).forEach((item, idx) => {
         count += 1;
         const photoBtn = buildButton(doc, 'st-cp-fb-profile-photo', item.alt || 'Photo', () =>
           openLightbox({
             image: item,
+            post,
+            mediaIndex: idx,
             authorName: owner.name,
             time: post.time,
             caption: item.alt || '',

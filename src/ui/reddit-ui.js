@@ -3,6 +3,7 @@ import {
   parseRedditMediaSegments,
   buildRedditCommentTree,
 } from '../core/reddit-protocol.js';
+import { sanitizeGeneratedImageUrl } from '../core/image-bridge.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const COMMUNITY_COLORS = ['#8ba8b6', '#a88bb6', '#91b88b', '#b69b79', '#7f9fc2', '#ae8992'];
@@ -539,20 +540,68 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return badge;
   }
 
-  function appendRichBody(doc, container, text, clampText) {
+  function appendRichBody(doc, container, text, clampText, post = null) {
     const segments = parseRedditMediaSegments(text);
+    const mediaSegs = segments.filter((s) => s.type !== 'text');
+    let mediaCounter = 0;
     for (const seg of segments) {
       if (seg.type === 'text') {
         container.appendChild(
           makeEl(doc, 'p', `st-cp-rd-body${clampText ? ' st-cp-rd-body--clamp' : ''}`, seg.content)
         );
       } else {
-        const media = makeEl(doc, 'div', 'st-cp-rd-media');
-        const kindRow = makeEl(doc, 'div', 'st-cp-rd-media-kind');
-        kindRow.appendChild(createSvgIcon(doc, seg.type === 'video' ? 'video' : 'photo', 20, 1.8));
-        kindRow.appendChild(makeEl(doc, 'span', '', seg.type === 'video' ? 'Video' : 'Photo'));
-        media.appendChild(kindRow);
-        media.appendChild(makeEl(doc, 'div', 'st-cp-rd-media-desc', seg.content));
+        const currentMediaIdx = mediaCounter;
+        mediaCounter += 1;
+        const genUrl = post && post.generatedMedia
+          ? sanitizeGeneratedImageUrl(post.generatedMedia[String(currentMediaIdx)] || post.generatedMedia[currentMediaIdx] || '')
+          : '';
+        const clickable = Boolean(post && seg.type === 'photo' && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function');
+        const media = makeEl(
+          doc,
+          clickable ? 'button' : 'div',
+          `st-cp-rd-media${genUrl ? ' has-img' : ''}${clickable ? ' is-clickable' : ''}`
+        );
+        if (clickable) {
+          media.type = 'button';
+          media.dataset.rdStatic = 'true';
+          media.setAttribute('aria-label', `显影或查看配图：${seg.content}`);
+          media.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const photoSegs = mediaSegs.filter((s) => s.type === 'photo');
+            const items = photoSegs.map((ps, i) => ({
+              mediaIndex: i,
+              caption: ps.content,
+              url: sanitizeGeneratedImageUrl(post?.generatedMedia?.[String(i)] || post?.generatedMedia?.[i] || ''),
+            }));
+            lastCallbacks.onOpenMediaLightbox({
+              appId: 'forum',
+              postId: post.id,
+              authorName: shortAuthor(post.author),
+              authorHandle: post.author || '',
+              time: post.time || '',
+              isPlayerPost: false,
+              isAltAccount: false,
+              mediaIndex: currentMediaIdx,
+              totalMediaCount: Math.max(1, items.length),
+              items,
+            });
+          });
+        }
+        if (genUrl) {
+          const img = doc.createElement('img');
+          img.className = 'st-cp-rd-media-img';
+          img.src = genUrl;
+          img.alt = seg.content || 'Reddit Photo';
+          img.loading = 'lazy';
+          media.appendChild(img);
+          media.appendChild(makeEl(doc, 'div', 'st-cp-rd-media-desc', seg.content));
+        } else {
+          const kindRow = makeEl(doc, 'div', 'st-cp-rd-media-kind');
+          kindRow.appendChild(createSvgIcon(doc, seg.type === 'video' ? 'video' : 'photo', 20, 1.8));
+          kindRow.appendChild(makeEl(doc, 'span', '', seg.type === 'video' ? 'Video' : (clickable ? 'Photo · 点击显影' : 'Photo')));
+          media.appendChild(kindRow);
+          media.appendChild(makeEl(doc, 'div', 'st-cp-rd-media-desc', seg.content));
+        }
         container.appendChild(media);
       }
     }
@@ -600,20 +649,20 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return container;
   }
 
-  function buildTranslatableBody(doc, text, translationKey, clampText) {
+  function buildTranslatableBody(doc, text, translationKey, clampText, post = null) {
     const parts = splitRedditTranslation(text);
     const wrapper = makeEl(doc, 'div', 'st-cp-rd-translatable');
     const preferZh = local.defaultLang === 'zh';
     const showTr = parts.hasTranslation && (preferZh ? !local.translatedKeys.has(translationKey) : local.translatedKeys.has(translationKey));
 
     const origBox = makeEl(doc, 'div', 'st-cp-rd-rich-original');
-    appendRichBody(doc, origBox, parts.original, clampText);
+    appendRichBody(doc, origBox, parts.original, clampText, post);
     origBox.hidden = showTr;
     wrapper.appendChild(origBox);
 
     if (parts.hasTranslation) {
       const trBox = makeEl(doc, 'div', 'st-cp-rd-rich-translation st-cp-rd-text-translation');
-      appendRichBody(doc, trBox, parts.translation, clampText);
+      appendRichBody(doc, trBox, parts.translation, clampText, post);
       trBox.hidden = !showTr;
       wrapper.appendChild(trBox);
 
@@ -801,7 +850,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     card.appendChild(buildTranslatableText(doc, post.title, 'st-cp-rd-title', 'h2', `post-title:${post.id}`));
 
     if (post.body) {
-      card.appendChild(buildTranslatableBody(doc, post.body, `post-body:${post.id}`, true));
+      card.appendChild(buildTranslatableBody(doc, post.body, `post-body:${post.id}`, true, post));
     }
 
     const actions = makeEl(doc, 'div', 'st-cp-rd-actions');
@@ -1462,7 +1511,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     article.appendChild(buildTranslatableText(doc, post.title, 'st-cp-rd-title st-cp-rd-title--detail', 'h1', `post-title:${post.id}`));
 
     if (post.body) {
-      article.appendChild(buildTranslatableBody(doc, post.body, `post-body:${post.id}`, false));
+      article.appendChild(buildTranslatableBody(doc, post.body, `post-body:${post.id}`, false, post));
     }
 
     const postActions = makeEl(doc, 'div', 'st-cp-rd-actions');

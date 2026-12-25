@@ -258,6 +258,15 @@ import {
   buildPhoneDataExportPayload,
   parsePhoneDataImportPayload,
   clearPhoneChatData,
+  setChatAvatar,
+  removeChatAvatar,
+  clearAllChatAvatars,
+  setWeiboPostGeneratedImage,
+  setWeChatMomentImageUrl,
+  setXPostMediaUrl,
+  setFacebookMediaUrl,
+  setRedditPostGeneratedMedia,
+  setIMessageGeneratedImage,
 } from './src/core/storage.js';
 import {
   describeApiConfig,
@@ -275,6 +284,22 @@ import {
   PROMPT_INSPECTOR_CATALOG,
   inspectActionPrompt,
 } from './src/core/prompt-inspector.js';
+import {
+  sanitizeCameraConfig,
+  probeImageBackendStatus,
+  generateImageViaBridge,
+  compressGeneratedImageDataUrl,
+  uploadCyberPhoneImage,
+  deleteCyberPhoneImage,
+  parseImageGenPromptOutput,
+  buildMediaTaggerContext,
+  buildAvatarStudioContext,
+  buildStandaloneMediaTaggerPrompt,
+  buildStandaloneAvatarStudioPrompt,
+  appendPhotoRecord,
+  removePhotoRecords,
+  reapplyPhotoRecord,
+} from './src/core/image-bridge.js';
 
 const EXTENSION_ID = 'st_cyber_phone';
 const PROMPT_KEY = 'st_cyber_phone_context';
@@ -309,6 +334,15 @@ const runtimeState = {
   lastPromptTrace: null,
   lastFinalizedMeta: null,
   activeHostGenType: '',
+  imageStatus: null,
+  cameraTask: {
+    batchRunning: false,
+    batchDone: 0,
+    batchTotal: 0,
+    batchLabel: '',
+    activeTargetKey: '',
+    abortController: null,
+  },
 };
 
 function getHostContext() {
@@ -450,6 +484,16 @@ function buildViewModel() {
       wallpaperTextMode: runtimeState.prefs.wallpaperTextMode || 'auto',
       wallpaperAutoTone: runtimeState.prefs.wallpaperAutoTone || 'light',
       customAvatars: { ...(runtimeState.prefs.customAvatars || {}) },
+      chatAvatars: { ...(runtimeState.chatState.avatars || {}) },
+      cameraConfig: sanitizeCameraConfig(runtimeState.prefs.cameraConfig),
+    },
+    imageStatus: runtimeState.imageStatus || probeImageBackendStatus({ globalObj: globalThis, context }),
+    cameraTask: {
+      batchRunning: Boolean(runtimeState.cameraTask.batchRunning),
+      batchDone: runtimeState.cameraTask.batchDone || 0,
+      batchTotal: runtimeState.cameraTask.batchTotal || 0,
+      batchLabel: runtimeState.cameraTask.batchLabel || '',
+      activeTargetKey: runtimeState.cameraTask.activeTargetKey || '',
     },
     memoryStatus: probeAvailableMemorySources({
       context,
@@ -642,6 +686,8 @@ async function prepareAppPromptContext(
     imessageContactRecord = null,
     directoryContact = null,
     notesContext = null,
+    mediaTaggerContext = null,
+    avatarStudioContext = null,
   } = {}
 ) {
   const isAiUserScope = appId === 'ai_user';
@@ -649,7 +695,9 @@ async function prepareAppPromptContext(
     ? 'ai'
     : ((appId === 'imessage_profile' || appId === 'imessage_memory')
         ? 'imessage'
-        : (appId === 'notes_digest' ? 'notes' : appId));
+        : (appId === 'notes_digest'
+            ? 'notes'
+            : ((appId === 'media_tagger' || appId === 'avatar_studio') ? 'weibo' : appId)));
   if (!isAiUserScope) {
     await refreshHostWorldbooks(context, { silentRender: true });
   }
@@ -723,6 +771,8 @@ async function prepareAppPromptContext(
     crossAppContextText,
     imessageContext,
     notesContext,
+    mediaTaggerContext,
+    avatarStudioContext,
     maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext,
@@ -5596,7 +5646,501 @@ function createUICallbacks() {
       notifyIsland('已删除备忘录（游标不回滚）', 'info');
       renderAll();
     },
+
+    /* ---------------- v0.6.0 相机 · 头像工坊 · 配图显影 · 相册真删 ---------------- */
+    onUpdateCameraConfig: (patch = {}) => {
+      const context = getHostContext();
+      const merged = sanitizeCameraConfig({
+        ...(runtimeState.prefs.cameraConfig || {}),
+        ...(patch && typeof patch === 'object' ? patch : {}),
+      });
+      runtimeState.prefs = savePrefs(context, { ...runtimeState.prefs, cameraConfig: merged });
+      renderAll();
+    },
+
+    onRefreshImageBackend: () => {
+      const context = getHostContext();
+      runtimeState.imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
+      const bbi = runtimeState.imageStatus.baibai;
+      const artistsCount = runtimeState.imageStatus.baibaiArtists?.artistPresets?.length || 0;
+      notifyIsland(
+        bbi.available
+          ? `已刷新：柏宝绘(${bbi.backend || 'NAI'}) · 外貌库 ${runtimeState.imageStatus.baibaiCharacterCount} 人 · 画师串 ${artistsCount} 条`
+          : '已刷新生图插件状态',
+        bbi.available ? 'success' : 'info'
+      );
+      renderAll();
+    },
+
+    onGenerateAvatar: async ({ targetKey = '__self__', targetMeta = {}, userDirection = '', styleMode = '' } = {}) => {
+      const context = getHostContext();
+      const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+      const effectiveStyle = styleMode || camCfg.avatarStyleMode || 'realistic_vibe';
+      const cleanKey = normalizeCustomAvatarKey(targetKey);
+      if (!cleanKey) return { ok: false, error: '无效的头像目标' };
+
+      const targetName = String(targetMeta?.name || cleanKey).trim();
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      runtimeState.cameraTask.activeTargetKey = cleanKey;
+      runtimeState.cameraTask.abortController = abortCtrl;
+      runtimeState.isGenerating = true;
+      runtimeState.generatingLabel = `正在为「${targetName}」生成头像…`;
+      renderAll();
+
+      try {
+        const res = await generateSingleAvatarFlow({
+          context,
+          targetKey: cleanKey,
+          targetMeta,
+          userDirection,
+          styleMode: effectiveStyle,
+          signal: abortCtrl?.signal,
+        });
+        if (res.ok) {
+          notifyIsland(`「${targetName}」头像已显影并应用到本聊天`, 'success');
+        } else if (res.error) {
+          notifyIsland(res.error, 'error');
+        }
+        return res;
+      } finally {
+        runtimeState.cameraTask.activeTargetKey = '';
+        runtimeState.cameraTask.abortController = null;
+        runtimeState.isGenerating = false;
+        runtimeState.generatingLabel = '';
+        renderAll();
+      }
+    },
+
+    onBatchGenerateAvatars: async ({ targets = [], styleMode = '' } = {}) => {
+      if (runtimeState.cameraTask.batchRunning || !Array.isArray(targets) || targets.length === 0) return;
+      const context = getHostContext();
+      const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+      const effectiveStyle = styleMode || camCfg.avatarStyleMode || 'realistic_vibe';
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+
+      runtimeState.cameraTask.batchRunning = true;
+      runtimeState.cameraTask.batchDone = 0;
+      runtimeState.cameraTask.batchTotal = targets.length;
+      runtimeState.cameraTask.abortController = abortCtrl;
+      runtimeState.isGenerating = true;
+      renderAll();
+
+      let successCount = 0;
+      let failCount = 0;
+      try {
+        for (let i = 0; i < targets.length; i += 1) {
+          if (abortCtrl?.signal?.aborted) break;
+          const t = targets[i];
+          const cleanKey = normalizeCustomAvatarKey(t?.targetKey);
+          if (!cleanKey) continue;
+          const tName = String(t?.targetMeta?.name || cleanKey).trim();
+          runtimeState.cameraTask.batchDone = i + 1;
+          runtimeState.cameraTask.activeTargetKey = cleanKey;
+          runtimeState.cameraTask.batchLabel = `正在生成 ${i + 1}/${targets.length}：${tName}…`;
+          runtimeState.generatingLabel = runtimeState.cameraTask.batchLabel;
+          renderAll();
+
+          const res = await generateSingleAvatarFlow({
+            context,
+            targetKey: cleanKey,
+            targetMeta: t?.targetMeta || {},
+            userDirection: t?.userDirection || '',
+            styleMode: effectiveStyle,
+            signal: abortCtrl?.signal,
+          });
+          if (res.ok) successCount += 1;
+          else failCount += 1;
+        }
+        const cancelled = Boolean(abortCtrl?.signal?.aborted);
+        notifyIsland(
+          cancelled
+            ? `已取消批量头像生成（已完成 ${successCount} 张）`
+            : `全员头像生成完成：成功 ${successCount} 张${failCount > 0 ? `，失败 ${failCount} 张` : ''}`,
+          failCount > 0 && successCount === 0 ? 'error' : 'success'
+        );
+      } finally {
+        runtimeState.cameraTask.batchRunning = false;
+        runtimeState.cameraTask.batchDone = 0;
+        runtimeState.cameraTask.batchTotal = 0;
+        runtimeState.cameraTask.batchLabel = '';
+        runtimeState.cameraTask.activeTargetKey = '';
+        runtimeState.cameraTask.abortController = null;
+        runtimeState.isGenerating = false;
+        runtimeState.generatingLabel = '';
+        renderAll();
+      }
+    },
+
+    onCancelBatchAvatars: () => {
+      if (runtimeState.cameraTask.abortController) {
+        try { runtimeState.cameraTask.abortController.abort(); } catch { /* ignore */ }
+      }
+      notifyIsland('正在取消后续头像生成…', 'info');
+    },
+
+    onResetChatAvatar: ({ targetKey = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = removeChatAvatar(runtimeState.chatState, { key: targetKey });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland('已恢复默认头像（历史图保留在相册中）', 'info');
+      renderAll();
+    },
+
+    onResetAllChatAvatars: () => {
+      const context = getHostContext();
+      runtimeState.chatState = clearAllChatAvatars(runtimeState.chatState);
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland('已清除本聊天全部专属头像，恢复默认', 'info');
+      renderAll();
+    },
+
+    onDevelopMedia: async (payload = {}) => {
+      const context = getHostContext();
+      const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+      const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
+      runtimeState.imageStatus = imageStatus;
+      const chatKey = getChatKey(context);
+      const appId = String(payload.appId || 'weibo');
+      const mediaIndex = Math.max(0, Number(payload.mediaIndex) || 0);
+      const caption = String(payload.caption || '').trim() || '手机日常配图';
+
+      try {
+        let genSpec = null;
+        if (payload.directPrompt && String(payload.directPrompt).trim()) {
+          genSpec = {
+            size: payload.directSize || 'portrait',
+            prompt: String(payload.directPrompt).trim(),
+            nl: '',
+            negative: String(payload.directNegative || '').trim(),
+            characters: [],
+          };
+        } else {
+          const mediaTaggerContext = buildMediaTaggerContext({
+            appId,
+            chatState: runtimeState.chatState,
+            context,
+            charName: getCharName(context),
+            userName: getUserName(context),
+            userPersona: getUserPersona(context),
+            target: {
+              postId: payload.postId,
+              messageId: payload.messageId,
+              contactId: payload.contactId,
+              contactName: payload.contactName,
+              authorName: payload.authorName,
+              authorHandle: payload.authorHandle,
+              isPlayerPost: Boolean(payload.isPlayerPost),
+              isAltAccount: Boolean(payload.isAltAccount),
+              mediaIndex,
+              totalMediaCount: Number(payload.totalMediaCount) || 1,
+              caption,
+            },
+            imageStatus,
+            channel: camCfg.channel,
+            userDirection: payload.userDirection || '',
+          });
+
+          const ctxPack = await prepareAppPromptContext('media_tagger', context, {
+            includeContactsByDefault: false,
+            mediaTaggerContext,
+          });
+          const basePrompts = buildStandaloneMediaTaggerPrompt({
+            sceneKind: mediaTaggerContext.sceneKind,
+            targetCaption: mediaTaggerContext.targetCaption,
+            userDirection: mediaTaggerContext.userDirection,
+          });
+          const presetApplied = ctxPack.finalizePrompts(basePrompts);
+          recordPromptTrace({
+            appId: 'media_tagger',
+            label: `配图显影 · ${mediaTaggerContext.sceneKind}`,
+            routeSummary: describePresetApiConfig(runtimeState.prefs, 'media_tagger'),
+            orderedPrompts: presetApplied.orderedPrompts,
+          });
+          const rawOut = await runBackgroundGeneration({
+            orderedPrompts: presetApplied.orderedPrompts,
+            apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'media_tagger'),
+            sampling: presetApplied.sampling || { temperature: 0.75, topP: 0.92, maxTokens: 2048 },
+            context,
+            tavernHelper: globalThis.TavernHelper,
+          });
+          const parsed = parseImageGenPromptOutput(rawOut, { defaultTagType: 'image', defaultSize: 'portrait' });
+          if (!parsed.ok) {
+            return { ok: false, error: parsed.error || '写词失败：未能解析出 <cp_image_gen> 数据块' };
+          }
+          genSpec = parsed;
+        }
+
+        const imgRes = await generateImageViaBridge({
+          channel: camCfg.channel,
+          prompt: genSpec.prompt,
+          nl: genSpec.nl,
+          negative: genSpec.negative,
+          characters: genSpec.characters,
+          size: genSpec.size,
+          cameraConfig: camCfg,
+          selectedArtistId: camCfg.socialArtistId,
+          globalObj: globalThis,
+          context,
+        });
+
+        const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
+          compressionMode: camCfg.compressionMode,
+          isAvatar: false,
+        });
+        const uploaded = await uploadCyberPhoneImage({
+          context,
+          base64: compressed.base64,
+          format: compressed.format || imgRes.format,
+          dataUrl: compressed.dataUrl,
+          filenamePrefix: `cp_${appId}`,
+        });
+        if (!uploaded.ok || !uploaded.url) {
+          return { ok: false, error: '保存显影图片失败' };
+        }
+
+        // Write URL back to the target post / message
+        if (appId === 'weibo') {
+          runtimeState.chatState = setWeiboPostGeneratedImage(runtimeState.chatState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'wechat') {
+          runtimeState.chatState = setWeChatMomentImageUrl(runtimeState.chatState, {
+            momentId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'x') {
+          runtimeState.chatState = setXPostMediaUrl(runtimeState.chatState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'facebook') {
+          runtimeState.chatState = setFacebookMediaUrl(runtimeState.chatState, {
+            postId: payload.postId,
+            commentId: payload.commentId || '',
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'forum') {
+          runtimeState.chatState = setRedditPostGeneratedMedia(runtimeState.chatState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'imessage') {
+          runtimeState.chatState = setIMessageGeneratedImage(runtimeState.chatState, {
+            contactId: payload.contactId || '',
+            contactName: payload.contactName || '',
+            messageId: payload.messageId || payload.postId,
+            url: uploaded.url,
+          });
+        }
+
+        // Always append to current chat Photos (never auto-delete previous re-rolls)
+        const appended = appendPhotoRecord(runtimeState.chatState, {
+          url: uploaded.url,
+          diskPath: uploaded.diskPath,
+          originChatKey: chatKey,
+          kind: appId === 'imessage' ? 'imessage' : 'social',
+          sourceApp: appId,
+          sourcePostId: payload.messageId || payload.postId || '',
+          sourceCommentId: payload.commentId || '',
+          sourceContactId: payload.contactId || '',
+          sourceContactName: payload.contactName || '',
+          mediaIndex,
+          title: payload.authorName || appId,
+          caption,
+          prompt: imgRes.finalPrompt,
+          nl: imgRes.finalNl,
+          negative: imgRes.finalNegative,
+          characters: genSpec.characters || [],
+          artistName: imgRes.artistName || '',
+          seed: imgRes.seed,
+          backend: imgRes.backend,
+          format: uploaded.format,
+          size: genSpec.size,
+          byteSize: compressed.byteSize || 0,
+          createdAt: Date.now(),
+        });
+        runtimeState.chatState = appended.state;
+        saveChatState(context, runtimeState.chatState);
+        notifyIsland('配图显影完成，已存入本聊天相册', 'success');
+        renderAll();
+
+        return {
+          ok: true,
+          url: uploaded.url,
+          prompt: imgRes.finalPrompt,
+          negative: imgRes.finalNegative,
+          size: genSpec.size,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        notifyIsland(msg || '配图显影失败', 'error');
+        return { ok: false, error: msg || '配图显影失败' };
+      }
+    },
+
+    onDeletePhotos: async ({ photoIds = [], deleteInheritedDisk = false } = {}) => {
+      const context = getHostContext();
+      const chatKey = getChatKey(context);
+      const removed = removePhotoRecords(runtimeState.chatState, photoIds, { currentChatKey: chatKey });
+      runtimeState.chatState = removed.state;
+      saveChatState(context, runtimeState.chatState);
+
+      const diskTargets = [
+        ...removed.diskPathsToDeleteLocal,
+        ...(deleteInheritedDisk ? removed.diskPathsInherited : []),
+      ];
+      let physicalDeleted = 0;
+      for (const dp of diskTargets) {
+        const res = await deleteCyberPhoneImage({ context, diskPath: dp });
+        if (res.ok && res.deleted) physicalDeleted += 1;
+      }
+
+      const protectedCount = !deleteInheritedDisk ? removed.diskPathsInherited.length : 0;
+      const msgParts = [`已删除 ${removed.removedItems.length} 张相册图片`];
+      if (physicalDeleted > 0) msgParts.push(`物理清理磁盘 ${physicalDeleted} 个文件`);
+      if (protectedCount > 0) msgParts.push(`保留父分支共享原文件 ${protectedCount} 个`);
+      notifyIsland(msgParts.join(' · '), 'info');
+      renderAll();
+    },
+
+    onReapplyPhoto: ({ photoId = '' } = {}) => {
+      const context = getHostContext();
+      const res = reapplyPhotoRecord(runtimeState.chatState, photoId);
+      if (!res.ok) {
+        notifyIsland(res.message || '重新应用失败', 'error');
+        return;
+      }
+      runtimeState.chatState = res.state;
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland(res.message || '已重新应用', 'success');
+      renderAll();
+    },
   };
+}
+
+async function generateSingleAvatarFlow({
+  context,
+  targetKey,
+  targetMeta = {},
+  userDirection = '',
+  styleMode = 'realistic_vibe',
+  signal = undefined,
+}) {
+  const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+  const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
+  runtimeState.imageStatus = imageStatus;
+  const chatKey = getChatKey(context);
+  const targetName = String(targetMeta?.name || targetKey).trim();
+
+  try {
+    const avatarStudioContext = buildAvatarStudioContext({
+      targetKey,
+      targetMeta,
+      chatState: runtimeState.chatState,
+      context,
+      charName: getCharName(context),
+      userName: getUserName(context),
+      userPersona: getUserPersona(context),
+      styleMode,
+      imageStatus,
+      userDirection,
+    });
+    const ctxPack = await prepareAppPromptContext('avatar_studio', context, {
+      includeContactsByDefault: false,
+      avatarStudioContext,
+    });
+    const basePrompts = buildStandaloneAvatarStudioPrompt({
+      targetName,
+      styleMode,
+      userDirection,
+    });
+    const presetApplied = ctxPack.finalizePrompts(basePrompts);
+    recordPromptTrace({
+      appId: 'avatar_studio',
+      label: `头像工坊 · ${targetName}`,
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+
+    const rawOut = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'avatar_studio'),
+      sampling: presetApplied.sampling || { temperature: 0.85, topP: 0.92, maxTokens: 1536 },
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+    if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
+
+    const parsed = parseImageGenPromptOutput(rawOut, { defaultTagType: 'avatar', defaultSize: 'square' });
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error || '未能解析出 <cp_avatar_gen> 头像提示词' };
+    }
+
+    const imgRes = await generateImageViaBridge({
+      channel: camCfg.channel,
+      prompt: parsed.prompt,
+      nl: parsed.nl,
+      negative: parsed.negative,
+      characters: parsed.characters,
+      size: 'square',
+      cameraConfig: camCfg,
+      selectedArtistId: camCfg.avatarArtistId,
+      globalObj: globalThis,
+      context,
+      signal,
+    });
+    if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
+
+    const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
+      compressionMode: camCfg.compressionMode,
+      isAvatar: true,
+    });
+    const uploaded = await uploadCyberPhoneImage({
+      context,
+      base64: compressed.base64,
+      format: compressed.format || imgRes.format,
+      dataUrl: compressed.dataUrl,
+      filenamePrefix: 'cp_av',
+    });
+    if (!uploaded.ok || !uploaded.url) {
+      return { ok: false, error: '头像保存失败' };
+    }
+
+    runtimeState.chatState = setChatAvatar(runtimeState.chatState, { key: targetKey, url: uploaded.url });
+    const appended = appendPhotoRecord(runtimeState.chatState, {
+      url: uploaded.url,
+      diskPath: uploaded.diskPath,
+      originChatKey: chatKey,
+      kind: 'avatar',
+      sourceApp: 'camera',
+      avatarTargetKey: targetKey,
+      title: targetName,
+      caption: `${targetName} · ${styleMode === 'portrait_face' ? '露脸肖像头像' : '真实网感头像'}`,
+      prompt: imgRes.finalPrompt,
+      nl: imgRes.finalNl,
+      negative: imgRes.finalNegative,
+      characters: parsed.characters || [],
+      artistName: imgRes.artistName || '',
+      seed: imgRes.seed,
+      backend: imgRes.backend,
+      format: uploaded.format,
+      size: 'square',
+      byteSize: compressed.byteSize || 0,
+      createdAt: Date.now(),
+    });
+    runtimeState.chatState = appended.state;
+    saveChatState(context, runtimeState.chatState);
+    renderAll();
+    return { ok: true, url: uploaded.url };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function syncSettingsDrawerUI(vm) {
@@ -5735,6 +6279,20 @@ async function mountSettingsDrawer(callbacks) {
 }
 
 function attachHostEvents(context) {
+  const win = globalThis.window;
+  if (win && typeof win.addEventListener === 'function') {
+    const onBaiBaiEvent = () => {
+      runtimeState.imageStatus = probeImageBackendStatus({ globalObj: globalThis, context: getHostContext() });
+      renderAll();
+    };
+    win.addEventListener('st-baibai-image:ready', onBaiBaiEvent);
+    win.addEventListener('st-baibai-image:changed', onBaiBaiEvent);
+    disposers.push(() => {
+      win.removeEventListener('st-baibai-image:ready', onBaiBaiEvent);
+      win.removeEventListener('st-baibai-image:changed', onBaiBaiEvent);
+    });
+  }
+
   const eventSource = context?.eventSource;
   const eventTypes = context?.eventTypes || context?.event_types;
   if (!eventSource || !eventTypes) return;

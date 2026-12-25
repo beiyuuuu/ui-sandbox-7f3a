@@ -25,6 +25,13 @@ import {
   collectNotesIncrementalDelta,
   buildStandaloneNotesDigestTriggerPrompt,
 } from './notes-protocol.js';
+import {
+  probeImageBackendStatus,
+  buildMediaTaggerContext,
+  buildAvatarStudioContext,
+  buildStandaloneMediaTaggerPrompt,
+  buildStandaloneAvatarStudioPrompt,
+} from './image-bridge.js';
 import { evaluateAppWorldbooks, evaluateHostWorldbooks } from './worldbook.js';
 import {
   applyOnlinePresetToOrderedPrompts,
@@ -140,6 +147,14 @@ export const PROMPT_INSPECTOR_CATALOG = Object.freeze([
     appLabel: '备忘录',
     actions: [
       { id: 'notes_digest', label: '生成跨应用增量纪要', desc: '按水位线采集勾选 App 新增动态并生成防天眼备忘录时发出的提示词（走备忘录·总结预设）' },
+    ],
+  },
+  {
+    appId: 'camera',
+    appLabel: '相机 · 生图',
+    actions: [
+      { id: 'media_tagger', label: '配图显影写词', desc: '点击六大应用配图原地显影或改词重绘时发出的提示词（走配图·生图预设）' },
+      { id: 'avatar_studio', label: '全员头像工坊写词', desc: '在相机头像工坊为玩家/小号/角色生成头像时发出的提示词（走相机·头像预设）' },
     ],
   },
 ]);
@@ -262,11 +277,15 @@ export function inspectActionPrompt({
   const isImProfileAction = resolvedAppId === 'imessage' && resolvedActionId === 'generate_profile';
   const isImMemoryAction = resolvedAppId === 'imessage' && resolvedActionId === 'summarize_memory';
   const isNotesDigestAction = resolvedAppId === 'notes';
+  const isMediaTaggerAction = resolvedAppId === 'camera' && resolvedActionId === 'media_tagger';
+  const isAvatarStudioAction = resolvedAppId === 'camera' && resolvedActionId === 'avatar_studio';
   const presetScopeId = resolvedAppId === 'ai'
     ? (isAiDossierAction ? 'ai_dossier' : (isAiUserAction ? 'ai_user' : 'ai_meta'))
     : resolvedAppId === 'imessage'
       ? (isImProfileAction ? 'imessage_profile' : (isImMemoryAction ? 'imessage_memory' : 'imessage'))
-      : (isNotesDigestAction ? 'notes_digest' : resolvedAppId);
+      : (isNotesDigestAction
+          ? 'notes_digest'
+          : (isMediaTaggerAction ? 'media_tagger' : (isAvatarStudioAction ? 'avatar_studio' : resolvedAppId)));
   const effectiveContext = isAiUserAction
     ? null
     : (context || (Array.isArray(recentMessages) ? { chat: recentMessages } : null));
@@ -382,6 +401,50 @@ export function inspectActionPrompt({
     };
   }
 
+  let mediaTaggerContext = null;
+  let avatarStudioContext = null;
+  if (isMediaTaggerAction || isAvatarStudioAction) {
+    const imgStatus = probeImageBackendStatus({ globalObj, context: effectiveContext });
+    const camCfg = prefs?.cameraConfig || {};
+    if (isMediaTaggerAction) {
+      const firstMoment = apps.wechat?.moments?.[0];
+      const firstPost = apps.weibo?.posts?.[0];
+      const sampleCaption = firstMoment?.images?.[0]?.caption
+        || '（示例预览：深夜车窗外的霓虹雨滴与副驾放着的一杯半糖芋泥奶茶）';
+      mediaTaggerContext = buildMediaTaggerContext({
+        appId: firstMoment ? 'wechat' : 'weibo',
+        chatState,
+        context: effectiveContext,
+        charName,
+        userName,
+        userPersona,
+        target: {
+          postId: firstMoment?.id || firstPost?.id || '',
+          authorName: firstMoment?.authorName || firstPost?.authorName || charName,
+          caption: sampleCaption,
+          mediaIndex: 0,
+          totalMediaCount: firstMoment?.images?.length || 1,
+        },
+        imageStatus: imgStatus,
+        channel: camCfg.channel || 'baibai',
+        userDirection: '',
+      });
+    } else if (isAvatarStudioAction) {
+      avatarStudioContext = buildAvatarStudioContext({
+        targetKey: `name:${String(charName || '角色').toLowerCase()}`,
+        targetMeta: { name: charName, isMainChar: true },
+        chatState,
+        context: effectiveContext,
+        charName,
+        userName,
+        userPersona,
+        styleMode: camCfg.avatarStyleMode || 'realistic_vibe',
+        imageStatus: imgStatus,
+        userDirection: '',
+      });
+    }
+  }
+
   const isInspectorInteractive = [
     'publish_post',
     'comment_post',
@@ -425,6 +488,8 @@ export function inspectActionPrompt({
     aiPublicDossierText: (isAiUserAction || isAiDossierAction) ? String(apps.ai?.publicDossier?.text || '') : '',
     imessageContext,
     notesContext,
+    mediaTaggerContext,
+    avatarStudioContext,
     maxRequestedHistoryDepth: isAiUserAction ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserAction || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
     enabledForContext: true,
@@ -737,6 +802,18 @@ export function inspectActionPrompt({
     baseOrderedPrompts = buildStandaloneNotesDigestTriggerPrompt({
       floorSpanText: notesDelta?.floorSpanText || '',
       includedAppLabels: notesDelta?.includedAppLabels || [],
+    });
+  } else if (isMediaTaggerAction) {
+    baseOrderedPrompts = buildStandaloneMediaTaggerPrompt({
+      sceneKind: mediaTaggerContext?.sceneKind || '朋友圈动态配图',
+      targetCaption: mediaTaggerContext?.targetCaption || '',
+      userDirection: mediaTaggerContext?.userDirection || '',
+    });
+  } else if (isAvatarStudioAction) {
+    baseOrderedPrompts = buildStandaloneAvatarStudioPrompt({
+      targetName: charName,
+      styleMode: prefs?.cameraConfig?.avatarStyleMode || 'realistic_vibe',
+      userDirection: avatarStudioContext?.userDirection || '',
     });
   }
 

@@ -250,7 +250,18 @@ function parseNumericCount(value, fallback = 0, min = 0, max = 999999) {
 export function safeWeChatUrl(url) {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 2048) return '';
+  if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
+  const dataMatch = trimmed.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (dataMatch) {
+    const cleanData = `data:image/${dataMatch[1].toLowerCase()};base64,${dataMatch[2].replace(/\s+/g, '')}`;
+    return cleanData.length <= 600000 ? cleanData : '';
+  }
+  if (trimmed.length > 2048) return '';
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' && !parsed.username && !parsed.password

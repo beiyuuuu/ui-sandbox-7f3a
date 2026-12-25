@@ -300,12 +300,22 @@ export function sanitizeIMessageImageUrl(url) {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+    return '';
+  }
 
-  if (/^https?:\/\/[^\s"'<>`]+$/i.test(trimmed)) {
+  if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed;
+  }
+
+  if (/^https?:\/\/[^\s"'<>`()\\]+$/i.test(trimmed)) {
     return trimmed.length <= MAX_IMESSAGE_HTTP_URL_LEN ? trimmed : '';
   }
 
-  const dataMatch = trimmed.match(/^data:image\/(jpeg|png|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  const dataMatch = trimmed.match(/^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (dataMatch) {
     const cleanData = `data:image/${dataMatch[1].toLowerCase()};base64,${dataMatch[2].replace(/\s+/g, '')}`;
     return cleanData.length <= MAX_IMESSAGE_DATA_URL_LEN ? cleanData : '';

@@ -1,0 +1,712 @@
+/* ==========================================================================
+   赛博小手机 (Cyber Phone) · 桌面「相机 (Camera)」样式
+   全量作用域严格锁定在 #st-cyber-phone-root 内，支持日/夜双主题。
+   ========================================================================== */
+
+#st-cyber-phone-root .st-cp-cam,
+#st-cyber-phone-root[data-cp-theme="day"] .st-cp-cam {
+  --cam-bg: #f2f2f7;
+  --cam-card: #ffffff;
+  --cam-card2: #f6f6fa;
+  --cam-text: #1c1c1e;
+  --cam-text2: #636366;
+  --cam-text3: #8e8e93;
+  --cam-sep: rgba(60, 60, 67, 0.14);
+  --cam-accent: #f59e0b;
+  --cam-accent-ink: #b45309;
+  --cam-accent-soft: rgba(245, 158, 11, 0.14);
+  --cam-green: #22c55e;
+  --cam-green-soft: rgba(34, 197, 94, 0.14);
+  --cam-green-ink: #15803d;
+  --cam-blue: #007aff;
+  --cam-blue-soft: rgba(0, 122, 255, 0.12);
+  --cam-danger: #ff3b30;
+  --cam-danger-soft: rgba(255, 59, 48, 0.12);
+  --cam-seg-track: rgba(118, 118, 128, 0.13);
+  --cam-seg-thumb: #ffffff;
+  --cam-input-bg: #f2f2f7;
+  color-scheme: light;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-cam {
+  --cam-bg: #000000;
+  --cam-card: #1c1c1e;
+  --cam-card2: #2c2c2e;
+  --cam-text: #f5f5f7;
+  --cam-text2: #aeaeb2;
+  --cam-text3: #8e8e93;
+  --cam-sep: rgba(84, 84, 88, 0.52);
+  --cam-accent: #ffd60a;
+  --cam-accent-ink: #ffd60a;
+  --cam-accent-soft: rgba(255, 214, 10, 0.16);
+  --cam-green: #30d158;
+  --cam-green-soft: rgba(48, 209, 88, 0.16);
+  --cam-green-ink: #30d158;
+  --cam-blue: #0a84ff;
+  --cam-blue-soft: rgba(10, 132, 255, 0.18);
+  --cam-danger: #ff453a;
+  --cam-danger-soft: rgba(255, 69, 58, 0.18);
+  --cam-seg-track: #2c2c2e;
+  --cam-seg-thumb: #48484a;
+  --cam-input-bg: #2c2c2e;
+  color-scheme: dark;
+}
+
+#st-cyber-phone-root .st-cp-cam {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--cam-bg);
+  color: var(--cam-text);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+#st-cyber-phone-root .st-cp-cam-nav {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--cam-sep);
+  background: var(--cam-card);
+}
+
+#st-cyber-phone-root .st-cp-cam-nav__title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--cam-text);
+}
+
+#st-cyber-phone-root .st-cp-cam-navbtn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--cam-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-navbtn:hover {
+  background: var(--cam-seg-track);
+}
+
+#st-cyber-phone-root .st-cp-cam-tabs {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--cam-bg);
+}
+
+#st-cyber-phone-root .st-cp-cam-tab {
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: var(--cam-seg-track);
+  color: var(--cam-text2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-tab.is-active {
+  background: var(--cam-seg-thumb);
+  color: var(--cam-text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+}
+
+#st-cyber-phone-root .st-cp-cam-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 12px 24px;
+}
+
+#st-cyber-phone-root .st-cp-cam-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#st-cyber-phone-root .st-cp-cam-card {
+  background: var(--cam-card);
+  border-radius: 14px;
+  padding: 12px;
+  border: 1px solid var(--cam-sep);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#st-cyber-phone-root .st-cp-cam-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-card__title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--cam-text);
+}
+
+#st-cyber-phone-root .st-cp-cam-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--cam-accent-soft);
+  color: var(--cam-accent-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--cam-seg-track);
+}
+
+#st-cyber-phone-root .st-cp-cam-seg__btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--cam-text2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-seg__btn.is-active {
+  background: var(--cam-seg-thumb);
+  color: var(--cam-text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+#st-cyber-phone-root .st-cp-cam-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--cam-text2);
+  line-height: 1.45;
+}
+
+#st-cyber-phone-root .st-cp-cam-batch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-cam-btn--primary {
+  flex: 1 1 auto;
+  background: var(--cam-accent);
+  color: #1c1917;
+}
+
+#st-cyber-phone-root .st-cp-cam-btn--ghost {
+  background: var(--cam-card);
+  color: var(--cam-text2);
+  border: 1px solid var(--cam-sep);
+}
+
+#st-cyber-phone-root .st-cp-cam-btn--danger {
+  background: var(--cam-danger-soft);
+  color: var(--cam-danger);
+  padding: 5px 10px;
+}
+
+#st-cyber-phone-root .st-cp-cam-progress {
+  width: 100%;
+  background: var(--cam-card);
+  border: 1px solid var(--cam-sep);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+#st-cyber-phone-root .st-cp-cam-progress__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-progress__text {
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cam-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-cam-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-group__title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cam-text3);
+  padding-left: 4px;
+}
+
+#st-cyber-phone-root .st-cp-cam-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person {
+  background: var(--cam-card);
+  border: 1px solid var(--cam-sep);
+  border-radius: 13px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person.is-busy {
+  border-color: var(--cam-accent);
+}
+
+#st-cyber-phone-root .st-cp-cam-person__main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#st-cyber-phone-root .st-cp-cam-avatar {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--cam-sep);
+  background: var(--cam-card2);
+  padding: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-avatar__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-cam-avatar__letter {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-person__info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__nameline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--cam-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+#st-cyber-phone-root .st-cp-cam-person__sub {
+  font-size: 11.5px;
+  color: var(--cam-text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-cam-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--cam-seg-track);
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-tag--bbi {
+  background: var(--cam-green-soft);
+  color: var(--cam-green-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-tag--chat {
+  background: var(--cam-blue-soft);
+  color: var(--cam-blue);
+}
+
+#st-cyber-phone-root .st-cp-cam-person__acts {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-cam-iconbtn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--cam-sep);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cam-text2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-iconbtn.is-on {
+  background: var(--cam-accent-soft);
+  color: var(--cam-accent-ink);
+  border-color: var(--cam-accent);
+}
+
+#st-cyber-phone-root .st-cp-cam-actbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-actbtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-cam-actbtn--gen {
+  background: var(--cam-accent);
+  color: #1c1917;
+}
+
+#st-cyber-phone-root .st-cp-cam-actbtn--reroll {
+  background: var(--cam-blue-soft);
+  color: var(--cam-blue);
+}
+
+#st-cyber-phone-root .st-cp-cam-actbtn--reset {
+  background: var(--cam-seg-track);
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-dirrow {
+  padding-top: 2px;
+}
+
+#st-cyber-phone-root .st-cp-cam-input,
+#st-cyber-phone-root .st-cp-cam-select {
+  width: 100%;
+  border: 1px solid var(--cam-sep);
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: var(--cam-input-bg);
+  color: var(--cam-text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+#st-cyber-phone-root .st-cp-cam-channel {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--cam-sep);
+  border-radius: 11px;
+  padding: 9px 10px;
+  background: var(--cam-card2);
+  color: var(--cam-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-channel.is-selected {
+  border-color: var(--cam-accent);
+  background: var(--cam-accent-soft);
+}
+
+#st-cyber-phone-root .st-cp-cam-channel__left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-cam-channel__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-channel__name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-cam-channel__detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-channel__check {
+  color: var(--cam-accent-ink);
+  flex: 0 0 auto;
+}
+
+#st-cyber-phone-root .st-cp-cam-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+#st-cyber-phone-root .st-cp-cam-dot.is-on {
+  background: var(--cam-green);
+}
+
+#st-cyber-phone-root .st-cp-cam-dot.is-off {
+  background: var(--cam-text3);
+}
+
+#st-cyber-phone-root .st-cp-cam-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-cam-field__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-notice {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--cam-green-soft);
+  color: var(--cam-green-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-subtools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--cam-sep);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: var(--cam-card2);
+  color: var(--cam-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-filehidden {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-cam-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--cam-text3);
+}
+
+#st-cyber-phone-root .st-cp-cam-presetlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-preset {
+  border: 1px solid var(--cam-sep);
+  border-radius: 10px;
+  padding: 9px;
+  background: var(--cam-card2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-cam-preset__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-preset__name {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#st-cyber-phone-root .st-cp-cam-preset__code {
+  font-size: 11px;
+  color: var(--cam-text2);
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+#st-cyber-phone-root .st-cp-cam-preset__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+#st-cyber-phone-root .st-cp-cam-chipbtn {
+  border: 1px solid var(--cam-sep);
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: var(--cam-card);
+  color: var(--cam-text2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-cam-chipbtn.is-active {
+  border-color: var(--cam-accent);
+  background: var(--cam-accent-soft);
+  color: var(--cam-accent-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-chipbtn--danger {
+  color: var(--cam-danger);
+}
+
+#st-cyber-phone-root .st-cp-cam-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--cam-card2);
+  border: 1px solid var(--cam-sep);
+}
+
+#st-cyber-phone-root .st-cp-cam-editor__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(0, 0, 0, 0.88);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom__img {
+  max-width: 88%;
+  max-height: 68%;
+  border-radius: 16px;
+  object-fit: contain;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom__cap {
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-cam-zoom__close {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  padding: 6px 16px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+@keyframes st-cp-cam-spin-anim {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+#st-cyber-phone-root .st-cp-cam-spin {
+  animation: st-cp-cam-spin-anim 0.85s linear infinite;
+}

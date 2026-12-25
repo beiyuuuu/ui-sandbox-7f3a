@@ -982,7 +982,30 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rerenderSelf();
   }
 
-  function openMediaLightbox({ media, authorName, authorHandle, time }) {
+  function openMediaLightbox({ media, post = null, mediaIndex = 0, authorName, authorHandle, time }) {
+    if (post && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
+      const mediaList = Array.isArray(post.media) && post.media.length > 0
+        ? post.media
+        : [media || { type: 'photo', url: '', alt: 'Post photo' }];
+      const safeIdx = Math.max(0, Math.min(mediaList.length - 1, Number(mediaIndex) || 0));
+      lastCallbacks.onOpenMediaLightbox({
+        appId: 'x',
+        postId: post.id,
+        authorName: authorName || post.authorName || '',
+        authorHandle: authorHandle || post.authorHandle || '',
+        time: time || post.time || '',
+        isPlayerPost: Boolean(post.isPlayerPost),
+        isAltAccount: post.accountMode === 'priv',
+        mediaIndex: safeIdx,
+        totalMediaCount: mediaList.length,
+        items: mediaList.map((m, i) => ({
+          mediaIndex: i,
+          caption: m?.alt || `推文配图 ${i + 1}`,
+          url: safeXUrl(m?.url || ''),
+        })),
+      });
+      return;
+    }
     local.overlay = {
       kind: 'lightbox',
       media: media || { type: 'photo', url: '', alt: 'Post photo' },
@@ -1398,6 +1421,8 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         e.stopPropagation();
         openMediaLightbox({
           media: item,
+          post,
+          mediaIndex: index,
           authorName: post.authorName,
           authorHandle: post.authorHandle,
           time: post.time,

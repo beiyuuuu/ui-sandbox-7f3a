@@ -3300,9 +3300,19 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
     if (!rawDetail) continue;
 
     const rawId = clampString(rawDetail.id, 64, '');
+    const explicitBoundId = clampString(rawDetail.boundTargetPostId, 64, '');
     const fallbackTargetId = clampString(options.targetPostId || forum.activePostId || '', 64, '');
 
-    let existingIdx = rawId ? forum.posts.findIndex((p) => p.id === rawId) : -1;
+    let existingIdx = -1;
+    if (explicitBoundId) {
+      existingIdx = forum.posts.findIndex((p) => p.id === explicitBoundId);
+    }
+    if (existingIdx < 0 && options.bindToTargetPost && fallbackTargetId && detailPosts.length === 1) {
+      existingIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
+    }
+    if (existingIdx < 0 && rawId) {
+      existingIdx = forum.posts.findIndex((p) => p.id === rawId);
+    }
     if (existingIdx < 0 && fallbackTargetId && detailPosts.length === 1) {
       const candidateIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
       if (candidateIdx >= 0) {
@@ -3477,6 +3487,9 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
 
         const normC = item.comment;
         const origIncomingId = item.origId;
+        if (resolvedParent && !incomingByOrigId.has(resolvedParent) && !batchIdAlias.has(resolvedParent) && !existingById.has(resolvedParent)) {
+          resolvedParent = null;
+        }
         normC.parent = resolvedParent || null;
 
         // 1) Genuine echo check (same author + same original body + matching resolved parent, or player fc_ echo)

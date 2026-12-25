@@ -279,7 +279,7 @@ export function parseRedditHomeBlock(rawBlock) {
   }
 }
 
-function validateIncrementalRedditComments(commentRows, knownParents) {
+function validateIncrementalRedditComments(commentRows, knownParents, { allowOrphanParentFallback = false } = {}) {
   const byId = new Map();
   for (const row of commentRows) {
     const id = String(row?.id ?? '').trim();
@@ -314,6 +314,10 @@ function validateIncrementalRedditComments(commentRows, knownParents) {
       if (!cur.parent) break;
       if (!byId.has(cur.parent)) {
         if (knownParents && !knownParents.has(cur.parent)) {
+          if (allowOrphanParentFallback) {
+            cur.parent = null;
+            break;
+          }
           throw new Error(`Unknown parent comment: ${cur.parent}`);
         }
         break;
@@ -330,7 +334,10 @@ function validateIncrementalRedditComments(commentRows, knownParents) {
  * incremental comment-only `<reddit_post>` blocks (0 `P|` rows + 1+ `C|` rows, or
  * `C|` rows whose `parent` references an already-cached local comment ID).
  */
-export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '', bindToTargetPost = false } = {}) {
+export function parseRedditPostBlock(
+  rawBlock,
+  { cachedPosts, targetPostId = '', bindToTargetPost = false, allowOrphanParentFallback = false } = {}
+) {
   try {
     let content = String(rawBlock ?? '');
     const boundary = content.match(/^\s*<reddit_post>([\s\S]*?)<\/reddit_post>\s*$/i);
@@ -418,10 +425,16 @@ export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '',
     }
 
     const cached = Array.isArray(cachedPosts) ? cachedPosts : [];
-    const directCachedPost = post.id ? cached.find((item) => item && item.id === post.id) : null;
-    const candidateTargetPost = !directCachedPost && targetPostId
+    const batchIds = new Set(commentRows.map((r) => r.id));
+    const explicitTargetPost = targetPostId
       ? cached.find((item) => item && item.id === targetPostId) || null
       : null;
+    // When `bindToTargetPost` is true (user clicked refresh/reply inside `targetPostId`),
+    // NEVER let a generic LLM-emitted `P|p1|` hijack binding onto an unrelated older `p1` in `cached`!
+    const directCachedPost = (bindToTargetPost && explicitTargetPost)
+      ? null
+      : (post.id ? cached.find((item) => item && item.id === post.id) || null : null);
+    const candidateTargetPost = !directCachedPost ? explicitTargetPost : null;
     let autoBindToTarget = false;
     if (candidateTargetPost && !bindToTargetPost && !post.isIncrementalPatch && post.id) {
       const targetCommentIds = new Set(
@@ -429,7 +442,6 @@ export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '',
           .map((c) => c && c.id)
           .filter(Boolean)
       );
-      const batchIds = new Set(commentRows.map((r) => r.id));
       const referencesTargetComment = commentRows.some(
         (r) => r.parent && targetCommentIds.has(r.parent) && !batchIds.has(r.parent)
       );
@@ -447,17 +459,42 @@ export function parseRedditPostBlock(rawBlock, { cachedPosts, targetPostId = '',
         autoBindToTarget = true;
       }
     }
-    const cachedPost = directCachedPost
-      || ((!post.id || post.isIncrementalPatch || bindToTargetPost || autoBindToTarget)
-        ? candidateTargetPost
-        : null);
-    if (!directCachedPost && cachedPost && (bindToTargetPost || autoBindToTarget)) {
+    let cachedPost = (bindToTargetPost && explicitTargetPost)
+      ? explicitTargetPost
+      : (directCachedPost
+        || ((!post.id || post.isIncrementalPatch || autoBindToTarget)
+          ? candidateTargetPost
+          : null));
+
+    // If still unbound (e.g. `refresh_home` where `targetPostId` is '' and LLM emitted an incremental
+    // `<reddit_post>` replying to `fc_...` without a matching `P|` ID), infer the owning cached post
+    // directly from external `parent` comment IDs!
+    let inferredFromParentOwner = false;
+    if (!cachedPost && cached.length > 0 && commentRows.length > 0) {
+      const externalParentIds = commentRows
+        .map((r) => r.parent)
+        .filter((pid) => Boolean(pid && !batchIds.has(pid)));
+      if (externalParentIds.length > 0) {
+        const ownerPost = cached.find((item) => {
+          const itemIds = new Set(
+            (Array.isArray(item?.comments) ? item.comments : []).map((c) => c && c.id).filter(Boolean)
+          );
+          return externalParentIds.some((pid) => itemIds.has(pid));
+        }) || null;
+        if (ownerPost) {
+          cachedPost = ownerPost;
+          inferredFromParentOwner = true;
+        }
+      }
+    }
+
+    if (cachedPost && (bindToTargetPost || autoBindToTarget || inferredFromParentOwner)) {
       post.boundTargetPostId = cachedPost.id;
     }
     const knownParents = post.isIncrementalPatch && !Array.isArray(cachedPosts)
       ? null
       : new Set((cachedPost?.comments || []).map((comment) => comment.id));
-    validateIncrementalRedditComments(commentRows, knownParents);
+    validateIncrementalRedditComments(commentRows, knownParents, { allowOrphanParentFallback });
     const commentTree = buildRedditCommentTree(commentRows, { strict: false });
     post.comments = commentRows;
 
@@ -524,7 +561,12 @@ export function extractRedditPayload(rawText, options = {}) {
     }
   }
 
-  const detailOptions = rawPosts.length === 1 ? options : { cachedPosts: options.cachedPosts };
+  const allowOrphanParentFallback = options.allowOrphanParentFallback !== undefined
+    ? Boolean(options.allowOrphanParentFallback)
+    : true;
+  const detailOptions = rawPosts.length === 1
+    ? { ...options, allowOrphanParentFallback }
+    : { cachedPosts: options.cachedPosts, allowOrphanParentFallback };
   for (const rawPost of rawPosts) {
     const parsed = parseRedditPostBlock(rawPost, detailOptions);
     if (parsed.ok && parsed.post) {
@@ -797,9 +839,14 @@ export function buildStandaloneRedditPrompt({
   const personaSnippet = clampString(userPersona, 320, '');
   const summaryLines = buildRedditMemorySummary(state);
   const userHandle = resolveRedditPlayerHandle(state, userName);
-  const pendingItems = actionType === 'refresh_home' || actionType === 'open_post'
+  const scopedOpenPost = actionType === 'open_post'
+    ? (isPlainObject(act.post) ? act.post : posts.find((p) => p && p.id === act.postId) || null)
+    : null;
+  const pendingItems = actionType === 'refresh_home'
     ? collectPendingRedditActivities(posts, userName, state.playerHandle)
-    : [];
+    : (actionType === 'open_post' && scopedOpenPost
+        ? collectPendingRedditActivities([scopedOpenPost], userName, state.playerHandle)
+        : []);
 
   const recentStory = (Array.isArray(recentMessages) ? recentMessages : [])
     .slice(-6)
@@ -923,7 +970,7 @@ export function buildStandaloneRedditPrompt({
           ? `【当前帖子已入库的既有评论树（请勿重抄相同内容或重复旧评论 ID；你输出的新 C| 评论可将 parent 指向下方已有评论 ID 继续深入盖楼，或用 - 开启新一级热评）】\n${loadedCommentsPreview}`
           : '',
         loadedCommentsPreview
-          ? '请在 <reddit_post> 中仅以增量方式补充 5–9 条崭新的 C| 多层互动评论（可挂在上方已有评论 ID 下继续争论歪楼、安排 OP 下场追评，或补充全新高赞/负赞视角，无需重抄上方已入库旧评论）。'
+          ? `请在 <reddit_post> 中仅以增量方式输出 5–9 条崭新的 C| 多层互动评论行（无需重抄 P| 与 B| 行；若输出 P| 行则 post_id 必须原样保持 ${targetPost.id}，严禁改成 p1 等其他 ID，也严禁重抄上方已入库旧评论）。`
           : '请在 <reddit_post> 中保留该帖子的 id、版块与发帖人，补全饱满的完整正文，并生成 9–14 条有真实 Reddit 社区氛围的多层嵌套评论（至少 2–3 层分叉楼中楼，可含 OP 亲自下场回复与负赞争议反杀）。'
       );
     } else {

@@ -2784,6 +2784,10 @@ export function buildStandaloneXPrompt({
     );
   }
 
+  taskLines.push(
+    '【双语输出铁律】：每一条 [post|...] 与 [reply|...] 的 text=（以及内联 quote_text= 和 note=）都必须采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文漏掉 ⟡...⟡！'
+  );
+
   const userContent = [
     `核心角色：${host}；玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',

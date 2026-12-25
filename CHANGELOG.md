@@ -4,6 +4,24 @@
 
 ---
 
+## v0.7.7（2026-12-26）
+**恢复 X 与 Facebook 全量中英双语输出 · 根治 Reddit 二次重刷报错 `Unknown parent comment`**
+
+### 新增
+- **Reddit 增量评论父节点自动寻主与孤儿父评无损降级容错**：
+  - 当首页刷新返回不含 `P|` 头行的增量 `<reddit_post>` 回复块时，解析器自动在本地缓存帖子中反查拥有该 `parent` 评论 ID（如 `fc_...`）的原帖并精准归位合并。
+  - 在实时模型输出解析（`extractRedditPayload`）中启用孤儿父评自动降级：若模型手滑写错 1 个字符、编造了不存在的父评论 ID 或引用了已被玩家删除的旧 `fc_...` ID，仅将该条评论平滑降级为顶层评论（`parent = null`），绝不再因单条悬空 `parent` 抛出 `Unknown parent comment` 导致整轮刷帖失败。
+
+### 修正
+- **恢复 X (Twitter) 与 Facebook 全量中英双语输出（定位并修复 `v0.3.5` / `v0.4.0` 预设回归问题）**：
+  - 根因定位：`v0.3.5`（`36c99cb`）与 `v0.4.0`（`b588a23`）升级内置 v6 预设时，Facebook 模板末尾加入了 `纯中文母语亲友发言可直接写自然中文无需强加 ⟡` 的豁免条款，且 X 与 Facebook 均把协议示范行 `⟡` 左侧的英文占位改成了中文提示词，导致模型在中文角色卡下直接输出纯中文、不再携带 `⟡...⟡` 双语标记。
+  - 现已将 `BUILTIN_PRESET_DEFINITIONS.x`、`BUILTIN_PRESET_DEFINITIONS.facebook` 以及 `buildStandaloneXPrompt` / `buildStandaloneFacebookPrompt` 动态触发指令全面对齐 Reddit 的强制 `English original⟡地道中文译文⟡` 双语规范，刷新即重新点亮 `Show original / Translate post` 与 `See original / See translation` 双语切换。
+- **根治 Reddit 二次重刷与跨帖打开时误报 `Unknown parent comment: fc_...` 的三大诱因**：
+  - **跨帖待回应队列隔离**：`open_post` 单帖展开/二次刷新不再把其他帖子里未回应的 `fc_...` 评论塞进当前帖提示词，彻底杜绝模型在 B 帖回复块里去引用 A 帖的 `fc_...`。
+  - **详情页定向刷新防 `P|p1|` 撞名劫持**：当在详情页定向刷新（`bindToTargetPost: true`）时，哪怕模型在二次重刷时手滑输出了 `P|p1|...` 撞上首页另一篇名为 `p1` 的旧帖，解析器与 `mergeRedditUpdate` 均强制优先绑定当前正在查看的 `targetPostId`，不再错拿另一篇旧帖的评论池去校验 `fc_...`。
+
+---
+
 ## v0.7.6（2026-12-26）
 **修复 Reddit 评论回复手动刷新丢失被回复目标楼层的问题 · 升级底部常驻回复栏与目标评论高亮预览**
 

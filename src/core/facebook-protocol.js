@@ -2961,6 +2961,10 @@ export function buildStandaloneFacebookPrompt({
     );
   }
 
+  focusLines.push(
+    '【双语输出铁律】：所有 post、comment 与 story 的 text= 必须 100% 采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文省略 ⟡...⟡！'
+  );
+
   const routeHeader = `FB_ROUTE ${buildFacebookCommandHeader(kind, targetLabel)}`;
 
   const personaSnippet = clean(userPersona, 320);

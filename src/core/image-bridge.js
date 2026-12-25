@@ -259,7 +259,7 @@ export function sanitizeNaiEndpoint(raw, fallbackIdx = 0) {
   }
   const url = sanitizeNaiEndpointUrl(raw.url);
   if (!url) return null;
-  const name = clampString(redactSecretStrings(raw.name || ''), 60, '') || `自定义反代 ${fallbackIdx + 1}`;
+  const name = clampString(redactSecretStrings(raw.name || ''), 60, '') || `自定义接入点 ${fallbackIdx + 1}`;
   return {
     id,
     name,

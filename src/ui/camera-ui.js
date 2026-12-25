@@ -51,6 +51,11 @@ const ICON_SPECS = {
   back: [['path', { d: 'M15.5 19.5 8 12l7.5-7.5' }]],
   close: [['path', { d: 'M17 7 7 17M7 7l10 10' }]],
   chevronDown: [['path', { d: 'm6.5 9.5 5.5 5.5 5.5-5.5' }]],
+  chevronRight: [['path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' }]],
+  docText: [
+    ['path', { d: 'M7 3.8h7.2L18.5 8v11.2a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 7 3.8Z' }],
+    ['path', { d: 'M14 3.8V8.2h4.4M8.5 12h7M8.5 15.5h5' }],
+  ],
   sparkles: [
     ['path', { d: 'm12 3 1.7 4.6L18.3 9.3l-4.6 1.7L12 15.6l-1.7-4.6-4.6-1.7 4.6-1.7L12 3Z' }],
     ['path', { d: 'm18.5 15.5.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1Z' }],
@@ -525,6 +530,31 @@ export function createCameraSubApp(host = {}) {
           : '贴合角色性格与小号属性选图（自拍、局部特写、猫狗萌宠、风景代餐）。'
       )
     );
+
+    const avPresetMeta = isObj(vm?.imagePresets?.avatarStudio)
+      ? vm.imagePresets.avatarStudio
+      : { badge: '内置 v6', entrySummary: '常驻生效' };
+    const presetQuickBtn = makeEl(doc, 'button', 'st-cp-cam-presetbar');
+    presetQuickBtn.type = 'button';
+    presetQuickBtn.setAttribute('data-cam-action', 'open-preset-avatar');
+    presetQuickBtn.title = '快速跳转查看或修改「相机·头像」写词预设';
+    const pqLeft = makeEl(doc, 'span', 'st-cp-cam-presetbar__main');
+    pqLeft.appendChild(createSvgIcon(doc, 'docText', 14, 1.9, 'st-cp-cam-presetbar__icon'));
+    pqLeft.appendChild(
+      makeEl(
+        doc,
+        'span',
+        'st-cp-cam-presetbar__label',
+        `头像预设：${avPresetMeta.badge} · ${avPresetMeta.entrySummary}`
+      )
+    );
+    presetQuickBtn.appendChild(pqLeft);
+    const pqRight = makeEl(doc, 'span', 'st-cp-cam-presetbar__trail');
+    pqRight.appendChild(makeEl(doc, 'span', '', '查看 / 修改'));
+    pqRight.appendChild(createSvgIcon(doc, 'chevronRight', 13, 2.1));
+    presetQuickBtn.appendChild(pqRight);
+    presetQuickBtn.addEventListener('click', () => emit('onOpenImagePreset', 'avatar_studio'));
+    hero.appendChild(presetQuickBtn);
 
     // Batch Shutter Action Area
     if (batchRunning) {
@@ -1117,6 +1147,60 @@ export function createCameraSubApp(host = {}) {
     const charCount = Number(status.baibaiCharacterCount) || 0;
     const storage = getStorage();
 
+    // Card 0: 生图写词预设快捷入口（第一棒 LLM 预设：相机·头像 + 配图·生图）
+    const avPresetMeta = isObj(vm?.imagePresets?.avatarStudio)
+      ? vm.imagePresets.avatarStudio
+      : { name: '相机·头像预设', badge: '内置 v6', entrySummary: '常驻生效' };
+    const mediaPresetMeta = isObj(vm?.imagePresets?.mediaTagger)
+      ? vm.imagePresets.mediaTagger
+      : { name: '配图·生图预设', badge: '内置 v6', entrySummary: '常驻生效' };
+
+    const promptPresetCard = makeEl(doc, 'section', 'st-cp-cam-card');
+    const ppHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
+    ppHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-card__title', '生图写词预设'));
+    ppHead.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', '第一棒提示词'));
+    promptPresetCard.appendChild(ppHead);
+    promptPresetCard.appendChild(
+      makeEl(
+        doc,
+        'p',
+        'st-cp-cam-hint',
+        '控制大模型如何提炼角色外貌锚点与英文画面词；点击即可直接展开查看、修改条目或切换内置版本。'
+      )
+    );
+
+    const ppList = makeEl(doc, 'div', 'st-cp-cam-presetlinks');
+    [
+      ['avatar_studio', '相机·头像预设', avPresetMeta, 'open-preset-avatar-settings'],
+      ['media_tagger', '配图·生图预设', mediaPresetMeta, 'open-preset-media-settings'],
+    ].forEach(([scopeId, rowTitle, meta, actionAttr]) => {
+      const linkBtn = makeEl(doc, 'button', 'st-cp-cam-presetlink');
+      linkBtn.type = 'button';
+      linkBtn.setAttribute('data-cam-action', actionAttr);
+      const left = makeEl(doc, 'div', 'st-cp-cam-presetlink__info');
+      const titleLine = makeEl(doc, 'div', 'st-cp-cam-presetlink__titleline');
+      titleLine.appendChild(createSvgIcon(doc, 'docText', 15, 1.9, 'st-cp-cam-presetbar__icon'));
+      titleLine.appendChild(makeEl(doc, 'span', 'st-cp-cam-presetlink__title', rowTitle));
+      left.appendChild(titleLine);
+      left.appendChild(
+        makeEl(
+          doc,
+          'div',
+          'st-cp-cam-presetlink__sub',
+          `${meta.badge} · ${meta.entrySummary}`
+        )
+      );
+      linkBtn.appendChild(left);
+      const trail = makeEl(doc, 'span', 'st-cp-cam-presetbar__trail');
+      trail.appendChild(makeEl(doc, 'span', '', '查看 / 修改'));
+      trail.appendChild(createSvgIcon(doc, 'chevronRight', 14, 2.1));
+      linkBtn.appendChild(trail);
+      linkBtn.addEventListener('click', () => emit('onOpenImagePreset', scopeId));
+      ppList.appendChild(linkBtn);
+    });
+    promptPresetCard.appendChild(ppList);
+    wrap.appendChild(promptPresetCard);
+
     // Card 1: 出图方案路由
     const routeCard = makeEl(doc, 'section', 'st-cp-cam-card');
     const routeHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
@@ -1200,7 +1284,7 @@ export function createCameraSubApp(host = {}) {
         doc,
         'p',
         'st-cp-cam-hint',
-        '支持直连 NovelAI 4.5 / V5（官方站或反代），可直接引用本机柏宝绘画师串，为头像与配图分别指定画风。'
+        '支持直连 NovelAI 4.5 / V5（官方站或自定义接入点），可直接引用本机柏宝绘画师串，为头像与配图分别指定画风。'
       )
     );
 
@@ -1326,7 +1410,7 @@ export function createCameraSubApp(host = {}) {
     addEpBtn.type = 'button';
     addEpBtn.setAttribute('data-cam-action', 'new-endpoint');
     addEpBtn.appendChild(createSvgIcon(doc, 'plus', 13, 2.1));
-    addEpBtn.appendChild(makeEl(doc, 'span', '', '添加反代'));
+    addEpBtn.appendChild(makeEl(doc, 'span', '', '添加接入点'));
     addEpBtn.addEventListener('click', () => {
       local.epEditorOpen = true;
       local.editingEpId = '';
@@ -1926,7 +2010,7 @@ export function createCameraSubApp(host = {}) {
         notify('请输入合法的 https:// 或 http:// 接入点地址', 'error');
         return;
       }
-      const cleanName = String(local.epDraftName || '').trim() || '自定义 NAI 反代';
+      const cleanName = String(local.epDraftName || '').trim() || '自定义 NAI 接入点';
       const list = cameraConfig.naiEndpoints.slice();
       if (local.editingEpId) {
         const idx = list.findIndex((e) => e.id === local.editingEpId);
@@ -1952,7 +2036,7 @@ export function createCameraSubApp(host = {}) {
 
     const sheet = makeEl(doc, 'div', 'st-cp-cam-sheet st-cp-cam-sheet--compact');
     sheet.setAttribute('role', 'dialog');
-    sheet.setAttribute('aria-label', local.editingEpId ? '编辑接入点' : '添加反代接入点');
+    sheet.setAttribute('aria-label', local.editingEpId ? '编辑接入点' : '添加接入点');
     sheet.addEventListener('click', (e) => e.stopPropagation());
 
     const head = makeEl(doc, 'div', 'st-cp-cam-sheet__head');
@@ -1964,7 +2048,7 @@ export function createCameraSubApp(host = {}) {
     });
     head.appendChild(cancelBtn);
     head.appendChild(
-      makeEl(doc, 'span', 'st-cp-cam-sheet__title', local.editingEpId ? '编辑反代接入点' : '添加 NAI 反代')
+      makeEl(doc, 'span', 'st-cp-cam-sheet__title', local.editingEpId ? '编辑接入点' : '添加接入点')
     );
     const saveBtn = makeEl(doc, 'button', 'st-cp-cam-sheet__textbtn is-primary', '保存');
     saveBtn.type = 'button';
@@ -1979,7 +2063,7 @@ export function createCameraSubApp(host = {}) {
     const nInp = doc.createElement('input');
     nInp.type = 'text';
     nInp.className = 'st-cp-cam-input';
-    nInp.placeholder = '如：我的自建反代站';
+    nInp.placeholder = '如：我的自建接入点';
     nInp.value = local.epDraftName;
     nInp.setAttribute('data-cam-input-id', 'ep-name');
     nInp.addEventListener('input', () => { local.epDraftName = nInp.value; });

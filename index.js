@@ -2991,9 +2991,12 @@ function createUICallbacks() {
         || screen === 'facebook'
         || screen === 'live'
         || screen === 'x'
+        || screen === 'ai'
+        || screen === 'notes'
+        || screen === 'camera'
+        || screen === 'photos'
         || screen === 'wallet'
         || screen === 'appstore'
-        || screen === 'ai'
         || screen === 'contacts'
         || screen === 'settings'
       ) {

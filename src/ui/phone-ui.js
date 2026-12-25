@@ -1121,6 +1121,8 @@ export function createCyberPhoneUI(callbacks) {
     presetCreatingForScope: '',
     presetCreateDraft: null,
     presetStatus: null,
+    settingsReturnScreen: '',
+    scrollToSection: '',
     walletPresetScopeId: 'ai_dossier',
     walletPresetDrafts: {},
     imDetailOpen: false,
@@ -1916,6 +1918,15 @@ export function createCyberPhoneUI(callbacks) {
     const s = oneOf(screen, SCREENS, 'home');
     if (isObj(opts) && (opts.walletTab === 'ai' || opts.walletTab === 'phone')) {
       ui.walletTab = opts.walletTab;
+    }
+    if (s === 'settings') {
+      if (isObj(opts) && opts.returnScreen && SCREENS.includes(opts.returnScreen)) {
+        ui.settingsReturnScreen = opts.returnScreen;
+      } else if (!isObj(opts) || !opts.preserveReturnScreen) {
+        ui.settingsReturnScreen = '';
+      }
+    } else if (s === 'home') {
+      ui.settingsReturnScreen = '';
     }
     ui.imFilterMenu = false;
     ui.imMoreMenu = false;
@@ -3595,6 +3606,20 @@ export function createCyberPhoneUI(callbacks) {
         ui.imActionBubble.openScrollTop = el.scrollTop;
       }
     }
+    if (ui.scrollToSection) {
+      const secName = ui.scrollToSection;
+      ui.scrollToSection = '';
+      const targetSec = host.querySelector(`[data-cp-section="${secName}"]`);
+      const setScroller = host.querySelector('[data-cp-scroll-key="settings"]');
+      if (targetSec && setScroller) {
+        if (typeof targetSec.offsetTop === 'number' && targetSec.offsetTop > 0) {
+          setScroller.scrollTop = Math.max(0, targetSec.offsetTop - 52);
+          ui.scroll.settings = setScroller.scrollTop;
+        } else if (typeof targetSec.scrollIntoView === 'function') {
+          try { targetSec.scrollIntoView({ block: 'start' }); } catch (_) { /* ignore */ }
+        }
+      }
+    }
     if (ui.focusRequest) {
       const el = findFocusKey(ui.focusRequest);
       ui.focusRequest = '';
@@ -3697,6 +3722,14 @@ export function createCyberPhoneUI(callbacks) {
     return notesSubApp.render(doc, notesVm);
   }
 
+  function openPresetEditorFromApp(scopeId, returnScreen = '') {
+    const targetScope = oneOf(scopeId, PRESET_SCOPE_IDS, 'avatar_studio');
+    ui.presetScopeId = targetScope;
+    ui.presetExpanded.add(targetScope);
+    ui.scrollToSection = 'online-preset';
+    switchScreen('settings', returnScreen ? { returnScreen } : undefined);
+  }
+
   function buildCamera() {
     const safeCamCall = (name, payload) => {
       try {
@@ -3710,6 +3743,27 @@ export function createCyberPhoneUI(callbacks) {
         return undefined;
       }
     };
+    const describeImagePreset = (scopeId, fallbackName) => {
+      const cfg = vm.onlinePresets && vm.onlinePresets[scopeId];
+      const isCustom = Boolean(cfg && cfg.effectiveSource === 'self' && !cfg.isBuiltin);
+      const activeVariant = Array.isArray(cfg && cfg.builtinVariants)
+        ? cfg.builtinVariants.find((v) => v && v.active)
+        : null;
+      const p = cfg && cfg.preset ? cfg.preset : null;
+      const entries = p && Array.isArray(p.entries) ? p.entries : [];
+      const activeEntries = entries.filter((e) => e && e.enabled).length;
+      const hasDisabled = entries.length > 0 && activeEntries < entries.length;
+      const badge = isCustom
+        ? '自定义预设'
+        : (activeVariant && !hasDisabled ? activeVariant.shortLabel : '内置 v6');
+      return {
+        scopeId,
+        name: (p && p.name) || fallbackName,
+        badge,
+        isCustom,
+        entrySummary: entries.length > 0 ? `已启 ${activeEntries}/${entries.length} 条` : '常驻生效',
+      };
+    };
     const camVm = {
       charName: vm.charName,
       userName: vm.userName,
@@ -3719,6 +3773,10 @@ export function createCyberPhoneUI(callbacks) {
       prefs: vm.prefs,
       imageStatus: vm.imageStatus,
       cameraTask: vm.cameraTask,
+      imagePresets: {
+        avatarStudio: describeImagePreset('avatar_studio', '相机·头像预设'),
+        mediaTagger: describeImagePreset('media_tagger', '配图·生图预设'),
+      },
       chatState: {
         avatars: vm.avatars,
         appearances: vm.appearances,
@@ -3735,6 +3793,7 @@ export function createCyberPhoneUI(callbacks) {
     const camCallbacks = {
       onSwitchScreen: (s) => switchScreen(s),
       onToggleOpen: (next) => setOpen(next),
+      onOpenImagePreset: (scopeId) => openPresetEditorFromApp(scopeId, 'camera'),
       onUpdateCameraConfig: (patch) => safeCamCall('onUpdateCameraConfig', patch),
       onRefreshImageBackend: () => safeCamCall('onRefreshImageBackend'),
       onGenerateAvatar: (payload) => safeCamCall('onGenerateAvatar', payload),
@@ -9687,6 +9746,19 @@ export function createCyberPhoneUI(callbacks) {
     const samplingSummary = cfg.preset ? formatSamplingSummary(cfg.preset.sampling) : '';
 
     const rows = [
+      ui.settingsReturnScreen === 'camera'
+        ? h('div', { class: 'st-cp-row st-cp-row--actions' },
+            h('span', { class: 'st-cp-row__desc', text: `已定位至「${scopeLabel}」预设，可直接展开修改条目或切换版本` }),
+            h('button', {
+              type: 'button',
+              class: 'st-cp-chip is-active',
+              'data-cp-focus': 'preset-return-camera',
+              onclick: () => {
+                ui.settingsReturnScreen = '';
+                switchScreen('camera');
+              },
+            }, '← 返回相机'))
+        : null,
       h('div', { class: 'st-cp-row st-cp-row--wbapps' }, scopeTabs),
       h('div', { class: 'st-cp-row' },
         h('div', { class: 'st-cp-row__text' },
@@ -9969,7 +10041,9 @@ export function createCyberPhoneUI(callbacks) {
             : h('div', { class: 'st-cp-wb-empty', text: '这份预设里没有可用的提示词条目' })) : null));
     }
 
-    return group('线上专属预设（JSON）', rows, '可导入酒馆预设作为小手机专属文风/破限提示词（全局通用或按 App 独立覆盖），绝不修改酒馆线下主预设，也不保存任何 API 密钥。');
+    const sec = group('线上专属预设（JSON）', rows.filter(Boolean), '可导入酒馆预设作为小手机专属文风/破限提示词（全局通用或按 App 独立覆盖），绝不修改酒馆线下主预设，也不保存任何 API 密钥。');
+    sec.setAttribute('data-cp-section', 'online-preset');
+    return sec;
   }
 
   /* ---------------------------- 世界书挂载（设置内） ---------------------------- */
@@ -11886,8 +11960,22 @@ export function createCyberPhoneUI(callbacks) {
       h('span', { class: 'st-cp-row__desc', text: apiCard.summary })),
     h('span', { class: 'st-cp-row__trail' }, '去钱包设置', icon('chevron')));
 
+    const backTarget = ui.settingsReturnScreen && SCREENS.includes(ui.settingsReturnScreen)
+      ? ui.settingsReturnScreen
+      : 'home';
+    const backLabel = backTarget === 'camera' ? '返回相机' : '返回桌面';
     const header = h('header', { class: 'st-cp-navbar st-cp-glass' },
-      h('button', { type: 'button', class: 'st-cp-iconbtn st-cp-btn--back', 'data-cp-focus': 'set-back', 'aria-label': '返回桌面', title: '返回桌面', onclick: () => switchScreen('home') }, icon('back')),
+      h('button', {
+        type: 'button',
+        class: 'st-cp-iconbtn st-cp-btn--back',
+        'data-cp-focus': 'set-back',
+        'aria-label': backLabel,
+        title: backLabel,
+        onclick: () => {
+          ui.settingsReturnScreen = '';
+          switchScreen(backTarget);
+        },
+      }, icon('back')),
       h('span', { class: 'st-cp-navbar__title', text: '设置' }),
       closeBtn());
 

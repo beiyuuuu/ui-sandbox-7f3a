@@ -6,8 +6,8 @@
 @import url('./src/ui/contacts.css');
 @import url('./src/ui/ai.css');
 @import url('./src/ui/notes.css');
-@import url('./src/ui/camera.css?v=0.6.6');
-@import url('./src/ui/photos.css?v=0.6.6');
+@import url('./src/ui/camera.css?v=0.6.7');
+@import url('./src/ui/photos.css?v=0.6.7');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -1285,6 +1285,27 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   width: 100%;
   height: 100%;
   min-height: 0;
+}
+
+/* 全局隔离酒馆宿主粗橙色滚动条，统一为 iOS 极细半透中性灰滑块 */
+#st-cyber-phone-root * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--st-cp-fill2) transparent;
+}
+#st-cyber-phone-root *::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+#st-cyber-phone-root *::-webkit-scrollbar-track,
+#st-cyber-phone-root *::-webkit-scrollbar-corner {
+  background: transparent;
+}
+#st-cyber-phone-root *::-webkit-scrollbar-thumb {
+  background: var(--st-cp-fill2);
+  border-radius: 999px;
+}
+#st-cyber-phone-root *::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 136, 0.42);
 }
 
 #st-cyber-phone-root .st-cp-scroll {

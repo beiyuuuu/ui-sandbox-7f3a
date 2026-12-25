@@ -181,7 +181,15 @@
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   padding-bottom: 84px;
+}
+
+#st-cyber-phone-root .st-cp-ph-scroll::-webkit-scrollbar,
+#st-cyber-phone-root .st-cp-ph-infosheet__body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 #st-cyber-phone-root .st-cp-ph-libhero {
@@ -1236,6 +1244,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
   padding: 0 14px 18px;
   display: flex;
   flex-direction: column;

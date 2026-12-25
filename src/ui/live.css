@@ -111,22 +111,10 @@
 
 #st-cyber-phone-root .st-cp-live-bg-light {
   position: absolute;
-  inset: -20%;
+  inset: 0;
   z-index: 0;
   pointer-events: none;
   background: radial-gradient(36% 28% at 30% 34%, rgba(255, 196, 140, 0.11), transparent 70%);
-  animation: stCpLiveLightDrift 16s ease-in-out infinite alternate;
-}
-
-@keyframes stCpLiveLightDrift {
-  from {
-    transform: translate(0, 0) scale(1);
-    opacity: 0.72;
-  }
-  to {
-    transform: translate(6%, 4%) scale(1.08);
-    opacity: 1;
-  }
 }
 
 #st-cyber-phone-root .st-cp-live-bg-vignette {
@@ -138,19 +126,14 @@
 }
 
 #st-cyber-phone-root .st-cp-live-bg-noise {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-  opacity: 0.055;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-  transition: opacity 0.28s ease;
+  display: none;
 }
 
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg,
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg-light,
 #st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg-vignette,
 #st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg-noise {
-  opacity: 0;
+  display: none;
 }
 
 /* ==========================================================================
@@ -174,10 +157,10 @@
   pointer-events: none;
   transform: scale(1);
   opacity: 1;
-  will-change: opacity, transform;
 }
 
 #st-cyber-phone-root .st-cp-live-frame__img.is-entering {
+  will-change: opacity, transform;
   animation: stCpLiveFrameIn 0.54s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -247,31 +230,32 @@
   bottom: calc(var(--live-safe-bottom) + 88px + 23%);
   left: 12px;
   right: 12px;
-  background: rgba(12, 11, 16, 0.56);
-  backdrop-filter: blur(14px) saturate(125%);
-  -webkit-backdrop-filter: blur(14px) saturate(125%);
-  border: 0.5px solid rgba(255, 255, 255, 0.15);
+  background: linear-gradient(180deg, rgba(13, 12, 18, 0.76) 0%, rgba(10, 10, 15, 0.86) 100%);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
   border-radius: 16px;
   padding: 12px 14px 14px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
   -webkit-mask-image: none;
   mask-image: none;
   font-size: 14.5px;
   line-height: 1.84;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.52);
-  transition: top 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.24s ease, opacity 0.24s ease, transform 0.24s ease;
+  transition: opacity 0.22s ease, background-color 0.2s ease;
 }
 
 #st-cyber-phone-root .st-cp-live[data-has-frame="true"][data-scene-expanded="true"] .st-cp-live-scene {
   top: calc(var(--live-safe-top) + 76px);
-  background: rgba(12, 11, 16, 0.68);
+  background: linear-gradient(180deg, rgba(13, 12, 18, 0.86) 0%, rgba(10, 10, 15, 0.92) 100%);
 }
 
 #st-cyber-phone-root .st-cp-live-scene p {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  animation: stCpLiveSceneP 0.85s ease both;
+}
+
+#st-cyber-phone-root .st-cp-live-scene p.is-new {
+  animation: stCpLiveSceneP 0.45s ease both;
 }
 
 #st-cyber-phone-root .st-cp-live-scene p + p {
@@ -327,10 +311,8 @@
   height: 26px;
   padding: 0;
   border-radius: 50%;
-  background: rgba(20, 18, 17, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(18, 16, 20, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.94);
 }
 
@@ -347,15 +329,13 @@
   height: 28px;
   padding: 0 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(24, 22, 28, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.15);
   color: rgba(255, 255, 255, 0.92);
   font-size: 11.5px;
   font-weight: 600;
   min-width: 0;
   flex: 0 1 auto;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 #st-cyber-phone-root .st-cp-live-handle-pill[hidden],
@@ -436,10 +416,8 @@
   gap: 4px;
   padding: 2px 4px 2px 3px;
   border-radius: 999px;
-  background: rgba(20, 18, 17, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(18, 16, 20, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -503,11 +481,9 @@
 @keyframes stCpLivePulse {
   0%, 100% {
     opacity: 1;
-    box-shadow: 0 0 0 0 rgba(255, 77, 106, 0.55);
   }
   50% {
-    opacity: 0.6;
-    box-shadow: 0 0 0 4px rgba(255, 77, 106, 0);
+    opacity: 0.38;
   }
 }
 
@@ -621,10 +597,8 @@
   height: 24px;
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(20, 18, 17, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(18, 16, 20, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.9);
@@ -690,10 +664,8 @@
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(20, 18, 17, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(18, 16, 20, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   transition: transform 0.1s;
   flex: none;
 }
@@ -726,10 +698,8 @@
   max-width: 72%;
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(22, 19, 16, 0.36);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(18, 16, 20, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   font-size: 11px;
   color: rgba(255, 236, 214, 0.82);
   white-space: nowrap;
@@ -759,13 +729,11 @@
   right: 12px;
   padding: 7px 11px;
   border-radius: 10px;
-  background: rgba(120, 26, 36, 0.88);
+  background: rgba(120, 26, 36, 0.94);
   border: 1px solid rgba(255, 130, 145, 0.4);
   color: #ffe5e8;
   font-size: 12px;
   line-height: 1.45;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 /* 更多菜单（层级 9） */
@@ -778,10 +746,8 @@
   max-width: min(264px, calc(100% - 20px));
   padding: 6px;
   border-radius: 15px;
-  background: rgba(26, 23, 24, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(24, 21, 24, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 14px 42px rgba(0, 0, 0, 0.58);
   transform-origin: top right;
   animation: stCpLiveMenuIn 0.16s ease both;
@@ -932,9 +898,8 @@
 }
 
 #st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-cmt:not(.st-cp-live-cmt-gift) {
-  background: rgba(10, 10, 15, 0.48);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(10, 10, 15, 0.64);
+  border: 0.5px solid rgba(255, 255, 255, 0.08);
 }
 
 #st-cyber-phone-root .st-cp-live-comments > * {
@@ -954,7 +919,10 @@
   font-size: 13px;
   line-height: 1.48;
   word-break: break-word;
-  animation: stCpLiveCmtIn 0.28s ease both;
+}
+
+#st-cyber-phone-root .st-cp-live-cmt.is-new {
+  animation: stCpLiveCmtIn 0.24s ease both;
 }
 
 @keyframes stCpLiveCmtIn {
@@ -1090,13 +1058,11 @@
   gap: 4px;
   padding: 4px 9.5px;
   border-radius: 999px;
-  background: rgba(16, 15, 20, 0.48);
-  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 15, 22, 0.72);
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
   font-size: 11px;
   color: rgba(255, 244, 232, 0.94);
   white-space: nowrap;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.1s ease;
 }
 
@@ -1156,10 +1122,8 @@
   gap: 5px;
   padding: 3px 3px 3px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(22, 20, 26, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.13);
 }
 
 #st-cyber-phone-root .st-cp-live-input-wrap input {
@@ -1245,10 +1209,8 @@
   flex: none;
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(22, 20, 26, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.13);
   position: relative;
   transition: transform 0.1s, background 0.15s;
 }
@@ -1301,7 +1263,6 @@
 #st-cyber-phone-root .st-cp-live-heart svg {
   width: 100%;
   height: auto;
-  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.35));
 }
 
 @keyframes stCpLiveHeartUp {
@@ -1363,9 +1324,8 @@
   gap: 6px;
   padding: 5px 12px 5px 9px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(255, 138, 80, 0.58), rgba(255, 138, 80, 0.08));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: linear-gradient(90deg, rgba(235, 118, 62, 0.82), rgba(30, 22, 20, 0.62));
+  border: 0.5px solid rgba(255, 196, 140, 0.24);
   animation: stCpLiveGbIn 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
 }
 
@@ -1455,11 +1415,11 @@
 }
 
 @keyframes stCpLiveComboRing {
-  from {
-    box-shadow: 0 0 0 0 rgba(255, 176, 84, 0.48);
+  0%, 100% {
+    transform: scale(1);
   }
-  to {
-    box-shadow: 0 0 0 12px rgba(255, 176, 84, 0);
+  50% {
+    transform: scale(1.05);
   }
 }
 
@@ -1633,14 +1593,17 @@
   z-index: 9;
   background: rgba(0, 0, 0, 0.46);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.24s ease;
+  transition: opacity 0.22s ease, visibility 0s linear 0.22s;
 }
 
 #st-cyber-phone-root .st-cp-live-sheet-mask.is-open,
 #st-cyber-phone-root .st-cp-live-dialog-mask.is-open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity 0.22s ease, visibility 0s linear 0s;
 }
 
 #st-cyber-phone-root .st-cp-live-sheet {
@@ -1650,10 +1613,8 @@
   bottom: 0;
   padding: 10px 12px calc(var(--live-safe-bottom) + 12px);
   border-radius: 20px 20px 0 0;
-  background: rgba(30, 25, 22, 0.95);
+  background: rgba(26, 22, 21, 0.98);
   border-top: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
   transform: translateY(100%);
   transition: transform 0.28s cubic-bezier(0.3, 0.9, 0.3, 1);
 }
@@ -1932,10 +1893,8 @@
   max-width: 280px;
   padding: 22px 18px 16px;
   border-radius: 18px;
-  background: rgba(34, 29, 26, 0.96);
+  background: rgba(30, 26, 25, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   text-align: center;
   transition: transform 0.24s ease;
 }
@@ -1983,9 +1942,7 @@
   justify-content: center;
   gap: 12px;
   padding: 24px;
-  background: rgba(12, 10, 9, 0.94);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
+  background: rgba(12, 10, 11, 0.97);
   text-align: center;
 }
 
@@ -2416,6 +2373,7 @@
   gap: 8px;
   text-align: left;
   overflow: hidden;
+  contain: layout paint;
   border: 1px solid rgba(255, 255, 255, 0.11);
   background:
     radial-gradient(95% 75% at 84% 16%, rgba(255, 184, 88, 0.42), transparent 62%),
@@ -2525,10 +2483,8 @@
   gap: 4px;
   padding: 2.5px 7px 2.5px 6px;
   border-radius: 999px;
-  background: rgba(10, 10, 14, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(10, 10, 14, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   font-size: 9.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -2555,10 +2511,8 @@
   max-width: 68px;
   padding: 2.5px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(20, 20, 26, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 9.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.9);

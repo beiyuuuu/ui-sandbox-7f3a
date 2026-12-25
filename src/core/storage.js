@@ -3994,6 +3994,16 @@ export function togglePlayerLiveFollow(chatState, { userName = '我', followed }
 }
 
 export function likePlayerLiveRoom(chatState, countDelta = 1) {
+  if (isPlainObject(chatState) && isPlainObject(chatState.apps)) {
+    const res = incrementLiveLikes(chatState.apps.live, countDelta);
+    return {
+      ...chatState,
+      apps: {
+        ...chatState.apps,
+        live: res.state,
+      },
+    };
+  }
   const next = normalizeChatState(chatState);
   const res = incrementLiveLikes(next.apps.live, countDelta);
   next.apps.live = res.state;

@@ -323,6 +323,24 @@ let initialized = false;
 let isActivated = false;
 let uiInstance = null;
 let disposers = [];
+let liveLikeSaveTimer = null;
+
+function cancelPendingLiveLikeSave() {
+  if (liveLikeSaveTimer !== null) {
+    clearTimeout(liveLikeSaveTimer);
+    liveLikeSaveTimer = null;
+  }
+}
+
+function scheduleLiveLikeSave() {
+  if (liveLikeSaveTimer !== null) {
+    clearTimeout(liveLikeSaveTimer);
+  }
+  liveLikeSaveTimer = setTimeout(() => {
+    liveLikeSaveTimer = null;
+    saveChatState(getHostContext(), runtimeState.chatState);
+  }, 450);
+}
 
 const runtimeState = {
   prefs: createDefaultPrefs(),
@@ -5114,7 +5132,7 @@ function createUICallbacks() {
 
     onLikeLiveRoom: ({ countDelta = 1 } = {}) => {
       runtimeState.chatState = likePlayerLiveRoom(runtimeState.chatState, countDelta);
-      saveChatState(getHostContext(), runtimeState.chatState);
+      scheduleLiveLikeSave();
     },
 
     onShareLiveRoom: () => {
@@ -7050,6 +7068,7 @@ function attachHostEvents(context) {
 
   subscribe(eventTypes.CHAT_CHANGED, () => {
     cancelPendingMetadataSave();
+    cancelPendingLiveLikeSave();
     const ctx = getHostContext();
     runtimeState.activeHostGenType = '';
     runtimeState.chatState = loadChatState(ctx);
@@ -7331,6 +7350,7 @@ function teardown() {
     runtimeState.statusBannerTimer = null;
   }
   cancelPendingMetadataSave();
+  cancelPendingLiveLikeSave();
   clearExtensionPrompt();
 
   while (disposers.length > 0) {

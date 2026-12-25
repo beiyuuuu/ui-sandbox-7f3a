@@ -583,6 +583,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     renderedSceneIds: null,
     renderedCommentKey: null,
     lastLiveCommentsKey: null,
+    renderedRankKey: null,
     renderedRoomsKey: null,
     lastRenderedRoomId: null,
     lastChatKey: null,
@@ -841,6 +842,9 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function renderRankRow(doc, live) {
     if (!refs) return;
     const top3 = getMergedContributions(live).slice(0, 3);
+    const rankKey = top3.map((e) => `${e.name}:${e.value}`).join('|');
+    if (rankKey === local.renderedRankKey) return;
+    local.renderedRankKey = rankKey;
     refs.rankRow.replaceChildren();
     top3.forEach((entry, idx) => {
       const avatar = makeMiniAvatar(doc, entry.name);
@@ -959,7 +963,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const doc = resolveDoc();
     if (!refs || !doc) return;
     const box = refs.hearts;
-    if (Array.isArray(box.children) && box.children.length > 34) return;
+    if (box.children && box.children.length >= 16) return;
     const h = makeEl(doc, 'div', 'st-cp-live-heart');
     h.style.width = `${rand(15, 24).toFixed(1)}px`;
     setCssVar(h, '--hx', `${rand(-60, 12).toFixed(1)}px`);
@@ -1087,16 +1091,17 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
   }
 
-  function buildCommentEl(doc, cmt) {
+  function buildCommentEl(doc, cmt, isNew = false) {
+    const newSuffix = isNew ? ' is-new' : '';
     const item = doc.createElement('div');
     if (cmt.kind === 'sys') {
-      item.className = 'st-cp-live-cmt st-cp-live-cmt-sys';
+      item.className = `st-cp-live-cmt st-cp-live-cmt-sys${newSuffix}`;
       item.textContent = cmt.text;
       return item;
     }
 
     if (cmt.kind === 'gift') {
-      item.className = 'st-cp-live-cmt st-cp-live-cmt-gift';
+      item.className = `st-cp-live-cmt st-cp-live-cmt-gift${newSuffix}`;
       if (cmt.lv > 0) {
         item.appendChild(makeEl(doc, 'span', 'st-cp-live-lv-badge', `Lv.${cmt.lv}`));
       }
@@ -1115,7 +1120,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       return item;
     }
 
-    item.className = `st-cp-live-cmt${cmt.kind === 'self' ? ' st-cp-live-cmt-self' : ''}`;
+    item.className = `st-cp-live-cmt${cmt.kind === 'self' ? ' st-cp-live-cmt-self' : ''}${newSuffix}`;
     if (cmt.lv > 0) {
       item.appendChild(makeEl(doc, 'span', 'st-cp-live-lv-badge', `Lv.${cmt.lv}`));
     }
@@ -1135,12 +1140,17 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const combined = [...liveComments, ...local.ephemeralComments].slice(-60);
     const key = combined.map((c) => c.id).join('|');
     if (key === local.renderedCommentKey) return;
+    const hadRenderedBefore = local.renderedCommentKey !== null;
+    const prevIds = hadRenderedBefore
+      ? new Set(local.renderedCommentKey.split('|').filter(Boolean))
+      : null;
     local.renderedCommentKey = key;
 
     refs.comments.replaceChildren();
     // Display latest 18 in the rolling overlay (full history kept in state).
     for (const cmt of combined.slice(-18)) {
-      refs.comments.appendChild(buildCommentEl(doc, cmt));
+      const isNew = Boolean(prevIds && !prevIds.has(cmt.id));
+      refs.comments.appendChild(buildCommentEl(doc, cmt, isNew));
     }
     refs.comments.scrollTop = refs.comments.scrollHeight || 0;
   }
@@ -1328,6 +1338,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.renderedSceneIds = null;
     local.renderedCommentKey = null;
     local.lastLiveCommentsKey = null;
+    local.renderedRankKey = null;
     if (refs) {
       refs.scene.replaceChildren();
       refs.comments.replaceChildren();
@@ -1482,12 +1493,11 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       return;
     }
 
-    const box = refs.scene;
-    const nearBottom =
-      !box.scrollHeight ||
-      !box.clientHeight ||
-      box.scrollHeight - (box.scrollTop || 0) - box.clientHeight < 140;
+    if (isAppendOnly && prevIds.length > 0 && nextIds.length === prevIds.length) {
+      return;
+    }
 
+    const box = refs.scene;
     if (!isAppendOnly || prevIds.length === 0) {
       refs.scene.replaceChildren();
       for (const sc of scenes) {
@@ -1495,23 +1505,35 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
         p.dataset.sceneId = sc.id;
         refs.scene.appendChild(p);
       }
-    } else if (nextIds.length > prevIds.length) {
+      local.renderedSceneIds = nextIds;
+      box.scrollTop = box.scrollHeight || 0;
+      return;
+    }
+
+    const nearBottom =
+      !box.scrollHeight ||
+      !box.clientHeight ||
+      box.scrollHeight - (box.scrollTop || 0) - box.clientHeight < 140;
+
+    if (nextIds.length > prevIds.length) {
       for (let i = prevIds.length; i < scenes.length; i += 1) {
         const sc = scenes[i];
-        const p = makeEl(doc, 'p', '', sc.text);
+        const p = makeEl(doc, 'p', 'is-new', sc.text);
         p.dataset.sceneId = sc.id;
         refs.scene.appendChild(p);
       }
+      local.renderedSceneIds = nextIds;
+      if (nearBottom) {
+        if (typeof box.scrollTo === 'function') {
+          box.scrollTo({ top: box.scrollHeight || 0, behavior: 'smooth' });
+        } else {
+          box.scrollTop = box.scrollHeight || 0;
+        }
+      }
+      return;
     }
 
     local.renderedSceneIds = nextIds;
-    if (nearBottom) {
-      if (typeof box.scrollTo === 'function') {
-        box.scrollTo({ top: box.scrollHeight || 0, behavior: 'smooth' });
-      } else {
-        box.scrollTop = box.scrollHeight || 0;
-      }
-    }
   }
 
   function detachDocListeners() {
@@ -2507,6 +2529,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.renderedSceneIds = null;
     local.renderedCommentKey = null;
     local.lastLiveCommentsKey = null;
+    local.renderedRankKey = null;
     local.renderedRoomsKey = null;
     local.lastRenderedRoomId = null;
     local.lastChatKey = null;

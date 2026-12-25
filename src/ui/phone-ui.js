@@ -2985,10 +2985,12 @@ export function createCyberPhoneUI(callbacks) {
   function updateClock() {
     if (!refs.clock) return;
     const d = new Date();
-    refs.clock.textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const nextText = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (refs.clock.textContent !== nextText) refs.clock.textContent = nextText;
   }
 
   function rotateTicker() {
+    if (vm.activeScreen !== 'home') return;
     if (!vm.isOpen || !refs.ticker || !refs.ticker.isConnected) return;
     const list = vm.weibo.hotSearches;
     if (list.length < 2) return;

@@ -502,9 +502,12 @@ export function inspectActionPrompt({
         imageStatus: imgStatus,
         channel: camCfg.channel || 'baibai',
         selectedPlan: activeSocial.plan,
+        selectedArtistId: camCfg.socialArtistId || 'follow_plugin',
+        cameraConfig: camCfg,
         userDirection: '',
       });
     } else if (isAvatarStudioAction) {
+      const activeAvatar = resolveActiveImagePlan(camCfg, 'avatar');
       avatarStudioContext = buildAvatarStudioContext({
         targetKey: `name:${String(charName || '角色').toLowerCase()}`,
         targetMeta: { name: charName, isMainChar: true },
@@ -515,6 +518,10 @@ export function inspectActionPrompt({
         userPersona,
         styleMode: camCfg.avatarStyleMode || 'realistic_vibe',
         imageStatus: imgStatus,
+        channel: camCfg.channel || 'baibai',
+        selectedPlan: activeAvatar.plan,
+        selectedArtistId: camCfg.avatarArtistId || 'follow_plugin',
+        cameraConfig: camCfg,
         userDirection: '',
       });
     }

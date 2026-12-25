@@ -1232,10 +1232,13 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       Boolean(local.attachedQuote) ||
       Boolean(String(local.draft || textarea.value || '').trim());
 
+    const MAX_COMPOSER_HEIGHT = 96;
     const syncHeightAndSendState = (sendBtnEl) => {
       if (textarea.style && typeof textarea.scrollHeight === 'number' && textarea.scrollHeight > 0) {
         textarea.style.height = 'auto';
-        textarea.style.height = `${Math.min(98, Math.max(22, textarea.scrollHeight))}px`;
+        const nextHeight = Math.min(MAX_COMPOSER_HEIGHT, Math.max(22, textarea.scrollHeight));
+        textarea.style.height = `${nextHeight}px`;
+        textarea.style.overflowY = textarea.scrollHeight > MAX_COMPOSER_HEIGHT ? 'auto' : 'hidden';
       }
       if (sendBtnEl) {
         sendBtnEl.disabled = isGenerating || !hasSendableContent();
@@ -1289,7 +1292,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     sendBtn.type = 'submit';
     sendBtn.disabled = isGenerating || !hasSendableContent();
     sendBtn.setAttribute('aria-label', '发送消息');
-    sendBtn.title = '发送';
+    sendBtn.title = '发送（回车换行，Ctrl/⌘+Enter 快捷发送）';
     sendBtn.appendChild(createSvgIcon(doc, 'arrowUp', 16, 2.3));
     tools.appendChild(sendBtn);
 
@@ -1530,7 +1533,8 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
           return;
         }
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      // 仅在按下 Ctrl+Enter / Cmd+Enter 时快捷发送；普通 Enter 与 Shift+Enter 一律保持换行
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey) {
         e.preventDefault();
         if (!isGenerating && hasSendableContent()) {
           submitDraft();
@@ -1602,6 +1606,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     form.appendChild(textarea);
     form.appendChild(tools);
     footer.appendChild(form);
+    syncHeightAndSendState(sendBtn);
     syncSkillMenuDom();
 
     // Subtle route summary + jump to Wallet AI card

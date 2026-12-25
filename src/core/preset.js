@@ -1,5 +1,5 @@
 import { estimateTokenCount } from './memory-bridge.js';
-import { getBuiltinPresetForApp, isBuiltinPresetId } from './builtin-presets.js';
+import { getBuiltinPresetForApp, getBuiltinPresetVariantsForApp, isBuiltinPresetId } from './builtin-presets.js';
 
 export const PRESET_SCOPE_IDS = [
   'weibo',
@@ -189,7 +189,7 @@ function sanitizePresetRecord(raw) {
 }
 
 function mergeBuiltinWithSavedEntryStates(scopeId, savedPreset) {
-  const freshBuiltin = sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
+  const freshBuiltin = sanitizePresetRecord(getBuiltinPresetForApp(scopeId, savedPreset?.id));
   if (!savedPreset || !Array.isArray(savedPreset.entries)) return freshBuiltin;
   const savedToggleByUid = new Map();
   for (const e of savedPreset.entries) {
@@ -288,7 +288,7 @@ function inferPositionWithoutChatHistory(prompt, identifier) {
 }
 
 const MARKER_CP_IDENTIFIER_RE =
-  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier|notes_(?:delta|floor_span|focus)|img_(?:scene_kind|author_profile|target_caption|source_context|candidate_appearances|backend_hint|user_direction)|av_(?:target_profile|appearance|style_mode|user_direction))$/i;
+  /^cp_(?:(?:chat_)?history(?:_turns)?(?:::\d{1,4})?|no_history|(?:all_)?memory|no_memory|baibai(?:_(?:state|npcs|history))?|horae(?:_(?:state|events))?|(?:shujuku|acu)(?:_(?:summary|outline|chars)|_sheet::.+)?|floor_summary|summary_tag|tables|ext_prompts|vars|custom_macro|(?:(?:char|app)_)?worldbook|persona|contacts|ai_public_dossier|notes_(?:delta|floor_span|focus)|img_(?:scene_kind|author_profile|target_caption|source_context|candidate_appearances|backend_hint|user_direction)|av_(?:target_profile|appearance|style_mode|backend_hint|user_direction))$/i;
 
 function extractEntriesFromStandardPrompts(parsed) {
   const promptList = Array.isArray(parsed.prompts) ? parsed.prompts : [];
@@ -566,10 +566,10 @@ export function importPresetForScope(presetsState, { scopeId, fileName = '', jso
 /**
  * Restores the factory built-in default preset for `scopeId` (presets can never be deleted to empty).
  */
-export function restoreBuiltinPresetForScope(presetsState, { scopeId } = {}) {
+export function restoreBuiltinPresetForScope(presetsState, { scopeId, variantId = '' } = {}) {
   const next = sanitizeOnlinePresets(presetsState);
   if (VALID_SCOPE_IDS.has(scopeId)) {
-    next[scopeId].preset = sanitizePresetRecord(getBuiltinPresetForApp(scopeId));
+    next[scopeId].preset = sanitizePresetRecord(getBuiltinPresetForApp(scopeId, variantId));
     next[scopeId].enabled = true;
   }
   return next;
@@ -852,11 +852,18 @@ export function buildPresetsViewModel(presetsState) {
     const preset = effective.preset;
     const isBuiltin = effective.source === 'builtin';
 
+    const rawVariants = getBuiltinPresetVariantsForApp(scopeId);
+    const builtinVariants = rawVariants.map((v) => ({
+      ...v,
+      active: Boolean(isBuiltin && preset.id === v.presetId),
+    }));
+
     vm[scopeId] = {
       enabled: true,
       isBuiltin,
       useSampling: Boolean(scope.useSampling),
       effectiveSource: effective.source,
+      builtinVariants,
       preset: {
         id: preset.id,
         name: preset.name,
@@ -919,7 +926,7 @@ const NOTES_DELTA_SLOT_RE = /\{\{\s*cp_notes_delta\s*\}\}/gi;
 const NOTES_FLOOR_SPAN_SLOT_RE = /\{\{\s*cp_notes_floor_span\s*\}\}/gi;
 const NOTES_FOCUS_SLOT_RE = /\{\{\s*cp_notes_focus\s*\}\}/gi;
 const IMG_SLOTS_RE = /\{\{\s*cp_img_(?:scene_kind|author_profile|target_caption|source_context|candidate_appearances|backend_hint|user_direction)\s*\}\}/gi;
-const AV_SLOTS_RE = /\{\{\s*cp_av_(?:target_profile|appearance|style_mode|user_direction)\s*\}\}/gi;
+const AV_SLOTS_RE = /\{\{\s*cp_av_(?:target_profile|appearance|style_mode|backend_hint|user_direction)\s*\}\}/gi;
 const PURE_HISTORY_TURNS_RE = /^\s*\{\{\s*cp_history_turns(?:::(\d{1,4}))?(?:::([^}]+))?\s*\}\}\s*$/i;
 const ANY_CP_SLOT_RE = /\{\{\s*cp_[a-z0-9_]+(?:::[^}]+)?\s*\}\}/i;
 
@@ -1513,6 +1520,11 @@ function expandPresetSlotTokens(rawContent, memorySnapshot, slotInfo, recordSlot
   });
   out = out.replace(/\{\{\s*cp_av_style_mode\s*\}\}/gi, (m) => {
     const val = avSnap.styleMode || '';
+    record(normalizeSlotBadge(m), val);
+    return val;
+  });
+  out = out.replace(/\{\{\s*cp_av_backend_hint\s*\}\}/gi, (m) => {
+    const val = avSnap.backendHint || '';
     record(normalizeSlotBadge(m), val);
     return val;
   });

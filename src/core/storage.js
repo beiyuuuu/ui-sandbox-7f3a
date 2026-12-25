@@ -202,8 +202,9 @@ export function createDefaultPrefs() {
     theme: 'day',
     defaultLanguage: 'zh',
     shellMode: 'auto',
-    orbStyle: 'auto',
-    orbPosition: { side: 'right', topRatio: 0.72 },
+    orbStyle: 'tab',
+    orbPosition: { side: 'left', topRatio: 0.72 },
+    orbLeftTabDefaultApplied: true,
     enabledScope: 'per_character',
     enabledCharacters: {},
     refreshTriggerMode: 'manual_only',
@@ -374,9 +375,19 @@ export function sanitizePrefs(raw) {
   const defaults = createDefaultPrefs();
   if (!isPlainObject(raw)) return defaults;
 
+  const needsLeftTabMigration = raw.orbLeftTabDefaultApplied !== true;
   const orbRaw = isPlainObject(raw.orbPosition) ? raw.orbPosition : {};
-  const side = orbRaw.side === 'left' ? 'left' : 'right';
+  const side = needsLeftTabMigration
+    ? (orbRaw.side === 'right' || !orbRaw.side
+      ? 'left'
+      : (orbRaw.side === 'left' ? 'left' : defaults.orbPosition.side))
+    : (orbRaw.side === 'right' ? 'right' : 'left');
   const topRatio = clampNumber(orbRaw.topRatio, 0.08, 0.9, defaults.orbPosition.topRatio);
+  const orbStyle = needsLeftTabMigration
+    ? (!raw.orbStyle || raw.orbStyle === 'auto'
+      ? 'tab'
+      : (VALID_ORB_STYLES.has(raw.orbStyle) ? raw.orbStyle : defaults.orbStyle))
+    : (VALID_ORB_STYLES.has(raw.orbStyle) ? raw.orbStyle : defaults.orbStyle);
 
   const enabledCharacters = {};
   if (isPlainObject(raw.enabledCharacters)) {
@@ -409,8 +420,9 @@ export function sanitizePrefs(raw) {
     theme: VALID_THEMES.has(raw.theme) ? raw.theme : defaults.theme,
     defaultLanguage: VALID_LANGUAGES.has(raw.defaultLanguage) ? raw.defaultLanguage : defaults.defaultLanguage,
     shellMode: VALID_SHELL_MODES.has(raw.shellMode) ? raw.shellMode : defaults.shellMode,
-    orbStyle: VALID_ORB_STYLES.has(raw.orbStyle) ? raw.orbStyle : defaults.orbStyle,
+    orbStyle,
     orbPosition: { side, topRatio },
+    orbLeftTabDefaultApplied: true,
     enabledScope: VALID_SCOPES.has(raw.enabledScope) ? raw.enabledScope : defaults.enabledScope,
     enabledCharacters,
     refreshTriggerMode: VALID_REFRESH_TRIGGER_MODES.has(raw.refreshTriggerMode)
@@ -1218,6 +1230,9 @@ export function loadPrefs(context, storageImpl = globalThis.localStorage) {
       ...(isPlainObject(localData?.orbPosition) ? localData.orbPosition : {}),
       ...(isPlainObject(extData?.orbPosition) ? extData.orbPosition : {}),
     },
+    orbLeftTabDefaultApplied: isPlainObject(extData)
+      ? extData.orbLeftTabDefaultApplied === true
+      : localData?.orbLeftTabDefaultApplied === true,
     apiConfig: {
       ...(isPlainObject(localData?.apiConfig) ? localData.apiConfig : {}),
       ...(isPlainObject(extData?.apiConfig) ? extData.apiConfig : {}),

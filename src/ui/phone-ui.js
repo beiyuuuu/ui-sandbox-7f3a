@@ -442,11 +442,11 @@ export function createCyberPhoneUI(callbacks) {
         theme: oneOf(prefs.theme, ['day', 'night'], 'day'),
         defaultLanguage: oneOf(prefs.defaultLanguage, ['zh', 'en'], 'zh'),
         shellMode: oneOf(prefs.shellMode, ['auto', 'floating', 'fullscreen'], 'auto'),
-        orbStyle: oneOf(prefs.orbStyle, ORB_STYLE_PREFS, 'auto'),
+        orbStyle: oneOf(prefs.orbStyle, ORB_STYLE_PREFS, 'tab'),
         refreshTriggerMode: oneOf(prefs.refreshTriggerMode, ['manual_only', 'auto_on_post'], 'manual_only'),
         injectMainContext,
         orbPosition: {
-          side: oneOf(orbPos.side, ['left', 'right'], 'right'),
+          side: oneOf(orbPos.side, ['left', 'right'], 'left'),
           topRatio: clamp(topRatio === null ? 0.72 : topRatio, 0, 1),
         },
         enabledScope: oneOf(prefs.enabledScope, ['per_character', 'all'], 'per_character'),
@@ -1973,7 +1973,7 @@ export function createCyberPhoneUI(callbacks) {
     emit('onChangeShellMode', m);
   }
   function setOrbStyle(m) {
-    const next = oneOf(m, ORB_STYLE_PREFS, 'auto');
+    const next = oneOf(m, ORB_STYLE_PREFS, 'tab');
     if (next === vm.prefs.orbStyle) return;
     vm.prefs.orbStyle = next;
     wakeOrb();
@@ -2878,6 +2878,8 @@ export function createCyberPhoneUI(callbacks) {
       'aria-expanded': 'false',
       'aria-label': '打开赛博小手机',
       'data-cp-theme': vm.prefs.theme,
+      'data-cp-orb-style': resolvedOrbStyle,
+      'data-cp-side': vm.prefs.orbPosition.side,
     }, h('span', { class: 'st-cp-orb__glass', 'aria-hidden': 'true' }, icon('phone')), orbBadge);
 
     doc.body.appendChild(root);
@@ -8295,7 +8297,14 @@ export function createCyberPhoneUI(callbacks) {
       },
     }, icon('replyturn'), h('span', { text: '引用' })));
 
+    const clearWindowSelection = () => {
+      try {
+        win?.getSelection?.()?.removeAllRanges?.();
+      } catch (_) { /* ignore */ }
+    };
+
     const openBubbleActionMenu = (cleanId, anchorNode = null, msgObj = null, { fromHold = false } = {}) => {
+      clearWindowSelection();
       let flipBelow = false;
       let scrollerEl = null;
       let anchorEl = null;
@@ -8367,6 +8376,7 @@ export function createCyberPhoneUI(callbacks) {
     };
 
     const enterMultiSelectWith = (cleanId) => {
+      clearWindowSelection();
       ui.imActionBubble = null;
       ui.imPointerHoldingMenu = false;
       ui.imSuppressClickUntil = 0;
@@ -8446,10 +8456,12 @@ export function createCyberPhoneUI(callbacks) {
         if (e.target && typeof e.target.closest === 'function' && e.target.closest('.st-cp-imapp-popmenu')) {
           e.preventDefault();
           e.stopPropagation();
+          clearWindowSelection();
           return;
         }
         e.preventDefault();
         e.stopPropagation();
+        clearWindowSelection();
         clearPress();
         if (!ui.imSelectMode) {
           if (allowQuote) openBubbleActionMenu(cleanId, rowEl, msgObj, { fromHold: false });
@@ -8953,7 +8965,6 @@ export function createCyberPhoneUI(callbacks) {
         const row = h('div', {
           class: `st-cp-imapp-bubble-row ${m.side}${isGroup ? ' is-group-msg' : ''}${continuous ? ' continuous' : ''}${isSelectMode ? ' is-selectable' : ''}${isRowSelected ? ' is-selected' : ''}${isMenuOpenOnRow ? ' is-menu-open' : ''}${isFlashing ? ' is-flash-target' : ''}`,
           'data-msg-id': m.id || null,
-          title: isSelectMode ? '点击勾选或取消勾选' : '长按（或右键）弹出「多选 / 引用」',
         },
           isSelectMode
             ? h('span', {
@@ -9700,16 +9711,28 @@ export function createCyberPhoneUI(callbacks) {
               }
             },
           }, '导出 JSON'),
-          (isCustom || hasDisabledEntry) ? h('button', {
-            type: 'button',
-            class: 'st-cp-chip',
-            'data-cp-focus': `preset-restore:${scopeId}`,
-            onclick: () => {
-              ui.presetStatus = null;
-              ui.presetEditingEntry = null;
-              emit('onRestoreBuiltinPreset', { scopeId });
-            },
-          }, '恢复内置默认') : null),
+          ...(Array.isArray(cfg.builtinVariants) && cfg.builtinVariants.length > 1
+            ? cfg.builtinVariants.map((bv) => h('button', {
+                type: 'button',
+                class: `st-cp-chip${bv.active && !hasDisabledEntry ? ' is-active' : ''}`,
+                title: bv.description || bv.shortLabel,
+                'data-cp-focus': `preset-variant:${scopeId}:${bv.variantId}`,
+                onclick: () => {
+                  ui.presetStatus = null;
+                  ui.presetEditingEntry = null;
+                  emit('onRestoreBuiltinPreset', { scopeId, variantId: bv.variantId, label: bv.shortLabel });
+                },
+              }, bv.shortLabel))
+            : [(isCustom || hasDisabledEntry) ? h('button', {
+                type: 'button',
+                class: 'st-cp-chip',
+                'data-cp-focus': `preset-restore:${scopeId}`,
+                onclick: () => {
+                  ui.presetStatus = null;
+                  ui.presetEditingEntry = null;
+                  emit('onRestoreBuiltinPreset', { scopeId });
+                },
+              }, '恢复内置默认') : null])),
         expanded ? h('div', { class: 'st-cp-wb-entries' },
           ui.presetCreatingForScope === scopeId && ui.presetCreateDraft ? (() => {
             const cd = ui.presetCreateDraft;
@@ -11881,14 +11904,14 @@ export function createCyberPhoneUI(callbacks) {
               h('div', { class: 'st-cp-row st-cp-row--stack' },
                 h('span', { class: 'st-cp-row__label', text: '缩小悬浮样式' }),
                 segmented([
-                  { value: 'auto', label: '自动' },
                   { value: 'tab', label: '侧签' },
                   { value: 'bar', label: '呼吸条' },
                   { value: 'classic', label: '原本' },
-                ], vm.prefs.orbStyle || 'auto', setOrbStyle, '缩小悬浮样式', 'set-orb-style', 'st-cp-seg--block st-cp-seg--sm'),
+                  { value: 'auto', label: '自动' },
+                ], vm.prefs.orbStyle || 'tab', setOrbStyle, '缩小悬浮样式', 'set-orb-style', 'st-cp-seg--block st-cp-seg--sm'),
                 h('span', {
                   class: 'st-cp-row__desc',
-                  text: `自动模式下电脑/大屏默认「侧签」，手机默认「呼吸条」（当前生效：${resolvedOrbStyle === 'bar' ? '极简呼吸条' : resolvedOrbStyle === 'classic' ? '原版圆球' : '灵动侧签'}）。`,
+                  text: `所有设备默认左侧「灵动侧签」，可随时拖动换边；选「自动」时电脑为侧签、手机为呼吸条（当前生效：${resolvedOrbStyle === 'bar' ? '极简呼吸条' : resolvedOrbStyle === 'classic' ? '原版圆球' : '灵动侧签'}）。`,
                 })),
               row('默认显示语言', segmented([{ value: 'zh', label: '中文' }, { value: 'en', label: '英文' }], vm.prefs.defaultLanguage, setDefaultLanguage, '默认显示语言', 'set-lang'), '双语消息与海外帖子默认先看中文译文还是英文原文，单条仍可随时点按钮切换。'),
               h('div', { class: 'st-cp-row st-cp-row--stack' },

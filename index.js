@@ -476,7 +476,7 @@ function buildViewModel() {
       theme: runtimeState.prefs.theme,
       defaultLanguage: runtimeState.prefs.defaultLanguage,
       shellMode: runtimeState.prefs.shellMode,
-      orbStyle: runtimeState.prefs.orbStyle || 'auto',
+      orbStyle: runtimeState.prefs.orbStyle || 'tab',
       orbPosition: { ...runtimeState.prefs.orbPosition },
       enabledScope: runtimeState.prefs.enabledScope,
       refreshTriggerMode: runtimeState.prefs.refreshTriggerMode,
@@ -3079,7 +3079,7 @@ function createUICallbacks() {
       runtimeState.prefs = savePrefs(getHostContext(), {
         ...runtimeState.prefs,
         orbPosition: {
-          side: pos.side === 'left' ? 'left' : 'right',
+          side: pos.side === 'right' ? 'right' : 'left',
           topRatio: Number(pos.topRatio),
         },
       });
@@ -3775,12 +3775,12 @@ function createUICallbacks() {
       };
     },
 
-    onRestoreBuiltinPreset: ({ scopeId } = {}) => {
+    onRestoreBuiltinPreset: ({ scopeId, variantId = '', label = '' } = {}) => {
       runtimeState.presets = saveOnlinePresets(
         getHostContext(),
-        restoreBuiltinPresetForScope(runtimeState.presets, { scopeId })
+        restoreBuiltinPresetForScope(runtimeState.presets, { scopeId, variantId })
       );
-      notifyIsland('已恢复为该应用的内置默认预设', 'success');
+      notifyIsland(label ? `已切换为「${label}」` : '已恢复为该应用的内置默认预设', 'success');
       renderAll();
     },
 
@@ -6014,6 +6014,8 @@ function createUICallbacks() {
             imageStatus,
             channel: camCfg.channel,
             selectedPlan: activeSocialPlan.plan,
+            selectedArtistId: camCfg.socialArtistId,
+            cameraConfig: camCfg,
             userDirection: payload.userDirection || '',
           });
 
@@ -6229,6 +6231,7 @@ async function generateSingleAvatarFlow({
   const targetName = String(targetMeta?.name || targetKey).trim();
 
   try {
+    const activeAvatarPlan = resolveActiveImagePlan(camCfg, 'avatar');
     const avatarStudioContext = buildAvatarStudioContext({
       targetKey,
       targetMeta,
@@ -6239,6 +6242,10 @@ async function generateSingleAvatarFlow({
       userPersona: getUserPersona(context),
       styleMode,
       imageStatus,
+      channel: camCfg.channel,
+      selectedPlan: activeAvatarPlan.plan,
+      selectedArtistId: camCfg.avatarArtistId,
+      cameraConfig: camCfg,
       userDirection,
     });
     const ctxPack = await prepareAppPromptContext('avatar_studio', context, {
@@ -6365,7 +6372,7 @@ function syncSettingsDrawerUI(vm) {
   if (chkAll) chkAll.checked = vm.prefs.enabledScope === 'all';
   if (chkInject) chkInject.checked = vm.prefs.injectMainContext !== false;
   if (selMode) selMode.value = vm.prefs.shellMode;
-  if (selOrbStyle) selOrbStyle.value = vm.prefs.orbStyle || 'auto';
+  if (selOrbStyle) selOrbStyle.value = vm.prefs.orbStyle || 'tab';
   if (modelStatus) modelStatus.textContent = describeApiConfig(vm.prefs.apiConfig);
 }
 
@@ -6425,7 +6432,7 @@ async function mountSettingsDrawer(callbacks) {
     callbacks.onToggleOpen(true);
   };
   const onResetOrbClick = () => {
-    callbacks.onSaveOrbPosition({ side: 'right', topRatio: 0.72 });
+    callbacks.onSaveOrbPosition({ side: 'left', topRatio: 0.72 });
     notifyIsland('悬浮球位置已重置', 'info');
   };
   const onCurrentCharChange = (e) => {

@@ -62,11 +62,12 @@ export const PRESET_SLOT_CATALOG = Object.freeze([
   { token: '{{cp_img_target_caption}}', label: '配图生图：当前点击显影的单张图片文字描述（多图自动注明第 k/N 张防混图）', group: 'media' },
   { token: '{{cp_img_source_context}}', label: '配图生图：靶向上下文切片（完整帖子+前5条评论，或 iMessage 前6后2条对话窗口）', group: 'media' },
   { token: '{{cp_img_candidate_appearances}}', label: '配图生图：相关人物外貌锚点表（优先匹配柏宝绘固定外貌库，其次角色卡/人设）', group: 'media' },
-  { token: '{{cp_img_backend_hint}}', label: '配图生图：当前生图后端能力提示（是否支持多角色 char: 分栏与 nl: 自然语言）', group: 'media' },
+  { token: '{{cp_img_backend_hint}}', label: '配图生图：当前生图通道能力与实时固定 Token 预扣预算账单（画师串+外貌+质量词+独立负面池）', group: 'media' },
   { token: '{{cp_img_user_direction}}', label: '配图生图：玩家在「改词重绘」时输入的额外画面要求（为空则自动跳过纯宏条目）', group: 'media' },
   { token: '{{cp_av_target_profile}}', label: '头像工坊：目标人物身份卡（主账号/匿名小号/主角色/通讯录联系人与简介备注）', group: 'avatar' },
-  { token: '{{cp_av_appearance}}', label: '头像工坊：目标人物外貌锚点（优先匹配柏宝绘外貌库，其次人设/角色卡）', group: 'avatar' },
+  { token: '{{cp_av_appearance}}', label: '头像工坊：目标人物外貌锚点（优先匹配柏宝绘外貌库含同人身份词，其次外貌锚点本/人设）', group: 'avatar' },
   { token: '{{cp_av_style_mode}}', label: '头像工坊：当前头像模式指令（真实网感人设模式 / 全员露脸肖像模式）', group: 'avatar' },
+  { token: '{{cp_av_backend_hint}}', label: '头像工坊：当前头像出图方案能力与实时固定 Token 预扣预算账单（防超限截断与防缩水）', group: 'avatar' },
   { token: '{{cp_av_user_direction}}', label: '头像工坊：玩家为该角色补充的头像偏好要求（为空则自动跳过纯宏条目）', group: 'avatar' },
 ]);
 
@@ -1749,6 +1750,7 @@ export function buildMemoryBridgeSnapshot({
     targetProfile: redactSecrets(String(avatarCtxSrc.targetProfile || '').trim()),
     appearance: redactSecrets(String(avatarCtxSrc.appearance || '').trim()),
     styleMode: redactSecrets(String(avatarCtxSrc.styleMode || '').trim()),
+    backendHint: redactSecrets(String(avatarCtxSrc.backendHint || '').trim()),
     userDirection: redactSecrets(String(avatarCtxSrc.userDirection || '').trim()),
   };
 

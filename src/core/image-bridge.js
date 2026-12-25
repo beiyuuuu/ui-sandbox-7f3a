@@ -621,9 +621,12 @@ export function readBaiBaiArtistLibrary(context = null) {
       plans: [],
       activePlanId: '',
       activePlanName: '',
+      activePlanModel: '',
       activeArtistId: '',
       activeArtistName: '',
       activeArtistPrompt: '',
+      activeArtistQuality: '',
+      activeArtistNegative: '',
     };
   }
 
@@ -660,9 +663,12 @@ export function readBaiBaiArtistLibrary(context = null) {
     plans,
     activePlanId,
     activePlanName: activePlan?.name || '',
+    activePlanModel: activePlan?.model || '',
     activeArtistId,
     activeArtistName: activeArtist?.name || '',
     activeArtistPrompt: activeArtist?.prompt || '',
+    activeArtistQuality: activeArtist?.quality || '',
+    activeArtistNegative: activeArtist?.negative || '',
   };
 }
 
@@ -2242,7 +2248,316 @@ function formatDirectoryContactLine(contact) {
   return bits.filter(Boolean).join(' ｜ ');
 }
 
-function collectCandidateAppearancesText({
+/**
+ * Estimates NovelAI V4 / V4.5 (T5 SentencePiece) & V5 prompt token usage with subword & weight-shell awareness.
+ */
+export function estimateNaiPromptTokens(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return 0;
+
+  let total = 0;
+  // Count weight markers `1.2::`, `-1::`, and closing `::`
+  const weightMatches = s.match(/[+-]?\d+(?:\.\d+)?::|::/g) || [];
+  for (const wm of weightMatches) {
+    total += wm === '::' ? 1 : 2.4;
+  }
+  const strippedWeights = s.replace(/[+-]?\d+(?:\.\d+)?::|::/g, ' ');
+
+  // Count structural punctuation & emphasis brackets (commas, braces, parens, hashes, slashes, colons)
+  const punctMatches = strippedWeights.match(/[,{}[\]()#:/|]/g) || [];
+  total += punctMatches.length * 0.95;
+
+  // Count CJK or non-ASCII characters if any slipped into custom notes
+  const cjkMatches = strippedWeights.match(/[^\x00-\x7F]/g) || [];
+  total += cjkMatches.length * 1.6;
+
+  // Count ASCII words / identifiers with T5 subword scaling
+  const asciiWords = strippedWeights
+    .replace(/[^\x00-\x7F]/g, ' ')
+    .replace(/[,{}[\]()#:/|]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  for (const w of asciiWords) {
+    const clean = w.replace(/^['".?!;-]+|['".?!;-]+$/g, '');
+    if (!clean) continue;
+    const parts = clean.split(/[-_]+/).filter(Boolean);
+    for (const p of parts) {
+      if (p.length <= 5) total += 1.0;
+      else if (p.length <= 9) total += 1.25;
+      else if (p.length <= 14) total += 1.75;
+      else total += Math.ceil(p.length / 5.5);
+    }
+    if (parts.length > 1) {
+      total += (parts.length - 1) * 0.85;
+    }
+  }
+
+  return Math.max(1, Math.ceil(total));
+}
+
+function normalizeFandomText(rawFandom) {
+  if (typeof rawFandom === 'string') return clampString(rawFandom, 180, '');
+  if (Array.isArray(rawFandom)) {
+    const joined = rawFandom
+      .filter((item) => typeof item === 'string' && item.trim())
+      .map((item) => item.trim())
+      .join(', ');
+    return clampString(joined, 180, '');
+  }
+  return '';
+}
+
+function prependFandomTagIfMissing(rawTag, rawFandom) {
+  const tag = clampString(String(rawTag || ''), 1500, '');
+  const fandom = normalizeFandomText(rawFandom);
+  if (!fandom) return tag;
+  if (!tag) return fandom;
+  if (normalizePromptCompare(tag).includes(normalizePromptCompare(fandom))) {
+    return tag;
+  }
+  return `${fandom}, ${tag}`;
+}
+
+function resolveModelTokenCeilingInfo(rawModel) {
+  const m = String(rawModel || '').trim().toLowerCase();
+  const isV4Family = m.includes('4-5') || m.includes('4.5') || m.includes('diffusion-4') || /v4/.test(m);
+  if (!isV4Family && m.includes('5-full-medium')) {
+    return {
+      modelLabel: rawModel || 'nai-diffusion-5-full-medium',
+      hardPositiveLimit: 1471,
+      safePositiveCeiling: 480,
+      isV5: true,
+      isV5Medium: true,
+      poolNote: 'V5 Full Medium 硬上限 ~1471t，防稀释高质甜区红线设为 480t',
+    };
+  }
+  if (!isV4Family && (m.includes('diffusion-5-full') || /v5[-_\s]*full/.test(m))) {
+    return {
+      modelLabel: rawModel || 'nai-diffusion-5-full',
+      hardPositiveLimit: 1471,
+      safePositiveCeiling: 500,
+      isV5: true,
+      isV5Medium: false,
+      poolNote: 'V5 Full 硬上限 ~1471t，防稀释高质甜区红线设为 500t',
+    };
+  }
+  if (!isV4Family && (m.includes('diffusion-5-curated') || /v5[-_\s]*curated/.test(m))) {
+    return {
+      modelLabel: rawModel || 'nai-diffusion-5-curated',
+      hardPositiveLimit: 703,
+      safePositiveCeiling: 580,
+      isV5: true,
+      isV5Medium: false,
+      poolNote: 'V5 Curated 硬上限 ~703t，防截断安全红线设为 580t',
+    };
+  }
+  if (isV4Family) {
+    return {
+      modelLabel: rawModel || 'nai-diffusion-4-5-full',
+      hardPositiveLimit: 512,
+      safePositiveCeiling: 460,
+      isV5: false,
+      isV5Medium: false,
+      poolNote: 'NAI 4.5 共享硬上限 ~512 T5 tokens，防截断安全红线设为 460t',
+    };
+  }
+  return {
+    modelLabel: rawModel || 'nai-diffusion-4-5-full',
+    hardPositiveLimit: 512,
+    safePositiveCeiling: 460,
+    isV5: false,
+    isV5Medium: false,
+    poolNote: '按 NAI 4.5 标准共享上限 ~512 T5 tokens 核算，防截断安全红线设为 460t',
+  };
+}
+
+/**
+ * Computes the live Positive & Negative NAI token ledger (already-occupied artist + quality + locked appearances + UC)
+ * and derives both the anti-truncation ceiling and the anti-underwriting richness floor for the Stage-1 LLM.
+ */
+export function computeNaiTokenBudgetReport({
+  imageStatus = null,
+  channel = 'baibai',
+  selectedPlan = null,
+  selectedArtistId = 'follow_plugin',
+  cameraConfig = null,
+  lockedCharacterEntries = [],
+  scope = 'media_tagger',
+} = {}) {
+  const bbiLib = imageStatus?.baibaiArtists || null;
+  const bbStatus = imageStatus?.baibai || {};
+
+  let resolvedModelId = 'nai-diffusion-4-5-full';
+  let artistLabel = '未附加画师串';
+  let artistPromptStr = '';
+  let qualityStr = '';
+  let fixedNegativeStr = '';
+  let supportsCharacters = true;
+  let channelTitle = '';
+
+  if (isPlainObject(selectedPlan)) {
+    resolvedModelId = VALID_NAI_DIRECT_MODELS.has(selectedPlan.model)
+      ? selectedPlan.model
+      : 'nai-diffusion-4-5-full';
+    const terms = resolvePlanArtistTerms(selectedPlan, bbiLib);
+    const defaultQuality = NAI_DEFAULT_QUALITY_TAGS[resolvedModelId] || NAI_DEFAULT_QUALITY_TAGS['nai-diffusion-4-5-full'];
+    const defaultUc = NAI_DEFAULT_UNDESIRED[resolvedModelId] || NAI_DEFAULT_UNDESIRED['nai-diffusion-4-5-full'];
+    artistLabel = terms.name || '方案画师串';
+    artistPromptStr = terms.prompt || '';
+    qualityStr = trimPromptSegment(terms.quality) || defaultQuality;
+    fixedNegativeStr = resolvedModelId === 'nai-diffusion-5-full-medium'
+      ? defaultUc
+      : dedupeJoinCommaParts([defaultUc, terms.negative]);
+    supportsCharacters = true;
+    channelTitle = `小手机直连 NovelAI（模型：${resolvedModelId} · 方案「${selectedPlan.name || '自建方案'}」）`;
+  } else if (channel === 'chatu8') {
+    resolvedModelId = 'nai-diffusion-4-5-full';
+    const composed = composeArtistPromptFields({
+      prompt: '',
+      negative: '',
+      selectedArtistId,
+      cameraConfig,
+      baibaiArtistLib: bbiLib,
+      channel: 'chatu8',
+    });
+    artistLabel = composed.artistName || '智绘姬当前风格';
+    artistPromptStr = composed.prompt || '';
+    qualityStr = NAI_DEFAULT_QUALITY_TAGS['nai-diffusion-4-5-full'];
+    fixedNegativeStr = dedupeJoinCommaParts([NAI_DEFAULT_UNDESIRED['nai-diffusion-4-5-full'], composed.negative]);
+    supportsCharacters = false;
+    channelTitle = '智绘姬 (st-chatu8，单串提示词引擎)';
+  } else {
+    resolvedModelId = bbStatus.model || bbiLib?.activePlanModel || 'nai-diffusion-4-5-full';
+    const defaultQuality = NAI_DEFAULT_QUALITY_TAGS[resolvedModelId] || NAI_DEFAULT_QUALITY_TAGS['nai-diffusion-4-5-full'];
+    const defaultUc = NAI_DEFAULT_UNDESIRED[resolvedModelId] || NAI_DEFAULT_UNDESIRED['nai-diffusion-4-5-full'];
+    const composed = composeArtistPromptFields({
+      prompt: '',
+      negative: '',
+      selectedArtistId,
+      cameraConfig,
+      baibaiArtistLib: bbiLib,
+      channel: 'baibai',
+    });
+    // Effective artist string = local override (if applied) + BaiBai active plan artist string
+    artistPromptStr = dedupeJoinCommaParts([composed.prompt, bbiLib?.activeArtistPrompt || '']);
+    qualityStr = trimPromptSegment(bbiLib?.activeArtistQuality || '') || defaultQuality;
+    fixedNegativeStr = dedupeJoinCommaParts([defaultUc, composed.negative, bbiLib?.activeArtistNegative || '']);
+    artistLabel = composed.applied
+      ? composed.artistName
+      : (bbiLib?.activeArtistName ? `柏宝绘方案「${bbiLib.activeArtistName}」` : '跟随柏宝绘当前方案');
+    supportsCharacters = bbStatus.available ? Boolean(bbStatus.supportsCharacters) : true;
+    const backendTag = bbStatus.backend || 'nai';
+    channelTitle = `柏宝绘 (${backendTag}${bbStatus.model ? ` · 模型：${bbStatus.model}` : ''})`;
+  }
+
+  const ceiling = resolveModelTokenCeilingInfo(resolvedModelId);
+  const artistTokens = estimateNaiPromptTokens(artistPromptStr);
+  const qualityTokens = estimateNaiPromptTokens(qualityStr);
+  const fixedPositiveTokens = artistTokens + qualityTokens;
+  const fixedNegativeTokens = estimateNaiPromptTokens(fixedNegativeStr);
+
+  // Stage-1 total positive allowance = safePositiveCeiling - fixedPositiveTokens
+  const rawRemainingPositiveTokens = ceiling.safePositiveCeiling - fixedPositiveTokens;
+  const budgetOverrun = rawRemainingPositiveTokens < 120;
+  const maxFirstStagePositiveTokens = Math.max(120, rawRemainingPositiveTokens);
+
+  const cleanLocked = (Array.isArray(lockedCharacterEntries) ? lockedCharacterEntries : [])
+    .filter((it) => isPlainObject(it) && it.name && Number.isFinite(it.tokens) && it.tokens > 0)
+    .slice(0, 4);
+
+  // Estimate worst-case in-frame locked appearance cost (1 person for avatar, up to 2 typical for social media)
+  const typicalAppearanceReserve = scope === 'avatar_studio'
+    ? (cleanLocked[0]?.tokens || 0)
+    : cleanLocked.slice(0, 2).reduce((acc, it) => acc + it.tokens, 0);
+
+  const desiredFloor = scope === 'avatar_studio' ? 95 : 130;
+  const desiredCeil = scope === 'avatar_studio' ? 155 : 210;
+  const availableForNewDetails = Math.max(65, maxFirstStagePositiveTokens - typicalAppearanceReserve);
+
+  // Dynamically clamp so netDetailFloor <= netDetailCeil ALWAYS holds even with ultra-long 260t artist strings!
+  const netDetailCeil = Math.min(desiredCeil, Math.max(65, availableForNewDetails - 8));
+  const netDetailFloor = Math.min(desiredFloor, Math.max(48, netDetailCeil - 35));
+
+  return {
+    channelTitle,
+    modelLabel: ceiling.modelLabel,
+    supportsCharacters,
+    isV5Medium: ceiling.isV5Medium,
+    poolNote: ceiling.poolNote,
+    hardPositiveLimit: ceiling.hardPositiveLimit,
+    safePositiveCeiling: ceiling.safePositiveCeiling,
+    artistLabel,
+    artistTokens,
+    qualityTokens,
+    fixedPositiveTokens,
+    fixedNegativeTokens,
+    rawRemainingPositiveTokens,
+    budgetOverrun,
+    maxFirstStagePositiveTokens,
+    lockedCharacters: cleanLocked,
+    typicalAppearanceReserve,
+    netDetailFloor,
+    netDetailCeil,
+  };
+}
+
+export function buildBackendHintText(
+  imageStatus,
+  channel = 'baibai',
+  {
+    selectedPlan = null,
+    selectedArtistId = 'follow_plugin',
+    cameraConfig = null,
+    lockedCharacterEntries = [],
+    scope = 'media_tagger',
+  } = {}
+) {
+  const rep = computeNaiTokenBudgetReport({
+    imageStatus,
+    channel,
+    selectedPlan,
+    selectedArtistId,
+    cameraConfig,
+    lockedCharacterEntries,
+    scope,
+  });
+
+  const charRuleLine = rep.supportsCharacters
+    ? (scope === 'avatar_studio'
+        ? '原生支持 char: 角色独立分栏与 nl: 英文自然语言。有人物本人出镜时，请在 prompt 写全局构图、视角、场景与光影，在 char: 写单人外貌、服装、三层微表情与姿态动作，并输出 nl: 英文自然语言句。'
+        : '原生支持多角色 char: 独立分栏与 nl: 英文自然语言。当画面有 1～3 位明确可见人物时，请使用 char: 角色名 | 外貌服装微表情动作Tag | 单人英文描述 分栏，在全局 prompt 与全局 nl 仅写环境、机位、光影与空间关系。')
+    : '当前后端为单串提示词模式（不支持独立多角色分栏）。请直接将画面环境与出镜人物外貌、服装、微表情动作自然整合进 prompt 与 nl 字段（即使写出 char: 发送时也会自动合并进 prompt）。';
+
+  const charCostLine = rep.lockedCharacters.length > 0
+    ? `· 已锁定角色固定外貌单价：${rep.lockedCharacters.map((c) => `${c.name}≈${c.tokens}t`).join(' ｜ ')}（仅实际入镜并抄入 char: 的角色计入你的正向输出总额）`
+    : '· 已锁定角色固定外貌单价：当前无预锁定外貌开销（全部正向额度均可用于构建画面与新人物特征）';
+
+  const negLine = rep.isV5Medium
+    ? `· 独立负面池状态：V5 Medium 14步极速模式已自动锁定官方负面词（约 ${rep.fixedNegativeTokens} / 512t，与正面池物理独立，完全不扣正面额度）。`
+    : `· 独立负面池状态：后台默认 Heavy UC + 画师附带负面词已占 ${rep.fixedNegativeTokens} / 512 tokens（与正面池物理独立，完全不扣正面额度！）=> 本次 negative: 仅需写 15 ～ 35 tokens（4～7 个本图定向排雷词）。`;
+
+  const hardLimitLine = rep.budgetOverrun
+    ? `  - 【防截断硬上限】：真实余量仅 ${Math.max(0, rep.rawRemainingPositiveTokens)} tokens（${rep.safePositiveCeiling} - ${rep.fixedPositiveTokens} = ${rep.rawRemainingPositiveTokens}t，当前画师串已逼近/超出安全红线！）；按保底紧凑上限 ${rep.maxFirstStagePositiveTokens} tokens 核算，建议精简画师串或切换 V5 Full；`
+    : `  - 【防截断硬上限】：总计严禁超过 ${rep.maxFirstStagePositiveTokens} tokens（${rep.safePositiveCeiling} - ${rep.fixedPositiveTokens}）；`;
+  const tightNote = (rep.typicalAppearanceReserve + rep.netDetailFloor > rep.maxFirstStagePositiveTokens)
+    ? '（注：已锁人物外貌占比较高，请优先保障构图、核心交互与主表情，避免重复赘述）'
+    : '';
+
+  return [
+    `· 出图通道：${rep.channelTitle} ｜ ${charRuleLine}`,
+    `· 正面池总容量：${rep.poolNote}`,
+    `· 第二棒后台已预扣固定正面开销：画师串（${rep.artistLabel}，${rep.artistTokens}t）+ 质量尾缀（${rep.qualityTokens}t）= ${rep.fixedPositiveTokens} tokens（后台自动拼接，切勿重复写出）`,
+    charCostLine,
+    `· 本次第一棒正向总输出预算（prompt + nl${rep.supportsCharacters ? ' + 全部入镜 char' : ''} 合计）：`,
+    hardLimitLine,
+    `  - 【防缩水丰满度硬下限】：扣除照抄的固定外貌词后，专门留给你刻画「具体环境道具 + 机位景深 + 定向光源色调 + 服装颜色剪裁材质 + 三层原子微表情 + 重心姿态与手部交互 + 英文 nl」的【新增画面净创作词量】必须写满 ${rep.netDetailFloor} ～ ${rep.netDetailCeil} tokens！切勿因顾虑超限而偷懒写成寥寥几个干瘪孤立词！${tightNote}`,
+    negLine,
+  ].join('\n');
+}
+
+function collectCandidateAppearancesWithMeta({
   namesToCheck = [],
   scanText = '',
   charName = '',
@@ -2255,6 +2570,7 @@ function collectCandidateAppearancesText({
   baibaiMemoryText = '',
 }) {
   const lines = [];
+  const lockedEntries = [];
   const seen = new Set();
   let hasUnregistered = false;
   const addLine = (key, text) => {
@@ -2273,17 +2589,25 @@ function collectCandidateAppearancesText({
   );
   const userNorm = normalizeAppearanceKey(userName);
 
-  // Tier 1: BaiBai STBaiBaiImage.getCharacters()
+  // Tier 1: BaiBai STBaiBaiImage.getCharacters() (with fields.fandom seamless support)
   for (const ch of bbiList) {
     const cn = String(ch?.name || '').trim();
     if (!cn) continue;
     const norm = normalizeAppearanceKey(cn);
     if (priorityNames.has(norm) || (hay && hay.includes(cn.toLowerCase()))) {
-      const parts = [`- ${cn} [固定外貌已锁定（来源：柏宝绘角色库）]`];
-      if (ch.tag) parts.push(`  Tag: ${ch.tag}`);
+      const fandom = normalizeFandomText(ch?.fields?.fandom);
+      const effectiveTag = prependFandomTagIfMissing(ch.tag, fandom);
+      const charTokens = estimateNaiPromptTokens([effectiveTag, ch.nl].filter(Boolean).join(', '));
+      const fandomBadge = fandom ? ` [同人身份词置首: ${fandom}]` : '';
+      const tokenBadge = charTokens > 0 ? ` · 固定外貌约 ${charTokens}t` : '';
+      const parts = [`- ${cn} [固定外貌已锁定（来源：柏宝绘角色库${tokenBadge}）]${fandomBadge}`];
+      if (effectiveTag) parts.push(`  Tag: ${effectiveTag}`);
       if (ch.nl) parts.push(`  NL: ${ch.nl}`);
-      if (!ch.tag && !ch.nl && ch.desc) parts.push(`  描述: ${ch.desc}`);
+      if (!effectiveTag && !ch.nl && ch.desc) parts.push(`  描述: ${ch.desc}`);
       addLine(cn, parts.join('\n'));
+      if (charTokens > 0) {
+        lockedEntries.push({ name: cn, tag: effectiveTag, nl: ch.nl || '', tokens: charTokens, source: 'baibai' });
+      }
       if (userNorm && norm === userNorm) seen.add('__self__');
     }
   }
@@ -2298,20 +2622,23 @@ function collectCandidateAppearancesText({
       || (k === '__self__' && userNorm && priorityNames.has(userNorm))
       || (hay && displayName && hay.includes(displayName.toLowerCase()));
     if (!mentioned) continue;
-    const parts = [`- ${displayName} [固定外貌已锁定（来源：本聊天外貌锚点本）]`];
+    const charTokens = estimateNaiPromptTokens([entry.tag, entry.nl].filter(Boolean).join(', '));
+    const tokenBadge = charTokens > 0 ? ` · 固定外貌约 ${charTokens}t` : '';
+    const parts = [`- ${displayName} [固定外貌已锁定（来源：本聊天外貌锚点本${tokenBadge}）]`];
     if (entry.tag) parts.push(`  Tag: ${entry.tag}`);
     if (entry.nl) parts.push(`  NL: ${entry.nl}`);
     addLine(displayName, parts.join('\n'));
+    if (charTokens > 0) {
+      lockedEntries.push({ name: displayName, tag: entry.tag || '', nl: entry.nl || '', tokens: charTokens, source: 'chat' });
+    }
     if (k === '__self__') seen.add('__self__');
   }
 
   // Tier 3: Unregistered characters — provide available reference + auto-lock instruction
-  const unregisteredNames = [];
   const pushUnreg = (displayName, refText) => {
     const norm = normalizeAppearanceKey(displayName);
     if (!norm || seen.has(norm)) return;
     hasUnregistered = true;
-    unregisteredNames.push(displayName);
     const bits = [`- ${displayName}（尚未建立固定外貌锚点）`];
     if (refText) bits.push(`  可用参考：${refText}`);
     addLine(displayName, bits.join('\n'));
@@ -2348,25 +2675,14 @@ function collectCandidateAppearancesText({
     lines.push(UNREGISTERED_APPEARANCE_HINT);
   }
 
-  return lines.join('\n');
+  return {
+    text: lines.join('\n'),
+    lockedEntries,
+  };
 }
 
-export function buildBackendHintText(imageStatus, channel = 'baibai', { selectedPlan = null } = {}) {
-  if (isPlainObject(selectedPlan)) {
-    const model = selectedPlan.model || 'nai-diffusion-4-5-full';
-    const isMedium = model === 'nai-diffusion-5-full-medium';
-    return `当前生图通道：小手机直连 NovelAI (${model}，方案「${selectedPlan.name || '自建方案'}」)，原生支持多角色 char: 分栏与 nl: 英文自然语言${isMedium ? '（V5 Medium 14步模式会自动锁定官方负面词）' : ''}。当画面有 1～3 位明确出镜人物时，请使用 char: 角色名 | 外貌与动作Tag | 英文自然语言 分栏描述，同时在 prompt 写出整体构图、光影、镜头视角与场景，并输出 nl: 英文自然语言句。`;
-  }
-  if (channel === 'chatu8') {
-    return '当前生图通道：智绘姬 (st-chatu8，单串提示词引擎)。请将画面主体与所有出镜人物外貌自然整合进 prompt 字段，不要拆分 char: 行（即使写出也会自动合并进 prompt）。';
-  }
-  const bb = imageStatus?.baibai || {};
-  const backendLabel = bb.backend || 'nai';
-  const modelLabel = bb.model ? `（模型：${bb.model}）` : '';
-  if (bb.supportsCharacters) {
-    return `当前生图通道：柏宝绘 (${backendLabel}${modelLabel})，支持多角色独立分栏 (char:)。当画面有 1～3 位明确出镜人物时，可使用 char: 角色名 | 外貌与动作Tag | 英文自然语言 分栏描述，同时在 prompt 写出整体构图、光影、镜头视角与场景。建议同时输出 nl: 英文自然语言句。`;
-  }
-  return `当前生图通道：柏宝绘 (${backendLabel}${modelLabel})，当前后端不支持独立多角色分栏。请直接把出镜人物外貌、穿搭、动作与环境完整写进 prompt 与 nl 字段（char: 仅作参考，发送时会自动并入 prompt）。`;
+function collectCandidateAppearancesText(opts) {
+  return collectCandidateAppearancesWithMeta(opts).text;
 }
 
 /**
@@ -2383,6 +2699,8 @@ export function buildMediaTaggerContext({
   imageStatus = null,
   channel = 'baibai',
   selectedPlan = null,
+  selectedArtistId = 'follow_plugin',
+  cameraConfig = null,
   baibaiMemoryText = '',
   userDirection = '',
 } = {}) {
@@ -2427,21 +2745,33 @@ export function buildMediaTaggerContext({
       (target.contactId && c.id === target.contactId)
       || (target.contactName && c.name === target.contactName)
     )) || null;
+    const isGroupChat = Boolean(
+      contact?.isGroup
+      || (Array.isArray(contact?.members) && contact.members.length >= 2)
+    );
     const msgs = Array.isArray(contact?.messages) ? contact.messages : [];
     const idx = msgs.findIndex((m) => m && m.id === target.messageId);
     const center = idx >= 0 ? idx : Math.max(0, msgs.length - 1);
     const start = Math.max(0, center - 6);
     const end = Math.min(msgs.length, center + 3);
     const windowLines = msgs.slice(start, end).map((m, i) => {
-      const who = m.side === 'me' ? userName : (contact?.name || m.sender || '对方');
+      const senderName = m.side === 'me'
+        ? userName
+        : (clampString(m.sender || '', 60, '') || (!isGroupChat ? contact?.name : '') || '对方');
+      if (senderName && senderName !== '对方') namesToCheck.push(senderName);
       const marker = (start + i === center) ? '【←当前要显影的这张照片】' : '';
-      return `${who}: ${m.original}${marker}`;
+      return `${senderName}: ${m.original}${marker}`;
     });
     const rel = clampString(contact?.memory?.relationshipStatus || '', 200, '');
-    if (contact?.name) namesToCheck.push(contact.name);
+    if (contact?.name && !isGroupChat) namesToCheck.push(contact.name);
+    if (isGroupChat && Array.isArray(contact?.members)) {
+      contact.members.slice(0, 6).forEach((mem) => { if (mem) namesToCheck.push(mem); });
+    }
     namesToCheck.push(userName);
     sourceContext = [
-      `私聊对象：${contact?.name || target.contactName || charName}`,
+      isGroupChat
+        ? `群聊会话：${contact?.name || '群聊'}（成员：${(contact?.members || []).join('、')}）`
+        : `私聊对象：${contact?.name || target.contactName || charName}`,
       rel ? `当前关系状态：${rel}` : '',
       '【图片前后对话窗口】',
       windowLines.join('\n') || `（照片内容：${caption}）`,
@@ -2489,7 +2819,7 @@ export function buildMediaTaggerContext({
     ].filter(Boolean).join('\n');
   }
 
-  const candidateAppearances = collectCandidateAppearancesText({
+  const candMeta = collectCandidateAppearancesWithMeta({
     namesToCheck,
     scanText: `${authorProfile}\n${targetCaption}\n${sourceContext}\n${userDirection}`,
     charName,
@@ -2502,19 +2832,27 @@ export function buildMediaTaggerContext({
     baibaiMemoryText,
   });
 
+  const effectiveArtistId = selectedArtistId || cameraConfig?.socialArtistId || 'follow_plugin';
+
   return {
     sceneKind,
     authorProfile,
     targetCaption,
     sourceContext,
-    candidateAppearances,
-    backendHint: buildBackendHintText(imageStatus, channel, { selectedPlan }),
+    candidateAppearances: candMeta.text,
+    backendHint: buildBackendHintText(imageStatus, channel, {
+      selectedPlan,
+      selectedArtistId: effectiveArtistId,
+      cameraConfig,
+      lockedCharacterEntries: candMeta.lockedEntries,
+      scope: 'media_tagger',
+    }),
     userDirection: clampString(userDirection, 500, ''),
   };
 }
 
 /**
- * Builds the 4 macro fields for `avatar_studio` (`{{cp_av_*}}`).
+ * Builds the 5 macro fields for `avatar_studio` (`{{cp_av_*}}`, including live Token Budget `backendHint`).
  */
 export function buildAvatarStudioContext({
   targetKey = '__self__',
@@ -2526,6 +2864,10 @@ export function buildAvatarStudioContext({
   userPersona = '',
   styleMode = 'realistic_vibe',
   imageStatus = null,
+  channel = 'baibai',
+  selectedPlan = null,
+  selectedArtistId = 'follow_plugin',
+  cameraConfig = null,
   baibaiMemoryText = '',
   userDirection = '',
 } = {}) {
@@ -2539,7 +2881,7 @@ export function buildAvatarStudioContext({
 
   let targetType = '通讯录联系人';
   let displayName = clampString(targetMeta.name || '', 80, '');
-  let extraLines = [];
+  const extraLines = [];
 
   if (isSelf) {
     targetType = '玩家本人主账号';
@@ -2552,14 +2894,14 @@ export function buildAvatarStudioContext({
     targetType = '玩家微博匿名吃瓜小号';
     displayName = apps.weibo?.accounts?.alt?.handle || displayName || '匿名吃瓜小号';
     if (apps.weibo?.accounts?.alt?.bio) extraLines.push(`小号简介：${apps.weibo.accounts.alt.bio}`);
-    extraLines.push('注意：这是玩家用来隐身吃瓜的匿名小号，头像通常不会放本人正脸照，偏爱沙雕萌宠、局部小物、表情包感、风景或氛围代餐！');
+    extraLines.push('注意：这是玩家用来隐身吃瓜的匿名小号，头像通常不会放本人死板正脸照，偏爱神秘半遮脸、沙雕萌宠、局部小物或氛围代餐！');
   } else if (isXPriv) {
     targetType = '玩家 X 锁推私密小号';
     displayName = apps.x?.accounts?.priv?.displayName || apps.x?.accounts?.priv?.handle || displayName || '锁推小号';
     if (apps.x?.accounts?.priv?.bio) extraLines.push(`锁推简介：${apps.x.accounts.priv.bio}`);
-    extraLines.push('注意：这是玩家私密锁推小号，头像偏爱情绪氛围图、暗调胶片、局部特写或可爱小动物，低调隐秘不露全脸。');
+    extraLines.push('注意：这是玩家私密锁推小号，头像偏爱情绪氛围图、暗调胶片、半遮脸自拍或可爱小动物，低调隐秘。');
   } else if (isMainChar) {
-    targetType = '核心主角色 {{char}}';
+    targetType = `核心主角色（${charName}）`;
     displayName = displayName || charName;
   }
 
@@ -2574,8 +2916,9 @@ export function buildAvatarStudioContext({
     ...extraLines,
   ].join('\n');
 
-  // 3-tier waterfall appearance anchor resolution
+  // 3-tier waterfall appearance anchor resolution (+ fields.fandom & token cost tracking)
   let appearance = '';
+  const lockedEntries = [];
   const nameCandidates = [displayName, isSelf ? userName : '', isMainChar ? charName : ''].filter(Boolean);
   const bbiMatch = (!isWeiboAlt && !isXPriv)
     ? findMatchingBaiBaiCharacter(nameCandidates, imageStatus?.baibaiCharacters)
@@ -2585,18 +2928,31 @@ export function buildAvatarStudioContext({
     : null;
 
   if (bbiMatch) {
-    const bits = [`【命中柏宝绘角色外貌库：${bbiMatch.name}】[固定外貌已锁定（来源：柏宝绘角色库）]`];
-    if (bbiMatch.tag) bits.push(`Tag: ${bbiMatch.tag}`);
+    const fandom = normalizeFandomText(bbiMatch?.fields?.fandom);
+    const effectiveTag = prependFandomTagIfMissing(bbiMatch.tag, fandom);
+    const charTokens = estimateNaiPromptTokens([effectiveTag, bbiMatch.nl].filter(Boolean).join(', '));
+    const fandomBadge = fandom ? ` [同人身份词置首: ${fandom}]` : '';
+    const tokenBadge = charTokens > 0 ? ` · 固定外貌约 ${charTokens}t` : '';
+    const bits = [`【命中柏宝绘角色外貌库：${bbiMatch.name}】[固定外貌已锁定（来源：柏宝绘角色库${tokenBadge}）]${fandomBadge}`];
+    if (effectiveTag) bits.push(`Tag: ${effectiveTag}`);
     if (bbiMatch.nl) bits.push(`NL: ${bbiMatch.nl}`);
-    if (!bbiMatch.tag && !bbiMatch.nl && bbiMatch.desc) bits.push(`描述: ${bbiMatch.desc}`);
+    if (!effectiveTag && !bbiMatch.nl && bbiMatch.desc) bits.push(`描述: ${bbiMatch.desc}`);
     appearance = bits.join('\n');
+    if (charTokens > 0) {
+      lockedEntries.push({ name: bbiMatch.name, tag: effectiveTag, nl: bbiMatch.nl || '', tokens: charTokens, source: 'baibai' });
+    }
   } else if (chatAppMatch) {
-    const bits = [`【本聊天外貌锚点本：${chatAppMatch.entry.name}】[固定外貌已锁定（来源：本聊天外貌锚点本）]`];
+    const charTokens = estimateNaiPromptTokens([chatAppMatch.entry.tag, chatAppMatch.entry.nl].filter(Boolean).join(', '));
+    const tokenBadge = charTokens > 0 ? ` · 固定外貌约 ${charTokens}t` : '';
+    const bits = [`【本聊天外貌锚点本：${chatAppMatch.entry.name}】[固定外貌已锁定（来源：本聊天外貌锚点本${tokenBadge}）]`];
     if (chatAppMatch.entry.tag) bits.push(`Tag: ${chatAppMatch.entry.tag}`);
     if (chatAppMatch.entry.nl) bits.push(`NL: ${chatAppMatch.entry.nl}`);
     appearance = bits.join('\n');
+    if (charTokens > 0) {
+      lockedEntries.push({ name: chatAppMatch.entry.name, tag: chatAppMatch.entry.tag || '', nl: chatAppMatch.entry.nl || '', tokens: charTokens, source: 'chat' });
+    }
   } else if (isWeiboAlt || isXPriv) {
-    appearance = '（匿名/私密小号，无需套用真人外貌，请围绕小号网名与简介气质设计贴合的网感代餐头像）';
+    appearance = '（匿名/私密小号，无需套用真人建档锚点，请围绕小号网名、简介气质与当前模式设计网感头像）';
   } else {
     const refBits = [];
     if (isSelf && userPersona) {
@@ -2617,13 +2973,26 @@ export function buildAvatarStudioContext({
   }
 
   const styleModeText = styleMode === 'portrait_face'
-    ? '【全员露脸肖像模式】必须让该角色本人清晰出镜的 1:1 自然半身像或近景特写（如随手抓拍、侧颜回眸、自然光人像、对镜半身），严禁死板正面证件照或纯白底大头照！（若是匿名小号也可画带墨镜/口罩/遮脸手机的自拍）'
+    ? '【全员露脸肖像模式】必须让该角色本人清晰出镜的 1:1 自然半身像或头肩特写（如随手抓拍、侧颜回眸、自然光人像、对镜半身），严禁死板正面证件照或纯白底大头照！（若是匿名小号也可画带墨镜/口罩/遮脸手机的自拍）'
     : '【真实网感人设模式】贴合真实社交媒体用户的头像心理学：按人物性格、年龄与身份自由选择最像 TA 会换的头像——可以是随手对镜自拍、侧颜抓拍、不露脸的手部/穿搭/咖啡局部特写、自家猫猫狗狗、长辈风格风景花卉、或是小号搞怪代餐，严禁千篇一律证件照！';
+
+  const effectivePlan = selectedPlan || (cameraConfig ? resolveActiveImagePlan(cameraConfig, 'avatar').plan : null);
+  const effectiveArtistId = selectedArtistId || cameraConfig?.avatarArtistId || 'follow_plugin';
+  const effectiveChannel = channel || cameraConfig?.channel || 'baibai';
+
+  const backendHint = buildBackendHintText(imageStatus, effectiveChannel, {
+    selectedPlan: effectivePlan,
+    selectedArtistId: effectiveArtistId,
+    cameraConfig,
+    lockedCharacterEntries: lockedEntries,
+    scope: 'avatar_studio',
+  });
 
   return {
     targetProfile,
     appearance,
     styleMode: styleModeText,
+    backendHint,
     userDirection: clampString(userDirection, 500, ''),
   };
 }

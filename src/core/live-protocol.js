@@ -47,6 +47,43 @@ const DISPLAY_STRIP_REGEX =
   /(<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\2[ \t]*>|$))|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<(live-room|live_room|livestream|live-lobby|live_lobby)\b[^>]*>[\s\S]*?<\/\3[ \t]*>(?:[ \t]*\r?\n[ \t]*```)?|(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<(live-room|live_room|livestream|live-lobby|live_lobby)\b[^>]*>[\s\S]*$/gi;
 
 const EXCLUDED_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/g;
+const SAFE_LIVE_LOCAL_IMAGE_RE = /^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/;
+const SAFE_LIVE_HTTP_IMAGE_RE = /^https?:\/\/[^\s"'<>\\()]+$/i;
+const SAFE_LIVE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function cleanLiveFrameUrl(raw, maxDataLen = 4 * 1024 * 1024) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+    return '';
+  }
+  if (SAFE_LIVE_LOCAL_IMAGE_RE.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
+  if (SAFE_LIVE_HTTP_IMAGE_RE.test(trimmed)) {
+    if (trimmed.length > 2048) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        return '';
+      }
+      return trimmed;
+    } catch {
+      return '';
+    }
+  }
+  const dataMatch = trimmed.match(SAFE_LIVE_DATA_IMAGE_RE);
+  if (dataMatch) {
+    const cleanB64 = dataMatch[2].replace(/\s+/g, '');
+    const normalized = `data:image/${dataMatch[1].toLowerCase()};base64,${cleanB64}`;
+    return normalized.length <= maxDataLen ? normalized : '';
+  }
+  return '';
+}
 
 const GIFT_BY_ID = new Map(LIVE_GIFTS.map((gift) => [gift.id.toLowerCase(), gift]));
 const GIFT_BY_NAME = new Map(LIVE_GIFTS.map((gift) => [gift.name, gift]));
@@ -278,7 +315,8 @@ function normalizeSceneRow(raw, idx) {
   const text = cleanMultiline(raw.text, 1200, '');
   if (!text) return null;
   const id = cleanText(raw.id, 80, '') || `ls_${idx}_${stableHash(text)}`;
-  return { id, text };
+  const imageUrl = cleanLiveFrameUrl(raw.imageUrl);
+  return imageUrl ? { id, text, imageUrl } : { id, text };
 }
 
 function hashToneSeed(seed) {
@@ -356,6 +394,7 @@ function normalizeRoomItem(raw, idx = 0, fallbackHost = '') {
     onlineCount,
     previewSnippet,
     coverTone: normalizeCoverTone(raw.coverTone ?? raw.tone, `${safeHost}|${id}`),
+    frameUrl: cleanLiveFrameUrl(raw.frameUrl),
     followed: raw.followed === true,
     likeCount: parseNumericCount(raw.likeCount ?? raw.likes, 0, 0, 999999999),
     scenes,
@@ -401,6 +440,7 @@ function syncTopLevelToActiveRoom(state) {
     onlineCount: state.onlineCount,
     followed: state.followed,
     likeCount: state.likes,
+    frameUrl: cleanLiveFrameUrl(state.frameUrl) || current.frameUrl || '',
     previewSnippet: latestSceneText || current.previewSnippet,
     scenes: state.scenes.map((s) => ({ ...s })),
     comments: state.comments.map((c) => ({ ...c })),
@@ -442,6 +482,7 @@ export function createFreshLiveState(charName = '') {
     likes: 0,
     followed: false,
     ambientOn: true,
+    frameUrl: '',
     playerLevel: DEFAULT_PLAYER_LEVEL,
     scenes: [],
     comments: [],
@@ -485,6 +526,11 @@ export function normalizeLiveState(raw, charName = '') {
         : rawActiveId;
   const directionDraft = cleanText(src.directionDraft, 160, '');
   const playerHandle = cleanText(src.playerHandle, 36, '').replace(/^@+/, '');
+  const rawFrame = cleanLiveFrameUrl(src.frameUrl);
+  const activeRoomObj = viewMode === 'room' && activeRoomId
+    ? rooms.find((r) => r.id === activeRoomId)
+    : null;
+  const frameUrl = rawFrame || activeRoomObj?.frameUrl || '';
 
   let lastError = null;
   if (typeof src.lastError === 'string' && src.lastError.trim()) {
@@ -507,6 +553,7 @@ export function normalizeLiveState(raw, charName = '') {
     likes: parseNumericCount(src.likes, 0, 0, 999999999),
     followed: src.followed === true,
     ambientOn: src.ambientOn !== false,
+    frameUrl,
     playerLevel: parseNumericCount(src.playerLevel, DEFAULT_PLAYER_LEVEL, 1, 99),
     scenes,
     comments,
@@ -1153,6 +1200,7 @@ export function applyLiveLobbyPayload(
       onlineCount: incoming.onlineCount,
       previewSnippet: incoming.previewSnippet || (matched ? matched.previewSnippet : ''),
       coverTone: incoming.coverTone || (matched ? matched.coverTone : hashToneSeed(finalId)),
+      frameUrl: matched ? (matched.frameUrl || incoming.frameUrl || '') : (incoming.frameUrl || ''),
       followed: matched ? matched.followed : incoming.followed,
       likeCount: matched ? matched.likeCount : incoming.likeCount,
       scenes: mergedScenes,
@@ -1195,6 +1243,7 @@ export function applyLiveLobbyPayload(
       next.onlineCount = updatedActive.onlineCount;
       next.followed = updatedActive.followed;
       next.likes = updatedActive.likeCount;
+      next.frameUrl = updatedActive.frameUrl || next.frameUrl || '';
       next.scenes = updatedActive.scenes.map((s) => ({ ...s }));
       next.comments = updatedActive.comments.map((c) => ({ ...c }));
       next.contributions = updatedActive.contributions.map((c) => ({ ...c }));
@@ -1226,6 +1275,7 @@ export function selectLiveRoomState(liveState, payload = {}, { charName = '', us
   if (!targetId || (isPlainObject(payload) && payload.viewMode === 'lobby')) {
     next.viewMode = 'lobby';
     next.activeRoomId = '';
+    next.frameUrl = '';
     next.lastError = null;
     return { state: next, room: null };
   }
@@ -1279,6 +1329,7 @@ export function selectLiveRoomState(liveState, payload = {}, { charName = '', us
   next.onlineCount = hydratedRoom.onlineCount;
   next.followed = hydratedRoom.followed;
   next.likes = hydratedRoom.likeCount;
+  next.frameUrl = hydratedRoom.frameUrl || '';
   next.scenes = hydratedRoom.scenes.map((s) => ({ ...s }));
   next.comments = hydratedRoom.comments.map((c) => ({ ...c }));
   next.contributions = hydratedRoom.contributions.map((c) => ({ ...c }));

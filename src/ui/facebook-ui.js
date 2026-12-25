@@ -1248,7 +1248,26 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
   }
 
-  function openLightbox({ image, post = null, commentId = '', mediaIndex = 0, authorName = '', time = '', caption = '', isStory = false }) {
+  function openLightbox({ image, post = null, story = null, commentId = '', mediaIndex = 0, authorName = '', time = '', caption = '', isStory = false }) {
+    if (isStory && story && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
+      const storyUrl = story.image?.url || image?.url || '';
+      const storyCap = caption || story.image?.alt || story.text || 'Facebook 快拍';
+      lastCallbacks.onOpenMediaLightbox({
+        appId: 'facebook',
+        postId: story.id,
+        commentId: '',
+        isStory: true,
+        authorName: authorName || '',
+        authorHandle: '',
+        time: time || story.time || '',
+        isPlayerPost: Boolean(story.author === 'me' || (lastState?.viewer?.id && story.author === lastState.viewer.id)),
+        isAltAccount: false,
+        mediaIndex: 0,
+        totalMediaCount: 1,
+        items: [{ mediaIndex: 0, caption: storyCap, url: storyUrl }],
+      });
+      return;
+    }
     if (!isStory && post && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
       const items = commentId
         ? [{ mediaIndex: 0, caption: caption || image?.alt || '评论配图', url: image?.url || '' }]
@@ -2504,12 +2523,25 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           const resolvedStoryText =
             storyParts.hasTranslation && local.defaultLang === 'zh'
               ? storyParts.translation
-              : storyParts.original || story.text;
+              : storyParts.original || story.text || '';
+          const altRaw = String(story.image?.alt || '').trim();
+          const altParts = splitFacebookTranslation(altRaw);
+          const resolvedAlt =
+            altParts.hasTranslation && local.defaultLang === 'zh'
+              ? altParts.translation
+              : altParts.original || altRaw;
+          const meaningfulAlt = resolvedAlt && !/^story\s+(?:moment|photo)$/i.test(resolvedAlt) ? resolvedAlt : '';
+          const combinedStoryCaption = meaningfulAlt
+            ? (resolvedStoryText && resolvedStoryText !== meaningfulAlt
+                ? `${meaningfulAlt}（快拍配文：${resolvedStoryText}）`
+                : meaningfulAlt)
+            : (resolvedStoryText || resolvedAlt || '快拍日常画面');
           openLightbox({
             image: story.image,
+            story,
             authorName: owner.name,
             time: story.time,
-            caption: resolvedStoryText || story.image?.alt || '',
+            caption: combinedStoryCaption,
             isStory: true,
           });
         }
@@ -2518,7 +2550,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
       if (story.image?.url) {
         const img = doc.createElement('img');
-        img.src = story.image.url;
+        const rawStoryUrl = String(story.image.url).trim();
+        img.src = /^user\/images\//.test(rawStoryUrl) ? `/${rawStoryUrl}` : rawStoryUrl;
         img.alt = story.image.alt || 'Story photo';
         img.loading = 'lazy';
         img.referrerPolicy = 'no-referrer';

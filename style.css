@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.6.10');
-@import url('./src/ui/facebook.css');
-@import url('./src/ui/live.css');
-@import url('./src/ui/x.css');
-@import url('./src/ui/wechat.css?v=0.6.10');
-@import url('./src/ui/contacts.css');
-@import url('./src/ui/ai.css');
-@import url('./src/ui/notes.css');
-@import url('./src/ui/camera.css?v=0.6.10');
-@import url('./src/ui/photos.css?v=0.6.10');
+@import url('./src/ui/reddit.css?v=0.7.0');
+@import url('./src/ui/facebook.css?v=0.7.0');
+@import url('./src/ui/live.css?v=0.7.0');
+@import url('./src/ui/x.css?v=0.7.0');
+@import url('./src/ui/wechat.css?v=0.7.0');
+@import url('./src/ui/contacts.css?v=0.7.0');
+@import url('./src/ui/ai.css?v=0.7.0');
+@import url('./src/ui/notes.css?v=0.7.0');
+@import url('./src/ui/camera.css?v=0.7.0');
+@import url('./src/ui/photos.css?v=0.7.0');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式

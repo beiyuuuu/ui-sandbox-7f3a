@@ -403,10 +403,12 @@ export function createDefaultCameraConfig() {
     avatarStyleMode: 'realistic_vibe',
     avatarPlanId: 'follow_baibai',
     socialPlanId: 'follow_baibai',
+    livePlanId: 'follow_baibai',
     naiEndpoints: createDefaultNaiEndpoints(),
     plans: [],
     avatarArtistId: 'follow_plugin',
     socialArtistId: 'follow_plugin',
+    liveArtistId: 'follow_plugin',
     customArtistPresets: [],
   };
 }
@@ -454,8 +456,10 @@ export function sanitizeCameraConfig(raw) {
 
   const rawAvPlan = clampString(String(raw.avatarPlanId || 'follow_baibai'), 80, 'follow_baibai') || 'follow_baibai';
   const rawSocPlan = clampString(String(raw.socialPlanId || 'follow_baibai'), 80, 'follow_baibai') || 'follow_baibai';
+  const rawLivePlan = clampString(String(raw.livePlanId || 'follow_baibai'), 80, 'follow_baibai') || 'follow_baibai';
   const avatarPlanId = (rawAvPlan === 'follow_baibai' || seenPlanIds.has(rawAvPlan)) ? rawAvPlan : 'follow_baibai';
   const socialPlanId = (rawSocPlan === 'follow_baibai' || seenPlanIds.has(rawSocPlan)) ? rawSocPlan : 'follow_baibai';
+  const livePlanId = (rawLivePlan === 'follow_baibai' || seenPlanIds.has(rawLivePlan)) ? rawLivePlan : 'follow_baibai';
 
   return {
     channel: VALID_IMAGE_CHANNELS.has(raw.channel) ? raw.channel : defaults.channel,
@@ -463,17 +467,21 @@ export function sanitizeCameraConfig(raw) {
     avatarStyleMode: VALID_AVATAR_STYLE_MODES.has(raw.avatarStyleMode) ? raw.avatarStyleMode : defaults.avatarStyleMode,
     avatarPlanId,
     socialPlanId,
+    livePlanId,
     naiEndpoints: endpoints,
     plans,
     avatarArtistId: clampString(raw.avatarArtistId, 100, 'follow_plugin') || 'follow_plugin',
     socialArtistId: clampString(raw.socialArtistId, 100, 'follow_plugin') || 'follow_plugin',
+    liveArtistId: clampString(raw.liveArtistId, 100, 'follow_plugin') || 'follow_plugin',
     customArtistPresets,
   };
 }
 
 export function resolveActiveImagePlan(cameraConfig, slot = 'social') {
   const cfg = sanitizeCameraConfig(cameraConfig);
-  const planId = slot === 'avatar' ? cfg.avatarPlanId : cfg.socialPlanId;
+  const planId = slot === 'avatar'
+    ? cfg.avatarPlanId
+    : (slot === 'live' ? cfg.livePlanId : cfg.socialPlanId);
   if (!planId || planId === 'follow_baibai') {
     return { mode: 'follow_baibai', planId: 'follow_baibai', plan: null, endpoint: null };
   }
@@ -2207,6 +2215,7 @@ const SCENE_KIND_LABELS = Object.freeze({
   facebook: 'Facebook 帖子配图',
   forum: 'Reddit 论坛帖子配图',
   imessage: 'iMessage 私聊图片消息',
+  live: 'TikTok LIVE 竖屏直播间实时画面（3:4 竖屏满底构图优先）',
 });
 
 export function findMatchingBaiBaiCharacter(nameCandidates, baibaiCharacters) {
@@ -2706,7 +2715,15 @@ export function buildMediaTaggerContext({
 } = {}) {
   const apps = isPlainObject(chatState?.apps) ? chatState.apps : {};
   const dirContacts = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
-  const sceneKind = SCENE_KIND_LABELS[appId] || `${appId} 配图`;
+  const fbMatchedPost = appId === 'facebook'
+    ? (apps.facebook?.posts || []).find((x) => x && x.id === target.postId) || null
+    : null;
+  const fbMatchedStory = (appId === 'facebook' && !fbMatchedPost)
+    ? (apps.facebook?.stories || []).find((x) => x && x.id === target.postId) || null
+    : null;
+  const sceneKind = (appId === 'facebook' && (target.isStory || fbMatchedStory))
+    ? 'Facebook Story 竖版限时快拍（3:4 竖构图优先）'
+    : (SCENE_KIND_LABELS[appId] || `${appId} 配图`);
   const caption = clampString(target.caption || '', 800, '一张手机拍摄的日常照片');
   const mediaIndex = Math.max(0, Number(target.mediaIndex) || 0);
   const totalMediaCount = Math.max(1, Number(target.totalMediaCount) || 1);
@@ -2800,14 +2817,24 @@ export function buildMediaTaggerContext({
       replies.length > 0 ? `【前 ${replies.length} 条回复】\n${replies.map((r) => `- ${r.authorName}: ${r.content}`).join('\n')}` : '',
     ].filter(Boolean).join('\n');
   } else if (appId === 'facebook') {
-    const p = (apps.facebook?.posts || []).find((x) => x && x.id === target.postId) || null;
-    const cmts = Array.isArray(p?.comments) ? p.comments.slice(0, 5) : [];
-    sourceContext = [
-      p?.feeling ? `心情/状态：${p.feeling}` : '',
-      p?.location ? `定位：${p.location}` : '',
-      `帖子正文：${p?.content || caption}`,
-      cmts.length > 0 ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName}: ${c.content}`).join('\n')}` : '',
-    ].filter(Boolean).join('\n');
+    const p = fbMatchedPost;
+    if (p) {
+      const cmts = Array.isArray(p.comments) ? p.comments.slice(0, 5) : [];
+      sourceContext = [
+        p.feeling ? `心情/状态：${p.feeling}` : '',
+        p.location ? `定位：${p.location}` : '',
+        `帖子正文：${p.content || p.text || caption}`,
+        cmts.length > 0 ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName || c.author}: ${c.content || c.text}`).join('\n')}` : '',
+      ].filter(Boolean).join('\n');
+    } else if (fbMatchedStory) {
+      sourceContext = [
+        '载体特性：Facebook 24小时限时竖版快拍（日常随手一拍瞬间）',
+        fbMatchedStory.image?.alt ? `快拍画面简述：${fbMatchedStory.image.alt}` : '',
+        fbMatchedStory.text ? `快拍配文短句：${fbMatchedStory.text}` : '',
+      ].filter(Boolean).join('\n');
+    } else {
+      sourceContext = `快拍/动态描述：${caption}`;
+    }
   } else if (appId === 'forum') {
     const p = (apps.forum?.posts || []).find((x) => x && x.id === target.postId) || null;
     const cmts = Array.isArray(p?.comments) ? p.comments.slice(0, 5) : [];
@@ -2816,6 +2843,31 @@ export function buildMediaTaggerContext({
       p?.title ? `帖子标题：${p.title}` : '',
       `帖子正文：${p?.body || caption}`,
       cmts.length > 0 ? `【前 ${cmts.length} 条楼层】\n${cmts.map((c) => `- ${c.author}: ${c.body}`).join('\n')}` : '',
+    ].filter(Boolean).join('\n');
+  } else if (appId === 'live') {
+    const lv = apps.live || {};
+    const roomId = target.postId || lv.activeRoomId || '';
+    const room = (Array.isArray(lv.rooms) ? lv.rooms : []).find((r) => r && r.id === roomId) || null;
+    const streamer = clampString(room?.hostName || lv.streamerName || authorName || charName, 60, charName);
+    if (streamer) namesToCheck.push(streamer);
+    const rawScenes = (Array.isArray(room?.scenes) && room.scenes.length > 0)
+      ? room.scenes
+      : (Array.isArray(lv.scenes) ? lv.scenes : []);
+    const recentScenes = rawScenes.slice(-2).map((s) => s?.text || '').filter(Boolean);
+    const rawCmts = (Array.isArray(room?.comments) && room.comments.length > 0)
+      ? room.comments
+      : (Array.isArray(lv.comments) ? lv.comments : []);
+    const recentCmts = rawCmts.filter((c) => c && c.kind !== 'sys').slice(-5);
+    sourceContext = [
+      `直播间主播：${streamer}`,
+      (room?.title || lv.title) ? `直播间标题：${room?.title || lv.title}` : '',
+      room?.hostTag ? `直播分区：${room.hostTag}` : '',
+      recentScenes.length > 0
+        ? `【当前直播镜头实况】\n${recentScenes.join('\n\n')}`
+        : `【当前直播镜头实况】\n${caption}`,
+      recentCmts.length > 0
+        ? `【公屏最新弹幕】\n${recentCmts.map((c) => `- ${c.user || '观众'}: ${c.text}`).join('\n')}`
+        : '',
     ].filter(Boolean).join('\n');
   }
 
@@ -3361,6 +3413,12 @@ export function reapplyPhotoRecord(chatState, photoId) {
         return { ok: true, state: next, message: '已将这张图重新贴回 Facebook 帖子配图' };
       }
     }
+    const st = (next.apps?.facebook?.stories || []).find((x) => x && x.id === pid);
+    if (st) {
+      if (!isPlainObject(st.image)) st.image = { url: item.url, alt: st.text || 'Story moment' };
+      else st.image.url = item.url;
+      return { ok: true, state: next, message: '已将这张图重新贴回 Facebook 快拍' };
+    }
   } else if (app === 'forum' && pid) {
     const p = (next.apps?.forum?.posts || []).find((x) => x && x.id === pid);
     if (p) {
@@ -3376,6 +3434,23 @@ export function reapplyPhotoRecord(chatState, photoId) {
         m.imageUrl = item.url;
         return { ok: true, state: next, message: '已将这张图重新贴回 iMessage 私聊照片气泡' };
       }
+    }
+  } else if (app === 'live') {
+    const lv = next.apps?.live;
+    if (lv) {
+      const rooms = Array.isArray(lv.rooms) ? lv.rooms : [];
+      const targetRoom = pid
+        ? (rooms.find((r) => r && r.id === pid) || rooms.find((r) => r && r.id === lv.activeRoomId) || null)
+        : (rooms.find((r) => r && r.id === lv.activeRoomId) || rooms[0] || null);
+      if (targetRoom) {
+        targetRoom.frameUrl = item.url;
+        if (lv.activeRoomId === targetRoom.id || !lv.activeRoomId) {
+          lv.frameUrl = item.url;
+        }
+        return { ok: true, state: next, message: `已将这张图重新设为「${targetRoom.hostName || '直播间'}」的直播画面` };
+      }
+      lv.frameUrl = item.url;
+      return { ok: true, state: next, message: '已将这张图重新设为当前直播间画面' };
     }
   }
 

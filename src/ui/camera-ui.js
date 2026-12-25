@@ -1154,6 +1154,9 @@ export function createCameraSubApp(host = {}) {
     const mediaPresetMeta = isObj(vm?.imagePresets?.mediaTagger)
       ? vm.imagePresets.mediaTagger
       : { name: '配图·生图预设', badge: '内置 v6', entrySummary: '常驻生效' };
+    const livePresetMeta = isObj(vm?.imagePresets?.liveStream)
+      ? vm.imagePresets.liveStream
+      : { name: 'TikTok 直播预设', badge: '内置 v6', entrySummary: '可在直播间···开关同步生图' };
 
     const promptPresetCard = makeEl(doc, 'section', 'st-cp-cam-card');
     const ppHead = makeEl(doc, 'div', 'st-cp-cam-card__head');
@@ -1173,6 +1176,7 @@ export function createCameraSubApp(host = {}) {
     [
       ['avatar_studio', '相机·头像预设', avPresetMeta, 'open-preset-avatar-settings'],
       ['media_tagger', '配图·生图预设', mediaPresetMeta, 'open-preset-media-settings'],
+      ['live', '直播续写生图预设', livePresetMeta, 'open-preset-live-settings'],
     ].forEach(([scopeId, rowTitle, meta, actionAttr]) => {
       const linkBtn = makeEl(doc, 'button', 'st-cp-cam-presetlink');
       linkBtn.type = 'button';
@@ -1235,6 +1239,7 @@ export function createCameraSubApp(host = {}) {
 
     addPlanSlotSelect('头像拍摄方案', cameraConfig.avatarPlanId, 'avatarPlanId');
     addPlanSlotSelect('社交与私聊配图方案', cameraConfig.socialPlanId, 'socialPlanId');
+    addPlanSlotSelect('直播间画面方案', cameraConfig.livePlanId, 'livePlanId');
 
     const bbiOnline = Boolean(bbi.available && bbi.configured !== false);
     const bbiBar = makeEl(doc, 'div', `st-cp-cam-statusline${bbiOnline ? ' is-on' : ''}`);
@@ -1305,8 +1310,9 @@ export function createCameraSubApp(host = {}) {
         const artistInfo = resolvePlanArtistTerms(plan, bbiArtists);
         const isAvActive = cameraConfig.avatarPlanId === plan.id;
         const isSocActive = cameraConfig.socialPlanId === plan.id;
+        const isLiveActive = cameraConfig.livePlanId === plan.id;
 
-        const itemEl = makeEl(doc, 'div', `st-cp-cam-preset${isAvActive || isSocActive ? ' is-routed' : ''}`);
+        const itemEl = makeEl(doc, 'div', `st-cp-cam-preset${isAvActive || isSocActive || isLiveActive ? ' is-routed' : ''}`);
         const top = makeEl(doc, 'div', 'st-cp-cam-preset__top');
         top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', plan.name));
         const badges = makeEl(doc, 'div', 'st-cp-cam-subtools');
@@ -1355,6 +1361,17 @@ export function createCameraSubApp(host = {}) {
           emit('onUpdateCameraConfig', { socialPlanId: isSocActive ? 'follow_baibai' : plan.id });
         });
 
+        const setLive = makeEl(
+          doc,
+          'button',
+          `st-cp-cam-chipbtn${isLiveActive ? ' is-active' : ''}`,
+          isLiveActive ? '✓ 直播使用中' : '用于直播'
+        );
+        setLive.type = 'button';
+        setLive.addEventListener('click', () => {
+          emit('onUpdateCameraConfig', { livePlanId: isLiveActive ? 'follow_baibai' : plan.id });
+        });
+
         const editBtn = makeEl(doc, 'button', 'st-cp-cam-chipbtn', '编辑');
         editBtn.type = 'button';
         editBtn.addEventListener('click', () => openEditPlanEditor(plan));
@@ -1386,12 +1403,14 @@ export function createCameraSubApp(host = {}) {
             const patch = { plans: nextPlans };
             if (cameraConfig.avatarPlanId === plan.id) patch.avatarPlanId = 'follow_baibai';
             if (cameraConfig.socialPlanId === plan.id) patch.socialPlanId = 'follow_baibai';
+            if (cameraConfig.livePlanId === plan.id) patch.livePlanId = 'follow_baibai';
             emit('onUpdateCameraConfig', patch);
           });
         });
 
         acts.appendChild(setAv);
         acts.appendChild(setSoc);
+        acts.appendChild(setLive);
         acts.appendChild(editBtn);
         acts.appendChild(dupBtn);
         acts.appendChild(delBtn);
@@ -2301,6 +2320,12 @@ export function createCameraSubApp(host = {}) {
   }
 
   return {
+    setTab(tab) {
+      if (tab === 'studio' || tab === 'settings') {
+        local.tab = tab;
+        local.lastScrollTop = 0;
+      }
+    },
     render(vm, callbacks) {
       lastVm = vm;
       lastCb = callbacks || {};

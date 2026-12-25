@@ -145,6 +145,69 @@
   opacity: 0.055;
   mix-blend-mode: overlay;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  transition: opacity 0.28s ease;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg-vignette,
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-bg-noise {
+  opacity: 0;
+}
+
+/* ==========================================================================
+   全屏 9:16 直播实时插画画面层（层级 1：三段式光学遮罩保护露脸与读文）
+   ========================================================================== */
+#st-cyber-phone-root .st-cp-live-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: #0b0a0f;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-live-frame__img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: center 18%;
+  pointer-events: none;
+  transform: scale(1);
+  opacity: 1;
+  will-change: opacity, transform;
+}
+
+#st-cyber-phone-root .st-cp-live-frame__img.is-entering {
+  animation: stCpLiveFrameIn 0.54s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes stCpLiveFrameIn {
+  from {
+    opacity: 0;
+    transform: scale(1.028);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+#st-cyber-phone-root .st-cp-live-frame__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.52) 0%,
+    rgba(0, 0, 0, 0.18) 11%,
+    rgba(0, 0, 0, 0.03) 17%,
+    rgba(0, 0, 0, 0) 18%,
+    rgba(0, 0, 0, 0) 46%,
+    rgba(8, 8, 12, 0.28) 54%,
+    rgba(8, 8, 12, 0.54) 76%,
+    rgba(8, 8, 12, 0.76) 100%
+  );
+  transition: opacity 0.26s ease;
 }
 
 /* ==========================================================================
@@ -177,6 +240,31 @@
 
 #st-cyber-phone-root .st-cp-live-scene::-webkit-scrollbar {
   display: none;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-scene {
+  top: 41%;
+  bottom: calc(var(--live-safe-bottom) + 88px + 23%);
+  left: 12px;
+  right: 12px;
+  background: rgba(12, 11, 16, 0.56);
+  backdrop-filter: blur(14px) saturate(125%);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  border: 0.5px solid rgba(255, 255, 255, 0.15);
+  border-radius: 16px;
+  padding: 12px 14px 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  -webkit-mask-image: none;
+  mask-image: none;
+  font-size: 14.5px;
+  line-height: 1.84;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.52);
+  transition: top 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.24s ease, opacity 0.24s ease, transform 0.24s ease;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"][data-scene-expanded="true"] .st-cp-live-scene {
+  top: calc(var(--live-safe-top) + 76px);
+  background: rgba(12, 11, 16, 0.68);
 }
 
 #st-cyber-phone-root .st-cp-live-scene p {
@@ -627,6 +715,7 @@
   justify-content: space-between;
   gap: 6px;
   pointer-events: none;
+  transition: opacity 0.24s ease;
 }
 
 #st-cyber-phone-root .st-cp-live-title-pill {
@@ -685,14 +774,15 @@
   z-index: 9;
   top: calc(var(--live-safe-top) + 44px);
   right: 10px;
-  min-width: 176px;
+  min-width: 222px;
+  max-width: min(264px, calc(100% - 20px));
   padding: 6px;
-  border-radius: 14px;
-  background: rgba(30, 26, 23, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  border-radius: 15px;
+  background: rgba(26, 23, 24, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 14px 42px rgba(0, 0, 0, 0.58);
   transform-origin: top right;
   animation: stCpLiveMenuIn 0.16s ease both;
 }
@@ -711,34 +801,35 @@
 #st-cyber-phone-root .st-cp-live-menu-label {
   padding: 5px 11px 3px;
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.44);
   letter-spacing: 0.8px;
 }
 
 #st-cyber-phone-root .st-cp-live-menu-sep {
   height: 1px;
   margin: 4px 8px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.09);
 }
 
 #st-cyber-phone-root .st-cp-live-more-menu button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   text-align: left;
   padding: 9px 11px;
   border-radius: 10px;
   font-size: 13px;
   color: rgba(255, 255, 255, 0.92);
+  transition: background 0.16s ease, color 0.16s ease;
 }
 
-#st-cyber-phone-root .st-cp-live-more-menu button:hover {
+#st-cyber-phone-root .st-cp-live-more-menu button:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
 }
 
-#st-cyber-phone-root .st-cp-live-more-menu button:active {
+#st-cyber-phone-root .st-cp-live-more-menu button:active:not(:disabled) {
   background: rgba(255, 255, 255, 0.13);
   transform: none;
 }
@@ -746,6 +837,69 @@
 #st-cyber-phone-root .st-cp-live-more-menu button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+#st-cyber-phone-root .st-cp-live-more-menu button.is-danger {
+  color: #ff808e;
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle {
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle__title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle__sub {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+#st-cyber-phone-root .st-cp-live-menu-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: background 0.22s ease, border-color 0.22s ease;
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle.is-on .st-cp-live-menu-switch,
+#st-cyber-phone-root .st-cp-live-menu-toggle[aria-checked="true"] .st-cp-live-menu-switch {
+  background: linear-gradient(135deg, #fe2c55 0%, #ff5e7e 100%);
+  border-color: rgba(255, 130, 155, 0.48);
+}
+
+#st-cyber-phone-root .st-cp-live-menu-switch__knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#st-cyber-phone-root .st-cp-live-menu-toggle.is-on .st-cp-live-menu-switch__knob,
+#st-cyber-phone-root .st-cp-live-menu-toggle[aria-checked="true"] .st-cp-live-menu-switch__knob {
+  transform: translateX(16px);
 }
 
 /* ==========================================================================
@@ -770,6 +924,17 @@
   -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 26px);
   mask-image: linear-gradient(180deg, transparent 0, #000 26px);
   scrollbar-width: none;
+  transition: opacity 0.24s ease;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-comments {
+  max-height: 22%;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-cmt:not(.st-cp-live-cmt-gift) {
+  background: rgba(10, 10, 15, 0.48);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 #st-cyber-phone-root .st-cp-live-comments > * {
@@ -896,40 +1061,82 @@
   flex-direction: column;
   gap: 6px;
   background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.56) 68%);
+  transition: background 0.24s ease;
+}
+
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-bottom {
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.22) 82%);
 }
 
 #st-cyber-phone-root .st-cp-live-mode-row {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   padding: 0 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+#st-cyber-phone-root .st-cp-live-mode-row::-webkit-scrollbar {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-live-mode-chip,
 #st-cyber-phone-root .st-cp-live-continue-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px;
+  padding: 4px 9.5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  border: none;
+  background: rgba(16, 15, 20, 0.48);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
   font-size: 11px;
-  color: rgba(255, 240, 222, 0.92);
+  color: rgba(255, 244, 232, 0.94);
+  white-space: nowrap;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  transition: background 0.18s ease, transform 0.1s ease;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.1s ease;
 }
 
+#st-cyber-phone-root .st-cp-live:not([data-has-frame="true"]) .st-cp-live-continue-chip {
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 0.5px solid transparent;
+  color: rgba(255, 240, 222, 0.92);
+}
+
+#st-cyber-phone-root .st-cp-live-mode-chip:hover:not(:disabled),
 #st-cyber-phone-root .st-cp-live-continue-chip:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.2);
 }
 
+#st-cyber-phone-root .st-cp-live-mode-chip.is-active {
+  background: rgba(254, 44, 85, 0.26);
+  border-color: rgba(255, 132, 156, 0.54);
+  color: #fff2f5;
+}
+
+#st-cyber-phone-root .st-cp-live-continue-chip.has-img-on {
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.24), rgba(255, 176, 84, 0.2));
+  border-color: rgba(255, 156, 132, 0.48);
+  box-shadow: 0 0 12px rgba(254, 68, 106, 0.22);
+  color: #fff4ea;
+}
+
+#st-cyber-phone-root .st-cp-live-chip-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+#st-cyber-phone-root .st-cp-live-mode-chip svg,
 #st-cyber-phone-root .st-cp-live-continue-chip svg {
-  width: 11px;
-  height: 11px;
+  width: 11.5px;
+  height: 11.5px;
 }
 
+#st-cyber-phone-root .st-cp-live-mode-chip:disabled,
 #st-cyber-phone-root .st-cp-live-continue-chip:disabled {
   opacity: 0.45;
   cursor: default;
@@ -1133,6 +1340,21 @@
   flex-direction: column;
   gap: 8px;
   max-width: 84%;
+  transition: opacity 0.24s ease;
+}
+
+#st-cyber-phone-root .st-cp-live[data-has-frame="true"] .st-cp-live-gift-banners {
+  bottom: calc(var(--live-safe-bottom) + 88px + 23.5%);
+}
+
+/* 纯享画面（清屏看画）平滑隐去文字与遮罩层 */
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-scene,
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-comments,
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-subbar,
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-gift-banners,
+#st-cyber-phone-root .st-cp-live[data-pure-view="true"] .st-cp-live-frame__scrim {
+  opacity: 0;
+  pointer-events: none;
 }
 
 #st-cyber-phone-root .st-cp-live-gift-banner {
@@ -2205,11 +2427,28 @@
   transition: transform 0.16s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
+#st-cyber-phone-root .st-cp-live-card-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: transform 0.28s ease;
+}
+
+#st-cyber-phone-root .st-cp-live-card.has-cover:hover .st-cp-live-card-cover {
+  transform: scale(1.03);
+}
+
 #st-cyber-phone-root .st-cp-live-card::after {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: 1;
   pointer-events: none;
   background: linear-gradient(
     180deg,
@@ -2217,6 +2456,16 @@
     rgba(0, 0, 0, 0.12) 34%,
     rgba(8, 8, 12, 0.78) 74%,
     rgba(6, 6, 10, 0.94) 100%
+  );
+}
+
+#st-cyber-phone-root .st-cp-live-card.has-cover::after {
+  background: linear-gradient(
+    180deg,
+    rgba(6, 6, 10, 0.34) 0%,
+    rgba(6, 6, 10, 0.08) 34%,
+    rgba(8, 8, 12, 0.8) 72%,
+    rgba(6, 6, 10, 0.95) 100%
   );
 }
 
@@ -2262,7 +2511,7 @@
 
 #st-cyber-phone-root .st-cp-live-card-top {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2320,7 +2569,7 @@
 
 #st-cyber-phone-root .st-cp-live-card-preview {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   margin: auto 0 2px;
   padding: 1px 0 1px 8px;
   border-left: 2px solid rgba(255, 255, 255, 0.34);
@@ -2336,7 +2585,7 @@
 
 #st-cyber-phone-root .st-cp-live-card-foot {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2402,14 +2651,22 @@
   #st-cyber-phone-root .st-cp-live-premium-fx,
   #st-cyber-phone-root .st-cp-live-fx-star,
   #st-cyber-phone-root .st-cp-live-fx-center,
-  #st-cyber-phone-root .st-cp-live-more-menu {
+  #st-cyber-phone-root .st-cp-live-more-menu,
+  #st-cyber-phone-root .st-cp-live-frame__img.is-entering {
     animation: none !important;
   }
 
   #st-cyber-phone-root .st-cp-live-sheet-mask,
   #st-cyber-phone-root .st-cp-live-dialog-mask,
   #st-cyber-phone-root .st-cp-live-sheet,
-  #st-cyber-phone-root .st-cp-live-dialog {
+  #st-cyber-phone-root .st-cp-live-dialog,
+  #st-cyber-phone-root .st-cp-live-scene,
+  #st-cyber-phone-root .st-cp-live-comments,
+  #st-cyber-phone-root .st-cp-live-subbar,
+  #st-cyber-phone-root .st-cp-live-gift-banners,
+  #st-cyber-phone-root .st-cp-live-frame__scrim,
+  #st-cyber-phone-root .st-cp-live-menu-switch,
+  #st-cyber-phone-root .st-cp-live-menu-switch__knob {
     transition: none !important;
   }
 }

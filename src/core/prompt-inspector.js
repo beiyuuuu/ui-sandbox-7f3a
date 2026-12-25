@@ -37,6 +37,7 @@ import { evaluateAppWorldbooks, evaluateHostWorldbooks } from './worldbook.js';
 import {
   applyOnlinePresetToOrderedPrompts,
   inspectPresetSlots,
+  isLiveImagePresetEnabled,
 } from './preset.js';
 import { buildContactsPoolSummary, buildAiPhoneSummary } from './public-digest.js';
 import { buildCrossAppPhoneContext } from './cross-app-bridge.js';
@@ -525,6 +526,29 @@ export function inspectActionPrompt({
         userDirection: '',
       });
     }
+  } else if (resolvedAppId === 'live' && isLiveImagePresetEnabled(presets)) {
+    const imgStatus = probeImageBackendStatus({ globalObj, context: effectiveContext });
+    const camCfg = prefs?.cameraConfig || {};
+    const activeLivePlan = resolveActiveImagePlan(camCfg, 'live');
+    mediaTaggerContext = buildMediaTaggerContext({
+      appId: 'live',
+      chatState,
+      context: effectiveContext,
+      charName,
+      userName,
+      userPersona,
+      target: {
+        postId: apps.live?.activeRoomId || '',
+        authorName: apps.live?.streamerName || charName,
+        caption: apps.live?.scenes?.[apps.live.scenes.length - 1]?.text || apps.live?.title || '竖屏直播间实时画面',
+      },
+      imageStatus: imgStatus,
+      channel: camCfg.channel || 'baibai',
+      selectedPlan: activeLivePlan.plan,
+      selectedArtistId: camCfg.liveArtistId || camCfg.socialArtistId || 'follow_plugin',
+      cameraConfig: camCfg,
+      userDirection: '',
+    });
   }
 
   const isInspectorInteractive = [

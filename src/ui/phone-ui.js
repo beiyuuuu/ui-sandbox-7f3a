@@ -4,7 +4,7 @@
  * 纯原生 ES Module，无任何框架依赖。
  * 安全约定：
  *   - 所有动态文本（正文、昵称、话题、简介、报错、角色名、用户名……）只经由
- *     textContent / createTextNode / setAttribute 写入，绝不拼进 innerHTML。
+ *     textContent / createTextNode / setAttribute 写入，绝不拼接 HTML 字符串。
  *   - 图标只用 createElementNS 构造的静态 SVG。
  * 打包约定：本文件顶层只声明一个导出函数，内部全部闭包化，方便预览构建脚本拼接成单个 IIFE。
  */
@@ -435,6 +435,8 @@ export function createCyberPhoneUI(callbacks) {
       activeScreen: oneOf(r.activeScreen, SCREENS, 'home'),
       isGenerating: r.isGenerating === true,
       generatingLabel: str(r.generatingLabel),
+      liveImageGenEnabled: r.liveImageGenEnabled === true,
+      liveFrameGenerating: r.liveFrameGenerating === true,
       statusBanner: sb && str(sb.text).trim()
         ? { kind: oneOf(sb.kind, ['info', 'error', 'success'], 'info'), text: str(sb.text) }
         : null,
@@ -845,6 +847,7 @@ export function createCyberPhoneUI(callbacks) {
       viewMode: l.viewMode === 'room' ? 'room' : 'lobby',
       activeRoomId: str(l.activeRoomId).trim(),
       directionDraft: str(l.directionDraft),
+      frameUrl: str(l.frameUrl).trim(),
       rooms: arr(l.rooms).filter(isObj),
       streamerName: str(l.streamerName).trim(),
       streamerAvatarText: str(l.streamerAvatarText).trim(),
@@ -3764,6 +3767,13 @@ export function createCyberPhoneUI(callbacks) {
         entrySummary: entries.length > 0 ? `已启 ${activeEntries}/${entries.length} 条` : '常驻生效',
       };
     };
+    const livePresetCfg = vm.onlinePresets && vm.onlinePresets.live;
+    const livePresetIsCustom = Boolean(
+      livePresetCfg && livePresetCfg.effectiveSource === 'self' && !livePresetCfg.isBuiltin
+    );
+    const livePresetIsBuiltin = !livePresetIsCustom;
+    const livePresetName =
+      (livePresetCfg && livePresetCfg.preset && livePresetCfg.preset.name) || 'TikTok 直播预设';
     const camVm = {
       charName: vm.charName,
       userName: vm.userName,
@@ -3776,6 +3786,13 @@ export function createCyberPhoneUI(callbacks) {
       imagePresets: {
         avatarStudio: describeImagePreset('avatar_studio', '相机·头像预设'),
         mediaTagger: describeImagePreset('media_tagger', '配图·生图预设'),
+        liveStream: {
+          scopeId: 'live',
+          name: livePresetName,
+          badge: livePresetIsBuiltin ? '内置 v6' : '自定义',
+          isCustom: !livePresetIsBuiltin,
+          entrySummary: vm.liveImageGenEnabled ? '续写同步生图：已开启' : '续写同步生图：未开启',
+        },
       },
       chatState: {
         avatars: vm.avatars,
@@ -3833,6 +3850,7 @@ export function createCyberPhoneUI(callbacks) {
           imessage: vm.imessage,
           forum: vm.forum,
           facebook: vm.facebook,
+          live: vm.live,
           x: vm.x,
           photos: vm.photos,
         },
@@ -3877,6 +3895,10 @@ export function createCyberPhoneUI(callbacks) {
           return sanitizeGeneratedImageUrl(p.images[idx].url);
         }
       }
+      const st = arr(vm.facebook.stories).find((x) => x && x.id === lb.postId);
+      if (st?.image?.url) {
+        return sanitizeGeneratedImageUrl(toDisplayImageUrl(st.image.url) || st.image.url);
+      }
     } else if (lb.appId === 'forum') {
       const p = arr(vm.forum.posts).find((x) => x && x.id === lb.postId);
       if (p && isObj(p.generatedMedia) && p.generatedMedia[String(idx)]) {
@@ -3887,6 +3909,14 @@ export function createCyberPhoneUI(callbacks) {
         const m = arr(c.messages).find((x) => x && x.id === (lb.messageId || lb.postId));
         if (m?.imageUrl) return sanitizeGeneratedImageUrl(m.imageUrl);
       }
+    } else if (lb.appId === 'live') {
+      const matchedRoom = arr(vm.live?.rooms).find((x) => x && x.id === lb.postId);
+      return sanitizeGeneratedImageUrl(
+        toDisplayImageUrl(matchedRoom?.frameUrl || vm.live?.frameUrl || '')
+        || matchedRoom?.frameUrl
+        || vm.live?.frameUrl
+        || ''
+      );
     }
     const fallbackItem = Array.isArray(lb.items) ? lb.items[idx] : null;
     return sanitizeGeneratedImageUrl(fallbackItem?.url || '');
@@ -3915,6 +3945,7 @@ export function createCyberPhoneUI(callbacks) {
       appId: str(payload.appId) || 'weibo',
       postId: str(payload.postId),
       commentId: str(payload.commentId),
+      isStory: Boolean(payload.isStory),
       messageId: str(payload.messageId),
       contactId: str(payload.contactId),
       contactName: str(payload.contactName),
@@ -3963,6 +3994,7 @@ export function createCyberPhoneUI(callbacks) {
         appId: lb.appId,
         postId: lb.postId,
         commentId: lb.commentId,
+        isStory: Boolean(lb.isStory),
         messageId: lb.messageId,
         contactId: lb.contactId,
         contactName: lb.contactName,
@@ -4008,7 +4040,7 @@ export function createCyberPhoneUI(callbacks) {
     const curItem = lb.items[lb.index] || lb.items[0];
     if (!curItem) return null;
     const liveUrl = resolveLiveMediaUrl(lb, curItem.mediaIndex) || curItem.url;
-    const appTitleMap = { weibo: '微博', wechat: '朋友圈', x: 'X', facebook: 'Facebook', forum: 'Reddit', imessage: 'iMessage' };
+    const appTitleMap = { weibo: '微博', wechat: '朋友圈', x: 'X', facebook: lb.isStory ? 'FB 快拍' : 'Facebook', forum: 'Reddit', imessage: 'iMessage', live: 'TikTok 直播' };
     const headTitle = [
       appTitleMap[lb.appId] || lb.appId,
       lb.authorName,
@@ -4276,6 +4308,8 @@ export function createCyberPhoneUI(callbacks) {
       userName: vm.userName,
       isGenerating: vm.isGenerating,
       generatingLabel: vm.generatingLabel,
+      liveImageGenEnabled: Boolean(vm.liveImageGenEnabled),
+      liveFrameGenerating: Boolean(vm.liveFrameGenerating),
       prefs: vm.prefs,
       live: vm.live,
       chatState: { apps: { live: vm.live } },
@@ -4307,6 +4341,14 @@ export function createCyberPhoneUI(callbacks) {
       onShareLiveRoom: () => safeLiveCall('onShareLiveRoom'),
       onSetLiveStatus: (payload) => safeLiveCall('onSetLiveStatus', payload),
       onSetLivePlayerHandle: (payload) => safeLiveCall('onSetLivePlayerHandle', payload),
+      onToggleLiveImageGen: (payload) => safeLiveCall('onToggleLiveImageGen', payload),
+      onGenerateLiveFrame: (payload) => safeLiveCall('onGenerateLiveFrame', payload),
+      onClearLiveFrame: (payload) => safeLiveCall('onClearLiveFrame', payload),
+      onOpenMediaLightbox: (payload) => openMediaLightbox(payload),
+      onOpenCameraLivePlan: () => {
+        try { cameraSubApp.setTab?.('settings'); } catch (_) { /* ignore */ }
+        switchScreen('camera');
+      },
     };
     return liveSubApp.render(liveVm, liveCallbacks);
   }
@@ -12222,6 +12264,9 @@ export function createCyberPhoneUI(callbacks) {
   function render(next) {
     if (destroyed) return;
     const prevGen = vm.isGenerating;
+    const prevLiveImgGen = vm.liveImageGenEnabled;
+    const prevLiveFrameGen = vm.liveFrameGenerating;
+    const prevLiveFrameSig = `${str(vm.live?.frameUrl)}|${arr(vm.live?.rooms).map((r) => `${str(r?.id)}:${str(r?.frameUrl)}`).join(',')}`;
     const prevApi = vm.prefs.apiConfig;
     const prevAiApi = vm.prefs.aiApiConfig;
     const prevScreen = vm.activeScreen;
@@ -12283,8 +12328,12 @@ export function createCyberPhoneUI(callbacks) {
     const photosChanged = prevPhotosCount !== arr(vm.photos?.items).length;
     const mediaScreensActive = vm.activeScreen === 'camera' || vm.activeScreen === 'photos' || Boolean(ui.mediaLightbox);
     const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
+    const nextLiveFrameSig = `${str(vm.live?.frameUrl)}|${arr(vm.live?.rooms).map((r) => `${str(r?.id)}:${str(r?.frameUrl)}`).join(',')}`;
+    const liveFrameChanged = prevLiveImgGen !== vm.liveImageGenEnabled ||
+      prevLiveFrameGen !== vm.liveFrameGenerating ||
+      prevLiveFrameSig !== nextLiveFrameSig;
     const shouldForcePaint = chatChanged || appearanceChanged || photosChanged || identityChanged || forceAiPaint || mediaScreensActive ||
-      prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen ||
+      liveFrameChanged || prevGen !== vm.isGenerating || prevScreen !== vm.activeScreen || prevOpen !== vm.isOpen ||
       (vm.isOpen && !prevOpen);
     paint(shouldForcePaint);
   }

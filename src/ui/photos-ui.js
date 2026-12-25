@@ -108,6 +108,7 @@ const SOURCE_APP_LABELS = {
   facebook: 'Facebook',
   forum: 'Reddit',
   imessage: '信息',
+  live: 'TikTok 直播',
   camera: '头像工坊',
 };
 

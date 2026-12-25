@@ -138,6 +138,8 @@ import {
   buildPresetsViewModel,
   applyOnlinePresetToOrderedPrompts,
   inspectPresetSlots,
+  isLiveImagePresetEnabled,
+  setLiveImagePresetEnabled,
 } from './src/core/preset.js';
 import {
   sanitizeMemoryConfig,
@@ -274,6 +276,7 @@ import {
   setFacebookMediaUrl,
   setRedditPostGeneratedMedia,
   setIMessageGeneratedImage,
+  setLiveRoomFrameUrl,
 } from './src/core/storage.js';
 import {
   describeApiConfig,
@@ -330,6 +333,7 @@ const runtimeState = {
   isOpen: false,
   activeScreen: 'home',
   isGenerating: false,
+  liveFrameGenerating: false,
   generatingLabel: '',
   statusBanner: null,
   statusBannerTimer: null,
@@ -471,6 +475,8 @@ function buildViewModel() {
     isOpen: runtimeState.isOpen,
     activeScreen: runtimeState.activeScreen,
     isGenerating: runtimeState.isGenerating,
+    liveImageGenEnabled: isLiveImagePresetEnabled(runtimeState.presets),
+    liveFrameGenerating: Boolean(runtimeState.liveFrameGenerating),
     generatingLabel: runtimeState.generatingLabel,
     statusBanner: runtimeState.statusBanner,
     prefs: {
@@ -595,6 +601,7 @@ function stripAllPhoneBlocks(raw) {
   text = stripXBlockForDisplay(text);
   text = stripWeChatBlockForDisplay(text);
   text = stripContactsBlockForDisplay(text);
+  text = text.replace(/<(?:cp_image_gen|cp_avatar_gen)\b[^>]*>[\s\S]*?<\/(?:cp_image_gen|cp_avatar_gen)\s*>/gi, '');
   return text;
 }
 
@@ -762,6 +769,38 @@ async function prepareAppPromptContext(
         autoInjectWhenNoSlot: false,
       }
     : runtimeState.prefs.memoryConfig;
+  let effectiveMediaTaggerContext = mediaTaggerContext;
+  if (appId === 'live' && !effectiveMediaTaggerContext && isLiveImagePresetEnabled(runtimeState.presets)) {
+    const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+    const activeLivePlan = resolveActiveImagePlan(camCfg, 'live');
+    const imgStatus = probeImageBackendStatus({ globalObj: globalThis, context });
+    runtimeState.imageStatus = imgStatus;
+    const lv = runtimeState.chatState.apps?.live || {};
+    const lvRoom = (Array.isArray(lv.rooms) ? lv.rooms : []).find((r) => r && r.id === lv.activeRoomId) || null;
+    const lvScenes = Array.isArray(lv.scenes) && lv.scenes.length > 0
+      ? lv.scenes
+      : (Array.isArray(lvRoom?.scenes) ? lvRoom.scenes : []);
+    const latestSceneCaption = lvScenes.length > 0 ? lvScenes[lvScenes.length - 1]?.text : '';
+    effectiveMediaTaggerContext = buildMediaTaggerContext({
+      appId: 'live',
+      chatState: runtimeState.chatState,
+      context,
+      charName,
+      userName,
+      userPersona: rawPersona,
+      target: {
+        postId: lv.activeRoomId || '',
+        authorName: lv.streamerName || lvRoom?.hostName || charName,
+        caption: latestSceneCaption || lv.title || lvRoom?.title || '竖屏直播间实时画面',
+      },
+      imageStatus: imgStatus,
+      channel: camCfg.channel || 'baibai',
+      selectedPlan: activeLivePlan.plan,
+      selectedArtistId: camCfg.liveArtistId || camCfg.socialArtistId || 'follow_plugin',
+      cameraConfig: camCfg,
+      userDirection: '',
+    });
+  }
   const memorySnapshot = buildMemoryBridgeSnapshot({
     context: isAiUserScope ? null : context,
     tavernHelper: isAiUserScope ? null : globalThis.TavernHelper,
@@ -781,7 +820,7 @@ async function prepareAppPromptContext(
     crossAppContextText,
     imessageContext,
     notesContext,
-    mediaTaggerContext,
+    mediaTaggerContext: effectiveMediaTaggerContext,
     avatarStudioContext,
     maxRequestedHistoryDepth: isAiUserScope ? 0 : slotInfo.maxRequestedHistoryDepth,
     suppressHistory: isAiUserScope || Boolean(slotInfo.suppressesHistory && !slotInfo.usesHistorySlot),
@@ -877,7 +916,7 @@ function clearExtensionPrompt() {
  * NEVER mutates context.chat[id].mes or sets is_hidden.
  */
 const CUSTOM_PROTOCOL_SELECTOR =
-  'cyber_phone_weibo, imessage-app, reddit_home, reddit_post, facebook, live-room, live_room, livestream, x-app, x_app, twitter, wechat-moments, wechat_moments, moments, pyq, contacts-app, phone-contacts, contacts_app, phone_contacts';
+  'cyber_phone_weibo, imessage-app, reddit_home, reddit_post, facebook, live-room, live_room, livestream, x-app, x_app, twitter, wechat-moments, wechat_moments, moments, pyq, contacts-app, phone-contacts, contacts_app, phone_contacts, cp_image_gen, cp_avatar_gen';
 
 function hideWeiboMarkupInElement(mesRoot) {
   if (!mesRoot || typeof mesRoot.querySelector !== 'function') return;
@@ -917,6 +956,7 @@ function hideWeiboMarkupInElement(mesRoot) {
       || hasXBlockMarkup(txt)
       || hasWeChatBlockMarkup(txt)
       || hasContactsBlockMarkup(txt)
+      || /<(?:cp_image_gen|cp_avatar_gen)\b/i.test(txt)
     ) {
       pre.style.display = 'none';
     }
@@ -953,7 +993,9 @@ function hideWeiboMarkupInElement(mesRoot) {
                   ? /<\/(?:wechat[-_]?moments|moments|pyq)>/i
                   : hidingTailKind === 'contacts'
                     ? /<\/(?:contacts[-_]?app|phone[-_]?contacts)>/i
-                    : /<\/weibo(?:-app)?>|CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>/i;
+                    : hidingTailKind === 'img_gen'
+                      ? /<\/(?:cp_image_gen|cp_avatar_gen)\s*>/i
+                      : /<\/weibo(?:-app)?>|CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>/i;
       const endMatch = value.match(endRe);
       if (endMatch) {
         const endIdx = (endMatch.index ?? 0) + endMatch[0].length;
@@ -973,7 +1015,8 @@ function hideWeiboMarkupInElement(mesRoot) {
     const hasX = hasXBlockMarkup(value);
     const hasWeChat = hasWeChatBlockMarkup(value);
     const hasContacts = hasContactsBlockMarkup(value);
-    if (hasWeibo || hasIMsg || hasReddit || hasFacebook || hasLive || hasX || hasWeChat || hasContacts) {
+    const hasImgGen = /<(?:cp_image_gen|cp_avatar_gen)\b/i.test(value);
+    if (hasWeibo || hasIMsg || hasReddit || hasFacebook || hasLive || hasX || hasWeChat || hasContacts || hasImgGen) {
       const weiboUnclosed = hasWeibo
         && /<weibo(?:-app)?>|<!--\s*CYBER_PHONE_WEIBO_START\b|<cyber_phone_weibo>|```weibo(?:-json)?\b/i.test(value)
         && !/<\/weibo(?:-app)?>|CYBER_PHONE_WEIBO_END\s*-->|<\/cyber_phone_weibo>|```weibo(?:-json)?[\s\S]*```/i.test(value);
@@ -998,6 +1041,9 @@ function hideWeiboMarkupInElement(mesRoot) {
       const contactsUnclosed = hasContacts
         && /<(?:contacts[-_]?app|phone[-_]?contacts)\b/i.test(value)
         && !/<\/(?:contacts[-_]?app|phone[-_]?contacts)>/i.test(value);
+      const imgGenUnclosed = hasImgGen
+        && /<(?:cp_image_gen|cp_avatar_gen)\b/i.test(value)
+        && !/<\/(?:cp_image_gen|cp_avatar_gen)\s*>/i.test(value);
 
       let cleaned = value;
       if (hasWeibo) cleaned = stripWeiboBlockForDisplay(cleaned);
@@ -1008,9 +1054,15 @@ function hideWeiboMarkupInElement(mesRoot) {
       if (hasX) cleaned = stripXBlockForDisplay(cleaned);
       if (hasWeChat) cleaned = stripWeChatBlockForDisplay(cleaned);
       if (hasContacts) cleaned = stripContactsBlockForDisplay(cleaned);
+      if (hasImgGen) {
+        cleaned = cleaned
+          .replace(/<(?:cp_image_gen|cp_avatar_gen)\b[^>]*>[\s\S]*?<\/(?:cp_image_gen|cp_avatar_gen)\s*>/gi, '')
+          .replace(/<(?:cp_image_gen|cp_avatar_gen)\b[^>]*>[\s\S]*$/gi, '');
+      }
       node.nodeValue = cleaned;
 
-      if (contactsUnclosed) hidingTailKind = 'contacts';
+      if (imgGenUnclosed) hidingTailKind = 'img_gen';
+      else if (contactsUnclosed) hidingTailKind = 'contacts';
       else if (wechatUnclosed) hidingTailKind = 'wechat';
       else if (xUnclosed) hidingTailKind = 'x';
       else if (liveUnclosed) hidingTailKind = 'live';
@@ -2116,6 +2168,180 @@ async function runSilentFacebookUpdate({
   }
 }
 
+async function generateLiveFrameForCurrentScene({
+  roomId = '',
+  userDirection = '',
+  inlineRawText = '',
+} = {}) {
+  const context = getHostContext();
+  const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
+  const activeLivePlan = resolveActiveImagePlan(camCfg, 'live');
+  const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
+  runtimeState.imageStatus = imageStatus;
+
+  const lv = runtimeState.chatState.apps?.live || {};
+  const targetRoomId = String(roomId || lv.activeRoomId || '').trim();
+  const roomObj = targetRoomId
+    ? ((Array.isArray(lv.rooms) ? lv.rooms : []).find((r) => r && r.id === targetRoomId) || null)
+    : null;
+  const streamerName = String(roomObj?.hostName || lv.streamerName || getCharName(context) || '主播').trim();
+  const scenesList = (targetRoomId && targetRoomId !== lv.activeRoomId && Array.isArray(roomObj?.scenes))
+    ? roomObj.scenes
+    : (Array.isArray(lv.scenes) && lv.scenes.length > 0
+        ? lv.scenes
+        : (Array.isArray(roomObj?.scenes) ? roomObj.scenes : []));
+  const latestScene = scenesList.length > 0 ? scenesList[scenesList.length - 1] : null;
+  const latestSceneId = latestScene?.id || '';
+  const caption = String(latestScene?.text || roomObj?.title || lv.title || '竖屏直播间实时画面').trim();
+  const selectedArtistId = camCfg.liveArtistId || camCfg.socialArtistId || 'follow_plugin';
+
+  let genSpec = null;
+  if (typeof inlineRawText === 'string' && inlineRawText.trim()) {
+    const inlineParsed = parseImageGenPromptOutput(inlineRawText, {
+      defaultTagType: 'image',
+      defaultSize: 'portrait',
+    });
+    if (inlineParsed.ok) {
+      genSpec = inlineParsed;
+    }
+  }
+
+  if (!genSpec) {
+    const mediaTaggerContext = buildMediaTaggerContext({
+      appId: 'live',
+      chatState: runtimeState.chatState,
+      context,
+      charName: getCharName(context),
+      userName: getUserName(context),
+      userPersona: getUserPersona(context),
+      target: {
+        postId: targetRoomId,
+        authorName: streamerName,
+        caption,
+        mediaIndex: 0,
+        totalMediaCount: 1,
+      },
+      imageStatus,
+      channel: camCfg.channel,
+      selectedPlan: activeLivePlan.plan,
+      selectedArtistId,
+      cameraConfig: camCfg,
+      userDirection: String(userDirection || '').trim(),
+    });
+
+    const ctxPack = await prepareAppPromptContext('media_tagger', context, {
+      includeContactsByDefault: false,
+      mediaTaggerContext,
+    });
+    const basePrompts = buildStandaloneMediaTaggerPrompt({
+      sceneKind: mediaTaggerContext.sceneKind,
+      targetCaption: mediaTaggerContext.targetCaption,
+      userDirection: mediaTaggerContext.userDirection,
+    });
+    const presetApplied = ctxPack.finalizePrompts(basePrompts);
+    recordPromptTrace({
+      appId: 'media_tagger',
+      label: `直播画面显影 · ${streamerName}`,
+      routeSummary: describePresetApiConfig(runtimeState.prefs, 'media_tagger'),
+      orderedPrompts: presetApplied.orderedPrompts,
+    });
+    const rawOut = await runBackgroundGeneration({
+      orderedPrompts: presetApplied.orderedPrompts,
+      apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'media_tagger'),
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
+      context,
+      tavernHelper: globalThis.TavernHelper,
+    });
+    const parsed = parseImageGenPromptOutput(rawOut, {
+      defaultTagType: 'image',
+      defaultSize: 'portrait',
+    });
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error || '写词失败：未能解析出 <cp_image_gen> 数据块' };
+    }
+    genSpec = parsed;
+  }
+
+  const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
+    baseAppearances: genSpec.baseAppearances,
+    characters: genSpec.characters,
+    baibaiCharacters: imageStatus.baibaiCharacters,
+    userName: getUserName(context),
+  });
+  if (autoApp.changed) {
+    runtimeState.chatState = autoApp.state;
+    saveChatState(context, runtimeState.chatState);
+  }
+
+  const imgRes = await generateImageViaBridge({
+    channel: camCfg.channel,
+    prompt: genSpec.prompt,
+    nl: genSpec.nl,
+    negative: genSpec.negative,
+    characters: genSpec.characters,
+    size: genSpec.size || 'portrait',
+    cameraConfig: camCfg,
+    selectedPlanId: camCfg.livePlanId,
+    selectedArtistId,
+    globalObj: globalThis,
+    context,
+  });
+
+  const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
+    compressionMode: camCfg.compressionMode,
+    isAvatar: false,
+  });
+  const uploaded = await uploadCyberPhoneImage({
+    context,
+    base64: compressed.base64,
+    format: compressed.format || imgRes.format,
+    dataUrl: compressed.dataUrl,
+    filenamePrefix: 'cp_live',
+  });
+  if (!uploaded.ok || !uploaded.url) {
+    return { ok: false, error: '保存直播画面图片失败' };
+  }
+
+  runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+    roomId: targetRoomId,
+    sceneId: latestSceneId,
+    url: uploaded.url,
+  });
+
+  const appended = appendPhotoRecord(runtimeState.chatState, {
+    url: uploaded.url,
+    diskPath: uploaded.diskPath,
+    originChatKey: getChatKey(context),
+    kind: 'social',
+    sourceApp: 'live',
+    sourcePostId: targetRoomId || 'live_room',
+    mediaIndex: 0,
+    title: streamerName || 'TikTok 直播',
+    caption,
+    prompt: imgRes.finalPrompt,
+    nl: imgRes.finalNl,
+    negative: imgRes.finalNegative,
+    characters: genSpec.characters || [],
+    artistName: imgRes.artistName || '',
+    seed: imgRes.seed,
+    backend: imgRes.backend,
+    format: uploaded.format,
+    size: genSpec.size || 'portrait',
+    byteSize: compressed.byteSize || 0,
+    createdAt: Date.now(),
+  });
+  runtimeState.chatState = appended.state;
+  saveChatState(context, runtimeState.chatState);
+
+  return {
+    ok: true,
+    url: uploaded.url,
+    prompt: imgRes.finalPrompt,
+    negative: imgRes.finalNegative,
+    size: genSpec.size || 'portrait',
+  };
+}
+
 async function runSilentLiveUpdate({
   action = 'continue',
   playerInteraction = null,
@@ -2170,7 +2396,7 @@ async function runSilentLiveUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'live'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -2208,6 +2434,40 @@ async function runSilentLiveUpdate({
     runtimeState.chatState = merged.state;
     saveChatState(context, runtimeState.chatState);
     syncExtensionPrompt();
+    renderAll();
+
+    if (
+      isLiveImagePresetEnabled(runtimeState.presets)
+      && runtimeState.chatState.apps.live?.viewMode === 'room'
+    ) {
+      runtimeState.liveFrameGenerating = true;
+      runtimeState.generatingLabel = '正在渲染直播实时画面…';
+      renderAll();
+      try {
+        const frameRes = await generateLiveFrameForCurrentScene({
+          roomId: runtimeState.chatState.apps.live?.activeRoomId || '',
+          inlineRawText: rawText,
+        });
+        if (frameRes?.ok) {
+          const okMsg = merged.addedGifts > 0
+            ? `直播间收到 ${merged.addedGifts} 份礼物，实时画面已同步显影`
+            : '直播间画面、弹幕与实时图像已更新';
+          setStatusBanner(okMsg, 'success', 3200);
+          notifyIsland(okMsg, 'success');
+        } else {
+          const imgErr = frameRes?.error || '生图通道未就绪';
+          setStatusBanner(`直播文字已更新，实时画面未出图：${imgErr}`, 'info', 5000);
+          notifyIsland(`直播文字已更新，实时画面未出图：${imgErr}`, 'info');
+        }
+      } catch (frameError) {
+        const imgErr = frameError instanceof Error ? frameError.message : String(frameError);
+        setStatusBanner(`直播文字已更新，实时画面未出图：${imgErr}`, 'info', 5000);
+        notifyIsland(`直播文字已更新，实时画面未出图：${imgErr}`, 'info');
+      } finally {
+        runtimeState.liveFrameGenerating = false;
+      }
+      return;
+    }
 
     const okMsg = merged.addedGifts > 0
       ? `直播间收到 ${merged.addedGifts} 份礼物`
@@ -2224,6 +2484,7 @@ async function runSilentLiveUpdate({
     notifyIsland('直播间后台生成出错', 'error');
   } finally {
     runtimeState.isGenerating = false;
+    runtimeState.liveFrameGenerating = false;
     runtimeState.generatingLabel = '';
     renderAll();
   }
@@ -4846,6 +5107,65 @@ function createUICallbacks() {
       renderAll();
     },
 
+    onToggleLiveImageGen: ({ enabled } = {}) => {
+      const context = getHostContext();
+      runtimeState.presets = setLiveImagePresetEnabled(runtimeState.presets, Boolean(enabled));
+      saveOnlinePresets(context, runtimeState.presets);
+      const nowOn = isLiveImagePresetEnabled(runtimeState.presets);
+      notifyIsland(
+        nowOn
+          ? '已开启续写同步生图（直播预设生图条目已同步开启）'
+          : '已关闭续写同步生图（直播预设生图条目已同步关闭）',
+        'success'
+      );
+      renderAll();
+    },
+
+    onGenerateLiveFrame: async ({ roomId = '', userDirection = '' } = {}) => {
+      if (runtimeState.isGenerating || runtimeState.liveFrameGenerating) {
+        notifyIsland('后台正在生成中，请稍候', 'info');
+        return { ok: false, error: '后台正在生成中，请稍候' };
+      }
+      runtimeState.liveFrameGenerating = true;
+      runtimeState.generatingLabel = '正在渲染当前直播画面…';
+      renderAll();
+      try {
+        const res = await generateLiveFrameForCurrentScene({
+          roomId: roomId || runtimeState.chatState.apps.live?.activeRoomId || '',
+          userDirection,
+          inlineRawText: '',
+        });
+        if (res.ok) {
+          notifyIsland('直播实时画面已显影，并存入本聊天相册', 'success');
+        } else {
+          const msg = res.error || '生成直播画面失败';
+          setStatusBanner(msg, 'error', 5500);
+          notifyIsland(msg, 'error');
+        }
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatusBanner(msg || '生成直播画面失败', 'error', 5500);
+        notifyIsland(msg || '生成直播画面失败', 'error');
+        return { ok: false, error: msg || '生成直播画面失败' };
+      } finally {
+        runtimeState.liveFrameGenerating = false;
+        runtimeState.generatingLabel = '';
+        renderAll();
+      }
+    },
+
+    onClearLiveFrame: ({ roomId = '' } = {}) => {
+      const context = getHostContext();
+      runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+        roomId: roomId || runtimeState.chatState.apps.live?.activeRoomId || '',
+        url: '',
+      });
+      saveChatState(context, runtimeState.chatState);
+      notifyIsland('已切回纯文字渐变背景（原图仍保留在相册）', 'info');
+      renderAll();
+    },
+
     onSwitchXAccount: (accountMode) => {
       runtimeState.chatState = switchXAccount(runtimeState.chatState, accountMode);
       saveChatState(getHostContext(), runtimeState.chatState);
@@ -6010,11 +6330,16 @@ function createUICallbacks() {
     onDevelopMedia: async (payload = {}) => {
       const context = getHostContext();
       const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
-      const activeSocialPlan = resolveActiveImagePlan(camCfg, 'social');
       const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
       runtimeState.imageStatus = imageStatus;
       const chatKey = getChatKey(context);
       const appId = String(payload.appId || 'weibo');
+      const planSlot = appId === 'live' ? 'live' : 'social';
+      const activeMediaPlan = resolveActiveImagePlan(camCfg, planSlot);
+      const selectedMediaPlanId = appId === 'live' ? camCfg.livePlanId : camCfg.socialPlanId;
+      const selectedMediaArtistId = appId === 'live'
+        ? (camCfg.liveArtistId || camCfg.socialArtistId)
+        : camCfg.socialArtistId;
       const mediaIndex = Math.max(0, Number(payload.mediaIndex) || 0);
       const caption = String(payload.caption || '').trim() || '手机日常配图';
 
@@ -6039,6 +6364,8 @@ function createUICallbacks() {
             userPersona: getUserPersona(context),
             target: {
               postId: payload.postId,
+              commentId: payload.commentId || '',
+              isStory: Boolean(payload.isStory),
               messageId: payload.messageId,
               contactId: payload.contactId,
               contactName: payload.contactName,
@@ -6052,8 +6379,8 @@ function createUICallbacks() {
             },
             imageStatus,
             channel: camCfg.channel,
-            selectedPlan: activeSocialPlan.plan,
-            selectedArtistId: camCfg.socialArtistId,
+            selectedPlan: activeMediaPlan.plan,
+            selectedArtistId: selectedMediaArtistId,
             cameraConfig: camCfg,
             userDirection: payload.userDirection || '',
           });
@@ -6108,8 +6435,8 @@ function createUICallbacks() {
           characters: genSpec.characters,
           size: genSpec.size,
           cameraConfig: camCfg,
-          selectedPlanId: camCfg.socialPlanId,
-          selectedArtistId: camCfg.socialArtistId,
+          selectedPlanId: selectedMediaPlanId,
+          selectedArtistId: selectedMediaArtistId,
           globalObj: globalThis,
           context,
         });
@@ -6166,6 +6493,11 @@ function createUICallbacks() {
             contactId: payload.contactId || '',
             contactName: payload.contactName || '',
             messageId: payload.messageId || payload.postId,
+            url: uploaded.url,
+          });
+        } else if (appId === 'live') {
+          runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+            roomId: payload.postId || runtimeState.chatState.apps.live?.activeRoomId || '',
             url: uploaded.url,
           });
         }

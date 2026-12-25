@@ -4668,6 +4668,7 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
   fresh.apps.live.contributions = [];
   fresh.apps.live.activeRoomId = '';
   fresh.apps.live.viewMode = 'lobby';
+  fresh.apps.live.frameUrl = '';
   fresh.apps.live.unreadCount = 0;
 
   fresh.apps.x.posts = [];
@@ -4920,14 +4921,24 @@ export function setFacebookMediaUrl(chatState, { postId = '', commentId = '', me
   const idx = Math.max(0, Math.round(Number(mediaIndex) || 0));
   const cleanUrl = toDisplayImageUrl(url);
   const post = (next.apps.facebook?.posts || []).find((p) => p && p.id === pid);
-  if (!post) return next;
-  if (cid && Array.isArray(post.comments)) {
-    const c = post.comments.find((x) => x && x.id === cid);
-    if (c) c.imageUrl = cleanUrl;
+  if (post) {
+    if (cid && Array.isArray(post.comments)) {
+      const c = post.comments.find((x) => x && x.id === cid);
+      if (c) c.imageUrl = cleanUrl;
+      return next;
+    }
+    if (Array.isArray(post.images) && post.images[idx]) {
+      post.images[idx].url = cleanUrl;
+    }
     return next;
   }
-  if (Array.isArray(post.images) && post.images[idx]) {
-    post.images[idx].url = cleanUrl;
+  const story = (next.apps.facebook?.stories || []).find((s) => s && s.id === pid);
+  if (story) {
+    if (!isPlainObject(story.image)) {
+      story.image = { url: cleanUrl, alt: story.text || 'Story moment' };
+    } else {
+      story.image.url = cleanUrl;
+    }
   }
   return next;
 }
@@ -4959,5 +4970,42 @@ export function setIMessageGeneratedImage(chatState, { contactId = '', contactNa
   if (msg) {
     msg.imageUrl = cleanUrl;
   }
+  return next;
+}
+
+export function setLiveRoomFrameUrl(chatState, { roomId = '', sceneId = '', url = '' } = {}) {
+  const next = normalizeChatState(chatState);
+  const trimmed = String(url || '').trim();
+  const cleanUrl = trimmed ? (toDisplayImageUrl(trimmed) || sanitizeGeneratedImageUrl(trimmed)) : '';
+  const lv = next.apps.live;
+  if (!lv) return next;
+
+  const rid = clampString(roomId, 120, '') || clampString(lv.activeRoomId, 120, '');
+  const sid = clampString(sceneId, 120, '');
+  const rooms = Array.isArray(lv.rooms) ? lv.rooms : [];
+  const targetRoom = rid ? (rooms.find((r) => r && r.id === rid) || null) : null;
+
+  if (targetRoom) {
+    targetRoom.frameUrl = cleanUrl;
+    if (sid && Array.isArray(targetRoom.scenes)) {
+      const targetScene = targetRoom.scenes.find((s) => s && s.id === sid);
+      if (targetScene) {
+        if (cleanUrl) targetScene.imageUrl = cleanUrl;
+        else delete targetScene.imageUrl;
+      }
+    }
+  }
+
+  if (!roomId || lv.activeRoomId === targetRoom?.id || lv.activeRoomId === rid) {
+    lv.frameUrl = cleanUrl;
+    if (sid && Array.isArray(lv.scenes)) {
+      const activeScene = lv.scenes.find((s) => s && s.id === sid);
+      if (activeScene) {
+        if (cleanUrl) activeScene.imageUrl = cleanUrl;
+        else delete activeScene.imageUrl;
+      }
+    }
+  }
+
   return next;
 }

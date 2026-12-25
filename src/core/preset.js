@@ -596,12 +596,124 @@ export function setPresetScopeUseSampling(presetsState, { scopeId, useSampling }
   return next;
 }
 
+export const LIVE_IMAGE_PRESET_ENTRY_UID = 'cp_live_image_gen_addon';
+const LIVE_IMAGE_ENTRY_UID_SET = new Set([
+  LIVE_IMAGE_PRESET_ENTRY_UID,
+  'cp_live_cot_image',
+]);
+
+function isExplicitLiveImageUidEntry(entry) {
+  if (!isPlainObject(entry)) return false;
+  const uid = String(entry.uid || '').trim();
+  const ident = String(entry.identifier || '').trim();
+  return LIVE_IMAGE_ENTRY_UID_SET.has(uid) || LIVE_IMAGE_ENTRY_UID_SET.has(ident);
+}
+
+function isLiveIgnitionEntry(entry) {
+  if (!isPlainObject(entry)) return false;
+  const uid = String(entry.uid || '').trim();
+  const ident = String(entry.identifier || '').trim();
+  if (uid === 'cp_live_cot_ignition' || ident === 'cp_live_cot_ignition') return true;
+  return typeof entry.content === 'string' && /<output_contract>/i.test(entry.content);
+}
+
+function findLiveImagePresetEntries(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const explicit = list.filter(isExplicitLiveImageUidEntry);
+  if (explicit.length > 0) return explicit;
+  return list.filter(
+    (entry) => (
+      isPlainObject(entry)
+      && !isLiveIgnitionEntry(entry)
+      && typeof entry.content === 'string'
+      && /<cp_image_gen>/i.test(entry.content)
+    )
+  );
+}
+
+function isLiveImagePresetEntry(entry, allEntries = null) {
+  if (!isPlainObject(entry) || isLiveIgnitionEntry(entry)) return false;
+  if (isExplicitLiveImageUidEntry(entry)) return true;
+  if (Array.isArray(allEntries) && allEntries.some(isExplicitLiveImageUidEntry)) {
+    return false;
+  }
+  return typeof entry.content === 'string' && /<cp_image_gen>/i.test(entry.content);
+}
+
+/**
+ * Checks whether the TikTok LIVE preset currently has its synchronous continuation
+ * image-generation entry (`cp_live_image_gen_addon` / `<cp_image_gen>`) enabled.
+ */
+export function isLiveImagePresetEnabled(presetsState) {
+  const effective = resolveEffectiveOnlinePreset(presetsState, 'live');
+  const entries = Array.isArray(effective?.preset?.entries) ? effective.preset.entries : [];
+  const matched = findLiveImagePresetEntries(entries);
+  if (matched.length === 0) return false;
+  return matched.some((e) => e.enabled !== false);
+}
+
+/**
+ * Toggles the TikTok LIVE continuation image-generation preset entry (and any paired CoT
+ * image entry) in two-way sync with the Live Room `•••` menu switch.
+ * If the user previously imported an older custom `live` preset without `cp_live_image_gen_addon`,
+ * turning it ON cleanly injects the built-in `cp_live_image_gen_addon` entry right before the
+ * trailing CoT ignition entry.
+ */
+export function setLiveImagePresetEnabled(presetsState, enabled) {
+  const next = sanitizeOnlinePresets(presetsState);
+  if (!next.live?.preset) return next;
+  const nextEnabled = Boolean(enabled);
+  const entries = next.live.preset.entries;
+  const matched = findLiveImagePresetEntries(entries);
+
+  if (matched.length === 0) {
+    if (!nextEnabled) return next;
+    const builtinLive = sanitizePresetRecord(getBuiltinPresetForApp('live'));
+    const addonTemplate = (builtinLive?.entries || []).find(
+      (e) => e && (e.uid === LIVE_IMAGE_PRESET_ENTRY_UID || e.identifier === LIVE_IMAGE_PRESET_ENTRY_UID)
+    );
+    if (!addonTemplate) return next;
+    const injected = { ...deepClone(addonTemplate), enabled: true };
+    let lastAfterIdx = -1;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i]?.position === 'after') {
+        lastAfterIdx = i;
+        break;
+      }
+    }
+    if (lastAfterIdx >= 0) {
+      entries.splice(lastAfterIdx, 0, injected);
+    } else {
+      entries.push(injected);
+    }
+    return next;
+  }
+
+  const matchedSet = new Set(matched);
+  if (!nextEnabled) {
+    const nonImageEnabledCount = entries.filter(
+      (e) => !matchedSet.has(e) && e.enabled !== false
+    ).length;
+    if (nonImageEnabledCount === 0) {
+      return next;
+    }
+  }
+
+  for (const entry of matched) {
+    entry.enabled = nextEnabled;
+  }
+  return next;
+}
+
 export function setPresetEntryEnabled(presetsState, { scopeId, entryUid, enabled } = {}) {
   const next = sanitizeOnlinePresets(presetsState);
   if (!VALID_SCOPE_IDS.has(scopeId) || !next[scopeId].preset) return next;
   const entries = next[scopeId].preset.entries;
   const entry = entries.find((e) => String(e.uid) === String(entryUid));
   if (entry) {
+    if (scopeId === 'live' && isLiveImagePresetEntry(entry, entries)) {
+      return setLiveImagePresetEnabled(next, Boolean(enabled));
+    }
     const nextEnabled = Boolean(enabled);
     if (!nextEnabled) {
       const otherEnabledCount = entries.filter((e) => e !== entry && e.enabled !== false).length;

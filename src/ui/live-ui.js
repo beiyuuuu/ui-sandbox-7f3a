@@ -5,6 +5,10 @@ import {
   resolveLiveGift,
   normalizeLiveState,
 } from '../core/live-protocol.js';
+import {
+  sanitizeGeneratedImageUrl,
+  toDisplayImageUrl,
+} from '../core/image-bridge.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -221,6 +225,39 @@ const UI_ICON_SPECS = {
       ['path', { d: 'M20.5 3.5V9h-5.5' }],
     ],
   },
+  eye: {
+    viewBox: '0 0 24 24',
+    attrs: { fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    shapes: [
+      ['path', { d: 'M2.5 12S6.2 5.8 12 5.8 21.5 12 21.5 12 17.8 18.2 12 18.2 2.5 12 2.5 12z' }],
+      ['circle', { cx: '12', cy: '12', r: '2.8' }],
+    ],
+  },
+  image: {
+    viewBox: '0 0 24 24',
+    attrs: { fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    shapes: [
+      ['rect', { x: '3.5', y: '4.5', width: '17', height: '15', rx: '2.6' }],
+      ['circle', { cx: '8.8', cy: '9.6', r: '1.5' }],
+      ['path', { d: 'M20.5 15.6l-4.6-4.4-6.1 6-2.4-2.1-3.9 3.8' }],
+    ],
+  },
+  expand: {
+    viewBox: '0 0 24 24',
+    attrs: { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    shapes: [
+      ['path', { d: 'M8 9l4-4 4 4' }],
+      ['path', { d: 'M8 15l4 4 4-4' }],
+    ],
+  },
+  collapse: {
+    viewBox: '0 0 24 24',
+    attrs: { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    shapes: [
+      ['path', { d: 'M8 5l4 4 4-4' }],
+      ['path', { d: 'M8 19l4-4 4 4' }],
+    ],
+  },
 };
 
 function isObj(v) {
@@ -365,6 +402,12 @@ function makeMiniAvatar(doc, name) {
   const s = makeEl(doc, 'span', 'st-cp-live-mini-avatar', firstChar(clean, '观'));
   s.style.background = `hsl(${nameHue(clean)} 32% 46%)`;
   return s;
+}
+
+function cleanFrameUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const display = toDisplayImageUrl(rawUrl);
+  return sanitizeGeneratedImageUrl(display);
 }
 
 /**
@@ -547,6 +590,10 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     editingHandle: false,
     handleDraft: '',
     ambientRunning: false,
+    pureView: false,
+    sceneExpanded: false,
+    renderedFrameUrl: '',
+    frameFadeTimer: null,
   };
 
   let rootEl = null;
@@ -557,6 +604,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
   let lastVm = null;
   let lastCallbacks = {};
   let lastState = null;
+  let lastRawLive = null;
 
   const activeTimers = new Set();
   const ambientTimers = new Set();
@@ -621,6 +669,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (local.combo) {
       local.combo.timerId = null;
     }
+    local.frameFadeTimer = null;
   }
 
   function toast(text, kind = 'info') {
@@ -664,6 +713,110 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function resolveStreamerAvatar(live, hostName) {
     const explicit = str(live?.streamerAvatarText).trim();
     return explicit ? firstChar(explicit, '播') : firstChar(hostName, '播');
+  }
+
+  function resolveActiveRoomContext(live, rawLive) {
+    const isLobby = !live || live.viewMode !== 'room';
+    const activeRoom =
+      !isLobby && live.activeRoomId && Array.isArray(live.rooms)
+        ? live.rooms.find((r) => r.id === live.activeRoomId) || null
+        : null;
+    const rawRooms = Array.isArray(rawLive?.rooms) ? rawLive.rooms.filter(isObj) : [];
+    const rawActiveRoom =
+      !isLobby && live?.activeRoomId
+        ? rawRooms.find((r) => str(r.id).trim() === live.activeRoomId) || null
+        : null;
+    const frameUrl = !isLobby
+      ? cleanFrameUrl(
+          activeRoom?.frameUrl ||
+          rawActiveRoom?.frameUrl ||
+          live?.frameUrl ||
+          rawLive?.frameUrl ||
+          ''
+        )
+      : '';
+    const scenes =
+      Array.isArray(live?.scenes) && live.scenes.length > 0
+        ? live.scenes
+        : Array.isArray(activeRoom?.scenes)
+          ? activeRoom.scenes
+          : [];
+    const latestSceneText =
+      (scenes.length > 0 ? str(scenes[scenes.length - 1]?.text).trim() : '') ||
+      str(activeRoom?.previewSnippet).trim() ||
+      str(live?.title).trim() ||
+      '直播画面';
+    return {
+      activeRoom,
+      rawActiveRoom,
+      frameUrl,
+      hasFrame: Boolean(frameUrl),
+      scenes,
+      latestSceneText,
+    };
+  }
+
+  function syncImgGenToggleUI(enabled) {
+    const isOn = Boolean(enabled);
+    if (!refs) return;
+    refs.menuImgToggleBtn.classList.toggle('is-on', isOn);
+    refs.menuImgToggleBtn.setAttribute('aria-checked', String(isOn));
+    refs.continueChip.classList.toggle('has-img-on', isOn);
+    refs.continueChipLabel.textContent = isOn ? '续写画面 · 带图' : '续写画面';
+  }
+
+  function syncFrameOverlayUI(hasFrameOverride = undefined) {
+    if (!rootEl || !refs) return;
+    const hasFrame =
+      typeof hasFrameOverride === 'boolean'
+        ? hasFrameOverride
+        : rootEl.dataset.hasFrame === 'true';
+    if (!hasFrame) {
+      local.pureView = false;
+      local.sceneExpanded = false;
+    }
+    rootEl.dataset.hasFrame = hasFrame ? 'true' : 'false';
+    rootEl.dataset.pureView = hasFrame && local.pureView ? 'true' : 'false';
+    rootEl.dataset.sceneExpanded =
+      hasFrame && !local.pureView && local.sceneExpanded ? 'true' : 'false';
+
+    const doc = rootEl.ownerDocument || resolveDoc();
+    refs.pureViewChip.hidden = !hasFrame;
+    refs.pureViewChip.classList.toggle('is-active', Boolean(hasFrame && local.pureView));
+    refs.pureViewChip.setAttribute('aria-pressed', String(Boolean(hasFrame && local.pureView)));
+    refs.pureViewLabel.textContent = local.pureView ? '恢复文字' : '纯享画面';
+
+    refs.inspectFrameChip.hidden = !hasFrame;
+
+    const showExpand = Boolean(hasFrame && !local.pureView);
+    refs.sceneExpandBtn.hidden = !showExpand;
+    refs.sceneExpandBtn.classList.toggle('is-active', Boolean(showExpand && local.sceneExpanded));
+    refs.sceneExpandBtn.setAttribute('aria-pressed', String(Boolean(showExpand && local.sceneExpanded)));
+    refs.sceneExpandLabel.textContent = local.sceneExpanded ? '半屏露脸' : '展开读文';
+    if (doc && refs.sceneExpandIcon) {
+      refs.sceneExpandIcon.replaceChildren(
+        createUiSvg(doc, local.sceneExpanded ? 'collapse' : 'expand')
+      );
+    }
+  }
+
+  function openCurrentFrameLightbox() {
+    if (!lastState) return;
+    const { activeRoom, frameUrl, latestSceneText } = resolveActiveRoomContext(
+      lastState,
+      lastRawLive
+    );
+    if (!frameUrl) return;
+    const hostName = resolveStreamerName(lastState);
+    emit('onOpenMediaLightbox', {
+      appId: 'live',
+      postId: activeRoom?.id || lastState.activeRoomId || 'live_room',
+      authorName: hostName,
+      time: 'LIVE',
+      caption: latestSceneText,
+      url: frameUrl,
+      items: [{ mediaIndex: 0, caption: latestSceneText, url: frameUrl }],
+    });
   }
 
   function getMergedContributions(live) {
@@ -1198,6 +1351,8 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
   function returnToLobby() {
     stopAmbientLoops();
     clearRoomEphemeralOverlays();
+    local.pureView = false;
+    local.sceneExpanded = false;
     closeGiftSheet();
     closeRankSheet();
     closeMoreMenu();
@@ -1207,14 +1362,22 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
   }
 
-  function renderLobbyCards(doc, live) {
+  function renderLobbyCards(doc, live, rawLive = null) {
     if (!refs) return;
     const rooms = Array.isArray(live.rooms) ? live.rooms : [];
+    const rawRooms = Array.isArray(rawLive?.rooms) ? rawLive.rooms.filter(isObj) : [];
+    const rawFrameById = new Map();
+    for (const rr of rawRooms) {
+      const rid = str(rr.id).trim();
+      if (rid && typeof rr.frameUrl === 'string') {
+        rawFrameById.set(rid, rr.frameUrl);
+      }
+    }
     const key = rooms
-      .map(
-        (r) =>
-          `${r.id}|${r.hostName}|${r.hostTag}|${r.title}|${r.status}|${r.onlineCount}|${r.coverTone}|${r.previewSnippet}`
-      )
+      .map((r) => {
+        const cf = cleanFrameUrl(r.frameUrl || rawFrameById.get(r.id) || '');
+        return `${r.id}|${r.hostName}|${r.hostTag}|${r.title}|${r.status}|${r.onlineCount}|${r.coverTone}|${r.previewSnippet}|${cf}`;
+      })
       .join('||');
     if (key === local.renderedRoomsKey) return;
     local.renderedRoomsKey = key;
@@ -1233,11 +1396,26 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     for (const room of rooms) {
-      const card = makeEl(doc, 'button', 'st-cp-live-card');
+      const cardFrameUrl = cleanFrameUrl(room.frameUrl || rawFrameById.get(room.id) || '');
+      const card = makeEl(
+        doc,
+        'button',
+        `st-cp-live-card${cardFrameUrl ? ' has-cover' : ''}`
+      );
       card.type = 'button';
       card.dataset.roomId = room.id;
       card.dataset.tone = room.coverTone || 'amber';
       card.setAttribute('aria-label', `进入 ${room.hostName} 的直播间：${room.title}`);
+
+      if (cardFrameUrl) {
+        const coverImg = makeEl(doc, 'img', 'st-cp-live-card-cover');
+        coverImg.src = cardFrameUrl;
+        coverImg.alt = '';
+        coverImg.loading = 'lazy';
+        coverImg.decoding = 'async';
+        coverImg.draggable = false;
+        card.appendChild(coverImg);
+      }
 
       const topRow = makeEl(doc, 'div', 'st-cp-live-card-top');
       const badge = makeEl(doc, 'span', 'st-cp-live-card-badge');
@@ -1541,6 +1719,28 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     // Background atmospheric layers
     roomView.appendChild(makeEl(doc, 'div', 'st-cp-live-bg'));
     roomView.appendChild(makeEl(doc, 'div', 'st-cp-live-bg-light'));
+
+    // Full-bleed 9:16 Live Frame Layer (above bg-light, with 3-zone optical scrim)
+    const liveFrame = makeEl(doc, 'div', 'st-cp-live-frame');
+    liveFrame.hidden = true;
+    const liveFrameImg = makeEl(doc, 'img', 'st-cp-live-frame__img');
+    liveFrameImg.alt = '';
+    liveFrameImg.decoding = 'async';
+    liveFrameImg.draggable = false;
+    const liveFrameScrim = makeEl(doc, 'div', 'st-cp-live-frame__scrim');
+    liveFrame.appendChild(liveFrameImg);
+    liveFrame.appendChild(liveFrameScrim);
+    liveFrame.addEventListener('click', () => {
+      if (local.moreMenuOpen) {
+        closeMoreMenu();
+        return;
+      }
+      if (!rootEl || rootEl.dataset.hasFrame !== 'true') return;
+      local.pureView = !local.pureView;
+      syncFrameOverlayUI(true);
+    });
+    roomView.appendChild(liveFrame);
+
     roomView.appendChild(makeEl(doc, 'div', 'st-cp-live-bg-vignette'));
     roomView.appendChild(makeEl(doc, 'div', 'st-cp-live-bg-noise'));
 
@@ -1680,40 +1880,105 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     errorBar.hidden = true;
     roomView.appendChild(errorBar);
 
-    // More menu
+    // More menu (redesigned around 续写同步生图)
     const moreMenu = makeEl(doc, 'div', 'st-cp-live-more-menu');
     moreMenu.hidden = true;
     moreMenu.setAttribute('role', 'menu');
 
-    moreMenu.appendChild(makeEl(doc, 'div', 'st-cp-live-menu-label', '直播间选项'));
+    moreMenu.appendChild(makeEl(doc, 'div', 'st-cp-live-menu-label', '直播画面与生图'));
 
-    const menuAiContinue = makeEl(doc, 'button', '', '刷新直播画面');
-    menuAiContinue.type = 'button';
-    menuAiContinue.dataset.act = 'ai_continue';
-    menuAiContinue.addEventListener('click', () => {
-      closeMoreMenu();
-      emit('onRefreshLiveRoom', { action: 'continue', deliveryMode: 'silent_refresh' });
+    const menuImgToggleBtn = makeEl(doc, 'button', 'st-cp-live-menu-toggle');
+    menuImgToggleBtn.type = 'button';
+    menuImgToggleBtn.setAttribute('role', 'menuitemcheckbox');
+    menuImgToggleBtn.setAttribute('aria-checked', 'false');
+    menuImgToggleBtn.dataset.act = 'toggle_live_img';
+    const menuToggleCopy = makeEl(doc, 'span', 'st-cp-live-menu-toggle__copy');
+    menuToggleCopy.appendChild(makeEl(doc, 'span', 'st-cp-live-menu-toggle__title', '续写同步生图'));
+    menuToggleCopy.appendChild(
+      makeEl(doc, 'span', 'st-cp-live-menu-toggle__sub', '同步开关直播预设生图与 CoT 条目')
+    );
+    const menuSwitch = makeEl(doc, 'span', 'st-cp-live-menu-switch');
+    menuSwitch.setAttribute('aria-hidden', 'true');
+    menuSwitch.appendChild(makeEl(doc, 'span', 'st-cp-live-menu-switch__knob'));
+    menuImgToggleBtn.appendChild(menuToggleCopy);
+    menuImgToggleBtn.appendChild(menuSwitch);
+    menuImgToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextEnabled = !Boolean(lastVm?.liveImageGenEnabled);
+      if (lastVm) {
+        lastVm = { ...lastVm, liveImageGenEnabled: nextEnabled };
+      }
+      syncImgGenToggleUI(nextEnabled);
+      emit('onToggleLiveImageGen', { enabled: nextEnabled });
     });
-    moreMenu.appendChild(menuAiContinue);
+    moreMenu.appendChild(menuImgToggleBtn);
 
-    const menuAmbientBtn = makeEl(doc, 'button', '', '氛围弹幕：开');
-    menuAmbientBtn.type = 'button';
-    menuAmbientBtn.dataset.act = 'ambient';
-    menuAmbientBtn.addEventListener('click', () => {
-      closeMoreMenu();
-      const nextAmbient = !(lastState && lastState.ambientOn);
-      emit('onSetLiveStatus', { ambientOn: nextAmbient });
-    });
-    moreMenu.appendChild(menuAmbientBtn);
+    moreMenu.appendChild(makeEl(doc, 'div', 'st-cp-live-menu-sep'));
 
-    const menuRankBtn = makeEl(doc, 'button', '', '查看本场贡献榜');
-    menuRankBtn.type = 'button';
-    menuRankBtn.dataset.act = 'rank';
-    menuRankBtn.addEventListener('click', () => {
+    const menuGenFrameBtn = makeEl(doc, 'button', 'st-cp-live-menu-btn', '立即生成当前画面');
+    menuGenFrameBtn.type = 'button';
+    menuGenFrameBtn.setAttribute('role', 'menuitem');
+    menuGenFrameBtn.dataset.act = 'gen_live_frame';
+    menuGenFrameBtn.addEventListener('click', () => {
       closeMoreMenu();
-      openRankSheet();
+      const { activeRoom } = resolveActiveRoomContext(lastState, lastRawLive);
+      emit('onGenerateLiveFrame', {
+        roomId: activeRoom?.id || lastState?.activeRoomId || '',
+      });
     });
-    moreMenu.appendChild(menuRankBtn);
+    moreMenu.appendChild(menuGenFrameBtn);
+
+    const menuLightboxBtn = makeEl(doc, 'button', 'st-cp-live-menu-btn', '查看原图 / 改词重绘');
+    menuLightboxBtn.type = 'button';
+    menuLightboxBtn.setAttribute('role', 'menuitem');
+    menuLightboxBtn.dataset.act = 'open_lightbox';
+    menuLightboxBtn.hidden = true;
+    menuLightboxBtn.addEventListener('click', () => {
+      closeMoreMenu();
+      openCurrentFrameLightbox();
+    });
+    moreMenu.appendChild(menuLightboxBtn);
+
+    const menuPlanBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-live-menu-btn st-cp-live-menu-plan',
+      '相机直播画图方案 ›'
+    );
+    menuPlanBtn.type = 'button';
+    menuPlanBtn.setAttribute('role', 'menuitem');
+    menuPlanBtn.dataset.act = 'open_camera_plan';
+    menuPlanBtn.addEventListener('click', () => {
+      closeMoreMenu();
+      emit('onOpenCameraLivePlan');
+    });
+    moreMenu.appendChild(menuPlanBtn);
+
+    const menuClearSep = makeEl(doc, 'div', 'st-cp-live-menu-sep');
+    menuClearSep.hidden = true;
+    moreMenu.appendChild(menuClearSep);
+
+    const menuClearFrameBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-live-menu-btn is-danger',
+      '切回纯文字背景'
+    );
+    menuClearFrameBtn.type = 'button';
+    menuClearFrameBtn.setAttribute('role', 'menuitem');
+    menuClearFrameBtn.dataset.act = 'clear_live_frame';
+    menuClearFrameBtn.hidden = true;
+    menuClearFrameBtn.addEventListener('click', () => {
+      closeMoreMenu();
+      local.pureView = false;
+      local.sceneExpanded = false;
+      syncFrameOverlayUI();
+      const { activeRoom } = resolveActiveRoomContext(lastState, lastRawLive);
+      emit('onClearLiveFrame', {
+        roomId: activeRoom?.id || lastState?.activeRoomId || '',
+      });
+    });
+    moreMenu.appendChild(menuClearFrameBtn);
 
     roomView.appendChild(moreMenu);
 
@@ -1761,11 +2026,66 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const bottom = makeEl(doc, 'footer', 'st-cp-live-bottom');
 
     const modeRow = makeEl(doc, 'div', 'st-cp-live-mode-row');
+
+    const sceneExpandBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-live-mode-chip st-cp-live-expand-chip'
+    );
+    sceneExpandBtn.type = 'button';
+    sceneExpandBtn.hidden = true;
+    sceneExpandBtn.setAttribute('aria-pressed', 'false');
+    sceneExpandBtn.setAttribute('aria-label', '切换直播读文卡片高度');
+    const sceneExpandIcon = makeEl(doc, 'span', 'st-cp-live-chip-icon');
+    sceneExpandIcon.appendChild(createUiSvg(doc, 'expand'));
+    const sceneExpandLabel = makeEl(doc, 'span', '', '展开读文');
+    sceneExpandBtn.appendChild(sceneExpandIcon);
+    sceneExpandBtn.appendChild(sceneExpandLabel);
+    sceneExpandBtn.addEventListener('click', () => {
+      local.sceneExpanded = !local.sceneExpanded;
+      syncFrameOverlayUI(true);
+    });
+    modeRow.appendChild(sceneExpandBtn);
+
+    const pureViewChip = makeEl(
+      doc,
+      'button',
+      'st-cp-live-mode-chip st-cp-live-pure-chip'
+    );
+    pureViewChip.type = 'button';
+    pureViewChip.hidden = true;
+    pureViewChip.setAttribute('aria-pressed', 'false');
+    pureViewChip.setAttribute('aria-label', '切换纯享画面与文字显示');
+    pureViewChip.appendChild(createUiSvg(doc, 'eye'));
+    const pureViewLabel = makeEl(doc, 'span', '', '纯享画面');
+    pureViewChip.appendChild(pureViewLabel);
+    pureViewChip.addEventListener('click', () => {
+      local.pureView = !local.pureView;
+      syncFrameOverlayUI(true);
+    });
+    modeRow.appendChild(pureViewChip);
+
+    const inspectFrameChip = makeEl(
+      doc,
+      'button',
+      'st-cp-live-mode-chip st-cp-live-inspect-chip'
+    );
+    inspectFrameChip.type = 'button';
+    inspectFrameChip.hidden = true;
+    inspectFrameChip.setAttribute('aria-label', '查看原图或改词重绘');
+    inspectFrameChip.appendChild(createUiSvg(doc, 'image'));
+    inspectFrameChip.appendChild(makeEl(doc, 'span', '', '原图 / 重绘'));
+    inspectFrameChip.addEventListener('click', () => {
+      openCurrentFrameLightbox();
+    });
+    modeRow.appendChild(inspectFrameChip);
+
     const continueChip = makeEl(doc, 'button', 'st-cp-live-continue-chip');
     continueChip.type = 'button';
     continueChip.setAttribute('aria-label', '续写直播画面');
     continueChip.appendChild(createUiSvg(doc, 'sparkles'));
-    continueChip.appendChild(makeEl(doc, 'span', '', '续写画面'));
+    const continueChipLabel = makeEl(doc, 'span', '', '续写画面');
+    continueChip.appendChild(continueChipLabel);
     continueChip.addEventListener('click', () => {
       emit('onRefreshLiveRoom', { action: 'continue', deliveryMode: 'silent_refresh' });
     });
@@ -2061,6 +2381,9 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       lobbyError,
       lobbyGrid,
       roomView,
+      liveFrame,
+      liveFrameImg,
+      liveFrameScrim,
       backBtn,
       hostPill,
       scene,
@@ -2075,8 +2398,12 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refreshBtn,
       moreBtn,
       moreMenu,
-      menuAiContinue,
-      menuAmbientBtn,
+      menuImgToggleBtn,
+      menuGenFrameBtn,
+      menuLightboxBtn,
+      menuPlanBtn,
+      menuClearSep,
+      menuClearFrameBtn,
       closeBtn,
       titlePill,
       genPill,
@@ -2088,7 +2415,14 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       comboIcon,
       comboNum,
       fxStage,
+      sceneExpandBtn,
+      sceneExpandIcon,
+      sceneExpandLabel,
+      pureViewChip,
+      pureViewLabel,
+      inspectFrameChip,
       continueChip,
+      continueChipLabel,
       pendingGift,
       pgIcon,
       pgQty,
@@ -2152,8 +2486,37 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.editingHandle = false;
     local.handleDraft = '';
     local.ambientRunning = false;
+    local.pureView = false;
+    local.sceneExpanded = false;
+    local.renderedFrameUrl = '';
+    local.frameFadeTimer = null;
+
+    if (rootEl) {
+      rootEl.dataset.hasFrame = 'false';
+      rootEl.dataset.pureView = 'false';
+      rootEl.dataset.sceneExpanded = 'false';
+    }
 
     if (refs) {
+      refs.liveFrame.hidden = true;
+      refs.liveFrameImg.classList.remove('is-entering');
+      if (typeof refs.liveFrameImg.removeAttribute === 'function') {
+        refs.liveFrameImg.removeAttribute('src');
+      } else {
+        refs.liveFrameImg.src = '';
+      }
+      refs.pureViewChip.hidden = true;
+      refs.pureViewChip.classList.remove('is-active');
+      refs.inspectFrameChip.hidden = true;
+      refs.sceneExpandBtn.hidden = true;
+      refs.sceneExpandBtn.classList.remove('is-active');
+      refs.continueChip.classList.remove('has-img-on');
+      refs.continueChipLabel.textContent = '续写画面';
+      refs.menuImgToggleBtn.classList.remove('is-on');
+      refs.menuImgToggleBtn.setAttribute('aria-checked', 'false');
+      refs.menuLightboxBtn.hidden = true;
+      refs.menuClearSep.hidden = true;
+      refs.menuClearFrameBtn.hidden = true;
       refs.lobbyHandleBtn.hidden = false;
       refs.lobbyHandleForm.hidden = true;
       refs.lobbyBrand.hidden = false;
@@ -2195,6 +2558,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       : isObj(lastVm?.live)
         ? lastVm.live
         : {};
+    lastRawLive = rawLive;
     const live = normalizeLiveState(rawLive, str(lastVm?.charName));
     lastState = live;
 
@@ -2202,11 +2566,10 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const avatarChar = resolveStreamerAvatar(live, hostName);
     const isEnded = live.status === 'ended';
     const isGenerating = lastVm.isGenerating === true;
+    const liveFrameGenerating = Boolean(lastVm.liveFrameGenerating);
+    const liveImageGenEnabled = Boolean(lastVm.liveImageGenEnabled);
     const isLobby = live.viewMode !== 'room';
-    const activeRoom =
-      !isLobby && live.activeRoomId
-        ? live.rooms.find((r) => r.id === live.activeRoomId) || null
-        : null;
+    const { activeRoom, frameUrl, hasFrame } = resolveActiveRoomContext(live, rawLive);
 
     rootEl.dataset.liveStatus = live.status;
     rootEl.dataset.liveView = isLobby ? 'lobby' : 'room';
@@ -2214,6 +2577,8 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     if (local.lastRenderedRoomId !== live.activeRoomId) {
       local.lastRenderedRoomId = live.activeRoomId;
+      local.pureView = false;
+      local.sceneExpanded = false;
       clearRoomEphemeralOverlays();
     }
 
@@ -2246,7 +2611,7 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refs.lobbyError.hidden = true;
       refs.lobbyError.textContent = '';
     }
-    renderLobbyCards(doc, live);
+    renderLobbyCards(doc, live, rawLive);
 
     if (isLobby) {
       stopAmbientLoops();
@@ -2257,6 +2622,34 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       closeCloseConfirm();
       return rootEl;
     }
+
+    // Update full-bleed 9:16 Live Frame Layer without flickering on unchanged frameUrl
+    refs.liveFrame.hidden = !hasFrame;
+    if (frameUrl !== local.renderedFrameUrl) {
+      local.renderedFrameUrl = frameUrl;
+      cancelTimer(local.frameFadeTimer);
+      local.frameFadeTimer = null;
+      if (frameUrl) {
+        refs.liveFrameImg.classList.remove('is-entering');
+        refs.liveFrameImg.src = frameUrl;
+        void refs.liveFrameImg.offsetWidth;
+        refs.liveFrameImg.classList.add('is-entering');
+        local.frameFadeTimer = scheduleTimer(() => {
+          local.frameFadeTimer = null;
+          if (refs) refs.liveFrameImg.classList.remove('is-entering');
+        }, 620);
+      } else {
+        refs.liveFrameImg.classList.remove('is-entering');
+        if (typeof refs.liveFrameImg.removeAttribute === 'function') {
+          refs.liveFrameImg.removeAttribute('src');
+        } else {
+          refs.liveFrameImg.src = '';
+        }
+      }
+    }
+
+    syncFrameOverlayUI(hasFrame);
+    syncImgGenToggleUI(liveImageGenEnabled);
 
     refs.hostAvatar.textContent = avatarChar;
     refs.hostName.textContent = hostName;
@@ -2272,12 +2665,24 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
     refs.followBtn.setAttribute('aria-pressed', String(live.followed));
 
     refs.viewerCount.textContent = formatCount(Math.max(0, live.onlineCount + local.viewerDelta));
-    refs.menuAmbientBtn.textContent = `氛围弹幕：${live.ambientOn ? '开' : '关'}`;
     refs.refreshBtn.disabled = isGenerating;
     refs.refreshBtn.classList.toggle('is-spinning', isGenerating);
-    refs.menuAiContinue.disabled = isGenerating;
     refs.continueChip.disabled = isGenerating;
-    refs.genPill.hidden = !isGenerating;
+
+    const sceneCount = Array.isArray(live.scenes) ? live.scenes.length : 0;
+    refs.menuGenFrameBtn.disabled = isGenerating || liveFrameGenerating || sceneCount === 0;
+    refs.menuGenFrameBtn.textContent = hasFrame ? '重新生成当前画面' : '立即生成当前画面';
+    refs.menuLightboxBtn.hidden = !hasFrame;
+    refs.menuClearSep.hidden = !hasFrame;
+    refs.menuClearFrameBtn.hidden = !hasFrame;
+
+    const showGenPill = isGenerating || liveFrameGenerating;
+    refs.genPill.hidden = !showGenPill;
+    if (showGenPill) {
+      refs.genPill.textContent =
+        str(lastVm.generatingLabel).trim() ||
+        (liveFrameGenerating ? '画面显影中…' : '镜头推进中…');
+    }
 
     if (live.lastError) {
       refs.errorBar.hidden = false;

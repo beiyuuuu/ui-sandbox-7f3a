@@ -1974,6 +1974,7 @@ async function runSilentRedditUpdate({
     return;
   }
 
+  const startChatKey = getChatKey(context);
   runtimeState.isGenerating = true;
   runtimeState.generatingLabel = label;
   runtimeState.chatState.apps.forum.lastError = null;
@@ -2025,11 +2026,23 @@ async function runSilentRedditUpdate({
       tavernHelper: globalThis.TavernHelper,
     });
 
+    if (getChatKey(getHostContext()) !== startChatKey) return;
+
     const targetPostId = String(action?.postId || action?.post?.id || '').trim();
     const bindToTargetPost = Boolean(
       targetPostId && (action?.type === 'reply' || action?.type === 'create_post' || action?.type === 'open_post')
     );
     const forumState = runtimeState.chatState.apps.forum;
+    if (
+      bindToTargetPost
+      && targetPostId
+      && (
+        (Array.isArray(forumState.deletedPostIds) && forumState.deletedPostIds.includes(targetPostId))
+        || !forumState.posts.some((p) => p && p.id === targetPostId)
+      )
+    ) {
+      return;
+    }
     const extracted = extractRedditPayload(rawText, {
       cachedPosts: forumState.posts,
       targetPostId: targetPostId || forumState.activePostId,

@@ -171,6 +171,9 @@ const VALID_PRESET_OVERRIDE_SCOPES = new Set([
 const MAX_FORUM_POSTS = 60;
 const MAX_FORUM_COMMENTS_PER_POST = 120;
 const MAX_FORUM_COMMENT_ID_LENGTH = 64;
+const MAX_FORUM_POST_ID_LENGTH = 64;
+const MAX_FORUM_DELETED_POST_TOMBSTONES = 240;
+const MAX_FORUM_DELETED_COMMENT_TOMBSTONES = 600;
 
 let metadataSaveTimer = null;
 
@@ -905,14 +908,66 @@ function normalizeForumPost(raw, fallbackIdx = 0) {
   };
 }
 
+function normForumCommunityKey(community) {
+  const clean = clampString(community, 64, '');
+  if (!clean) return '';
+  return (/^r\//i.test(clean) ? clean : `r/${clean.replace(/^\/+/, '')}`).toLowerCase();
+}
+
+function normForumAuthorKey(author) {
+  return String(author || '').trim().replace(/^u\//i, '').toLowerCase();
+}
+
+function normForumOrigTextKey(text) {
+  const s = String(text || '').trim();
+  const idx = s.indexOf('⟡');
+  return (idx >= 0 ? s.slice(0, idx) : s).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function makeForumPostSigKey(community, author, title) {
+  const cKey = normForumCommunityKey(community);
+  const aKey = normForumAuthorKey(author);
+  const tKey = normForumOrigTextKey(title).slice(0, 180);
+  if (!tKey) return '';
+  return `${cKey}::${aKey}::${tKey}`;
+}
+
+function makeForumCommentSigKey(postId, author, body) {
+  const pid = clampString(postId, 64, '');
+  const aKey = normForumAuthorKey(author);
+  const bKey = normForumOrigTextKey(body).slice(0, 180);
+  if (!pid || !bKey) return '';
+  return `${pid}::${aKey}::${bKey}`;
+}
+
+function sanitizeForumTombstoneList(rawList, maxItems, maxItemLen = 260) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (let i = rawList.length - 1; i >= 0; i -= 1) {
+    const clean = clampString(rawList[i], maxItemLen, '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  out.reverse();
+  return out;
+}
+
 function normalizeForumState(raw) {
   const src = isPlainObject(raw) ? raw : {};
+  const deletedPostIds = sanitizeForumTombstoneList(src.deletedPostIds, MAX_FORUM_DELETED_POST_TOMBSTONES, 80);
+  const deletedPostSigs = sanitizeForumTombstoneList(src.deletedPostSigs, MAX_FORUM_DELETED_POST_TOMBSTONES, 260);
+  const deletedCommentIds = sanitizeForumTombstoneList(src.deletedCommentIds, MAX_FORUM_DELETED_COMMENT_TOMBSTONES, 180);
+  const deletedCommentSigs = sanitizeForumTombstoneList(src.deletedCommentSigs, MAX_FORUM_DELETED_COMMENT_TOMBSTONES, 260);
+  const deletedPostSet = new Set(deletedPostIds);
   const rawPosts = Array.isArray(src.posts) ? src.posts : [];
   const posts = [];
   const seenIds = new Set();
   for (let i = 0; i < rawPosts.length && posts.length < MAX_FORUM_POSTS; i += 1) {
     const p = normalizeForumPost(rawPosts[i], i);
-    if (!p || seenIds.has(p.id)) continue;
+    if (!p || seenIds.has(p.id) || deletedPostSet.has(p.id)) continue;
     seenIds.add(p.id);
     posts.push(p);
   }
@@ -929,6 +984,10 @@ function normalizeForumState(raw) {
     joinedCommunities,
     unreadCount: clampInt(src.unreadCount, 0, 99, 0),
     lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : null,
+    deletedPostIds,
+    deletedPostSigs,
+    deletedCommentIds,
+    deletedCommentSigs,
     posts,
   };
 }
@@ -3250,24 +3309,111 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
   const forum = next.apps.forum;
   let addedPosts = 0;
   let updatedDetailPosts = 0;
+  let touchedAnyLivePost = false;
 
-  // 1. Merge <reddit_home> feed posts
+  const deletedPostSet = new Set(forum.deletedPostIds || []);
+  const deletedPostSigSet = new Set(forum.deletedPostSigs || []);
+  const deletedCommentIdSet = new Set(forum.deletedCommentIds || []);
+  const deletedCommentSigSet = new Set(forum.deletedCommentSigs || []);
+  const usedOrDeletedPostIds = new Set([...forum.posts.map((p) => p.id), ...deletedPostSet]);
+  const batchPostIdRemap = new Map();
+
+  const allocateFreshForumPostId = (baseId, reservedBatchIds = null) => {
+    const cleanBase = clampString(baseId, MAX_FORUM_POST_ID_LENGTH, 'p') || 'p';
+    let suffix = 2;
+    let candidateId;
+    do {
+      const ending = `_${suffix}`;
+      candidateId = cleanBase.slice(0, MAX_FORUM_POST_ID_LENGTH - ending.length) + ending;
+      suffix += 1;
+    } while (
+      usedOrDeletedPostIds.has(candidateId)
+      || (reservedBatchIds && reservedBatchIds.has(candidateId))
+    );
+    usedOrDeletedPostIds.add(candidateId);
+    return candidateId;
+  };
+
+  const capForumPostsPreservingActive = (postsList, activeId) => {
+    if (postsList.length <= MAX_FORUM_POSTS) return postsList;
+    const sliced = postsList.slice(0, MAX_FORUM_POSTS);
+    if (activeId && !sliced.some((p) => p.id === activeId)) {
+      const activePost = postsList.find((p) => p.id === activeId);
+      if (activePost) {
+        sliced[sliced.length - 1] = activePost;
+      }
+    }
+    return sliced;
+  };
+
+  // 1. Merge <reddit_home> feed posts (NEVER overwrite an unrelated existing post just because LLM reused `p1`!)
   for (const home of homes) {
     const incomingList = Array.isArray(home?.posts) ? home.posts : [];
-    const freshOnes = [];
+    const normalizedBatch = [];
+    const reservedHomeIds = new Set();
     for (let i = 0; i < incomingList.length; i += 1) {
       const normalized = normalizeForumPost(incomingList[i], i);
       if (!normalized) continue;
-      const existing = forum.posts.find((p) => p.id === normalized.id);
+      normalizedBatch.push(normalized);
+      reservedHomeIds.add(normalized.id);
+    }
+
+    const freshOnes = [];
+    for (const normalized of normalizedBatch) {
+      const origId = normalized.id;
+      const incomingSig = makeForumPostSigKey(normalized.community, normalized.author, normalized.title);
+      if (incomingSig && deletedPostSigSet.has(incomingSig)) {
+        continue;
+      }
+
+      const incomingOrigTitle = normForumOrigTextKey(normalized.title);
+      const idMatch = !deletedPostSet.has(origId)
+        ? forum.posts.find(
+            (p) => p.id === origId && incomingOrigTitle && normForumOrigTextKey(p.title) === incomingOrigTitle
+          )
+        : null;
+      const sigMatch = !idMatch && incomingOrigTitle
+        ? forum.posts.find(
+            (p) =>
+              normForumCommunityKey(p.community) === normForumCommunityKey(normalized.community)
+              && normForumAuthorKey(p.author) === normForumAuthorKey(normalized.author)
+              && normForumOrigTextKey(p.title) === incomingOrigTitle
+          )
+        : null;
+      const existing = idMatch || sigMatch;
+
       if (existing) {
-        existing.community = normalized.community || existing.community;
-        existing.author = normalized.author || existing.author;
-        existing.time = normalized.time || existing.time;
-        existing.votes = normalized.votes || existing.votes;
-        existing.commentCount = normalized.commentCount || existing.commentCount;
-        existing.title = normalized.title || existing.title;
-        if (normalized.body) existing.body = normalized.body;
+        batchPostIdRemap.set(origId, existing.id);
+        if (normalized.time) existing.time = normalized.time;
+        if (normalized.votes && normalized.votes !== '0' && existing.voteDir === 0) {
+          existing.votes = normalized.votes;
+        }
+        if (/^\d+$/.test(String(existing.commentCount || '')) && /^\d+$/.test(String(normalized.commentCount || ''))) {
+          existing.commentCount = String(
+            Math.max(Number(existing.commentCount), Number(normalized.commentCount), existing.comments.length)
+          );
+        } else if (!existing.commentCount && normalized.commentCount) {
+          existing.commentCount = normalized.commentCount;
+        }
+        if (
+          normalized.title
+          && normalized.title.includes('⟡')
+          && !existing.title.includes('⟡')
+          && normForumOrigTextKey(normalized.title) === normForumOrigTextKey(existing.title)
+        ) {
+          existing.title = normalized.title;
+        }
+        if (!existing.body && normalized.body) {
+          existing.body = normalized.body;
+        }
+        touchedAnyLivePost = true;
       } else {
+        if (usedOrDeletedPostIds.has(origId)) {
+          normalized.id = allocateFreshForumPostId(origId, reservedHomeIds);
+        } else {
+          usedOrDeletedPostIds.add(origId);
+        }
+        batchPostIdRemap.set(origId, normalized.id);
         if (options.ensureJoinedOnFollowing && forum.joinedCommunities.length > 0) {
           const matchedJoined = forum.joinedCommunities.find(
             (jc) => jc.toLowerCase() === normalized.community.toLowerCase()
@@ -3280,74 +3426,133 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
         }
         freshOnes.push(normalized);
         addedPosts += 1;
+        touchedAnyLivePost = true;
       }
     }
     if (freshOnes.length > 0) {
-      forum.posts = [...freshOnes, ...forum.posts].slice(0, MAX_FORUM_POSTS);
+      forum.posts = capForumPostsPreservingActive([...freshOnes, ...forum.posts], forum.activePostId);
     }
   }
 
-  const normForumAuthorKey = (a) => String(a || '').trim().replace(/^u\//i, '').toLowerCase();
-  const normForumBodyKey = (b) => {
-    const s = String(b || '').trim();
-    const idx = s.indexOf('⟡');
-    return (idx >= 0 ? s.slice(0, idx) : s).replace(/\s+/g, ' ').trim().toLowerCase();
-  };
-
-  // 2. Incrementally merge <reddit_post> detail posts & comment trees (never wipe existing comments or truncate body!)
+  // 2. Incrementally merge <reddit_post> detail posts & comment trees (never wipe existing comments, mutate titles, or resurrect deleted posts/comments!)
   for (let i = 0; i < detailPosts.length; i += 1) {
     const rawDetail = isPlainObject(detailPosts[i]) ? detailPosts[i] : null;
     if (!rawDetail) continue;
 
     const rawId = clampString(rawDetail.id, 64, '');
     const explicitBoundId = clampString(rawDetail.boundTargetPostId, 64, '');
-    const fallbackTargetId = clampString(options.targetPostId || forum.activePostId || '', 64, '');
+    const explicitOptionTargetId = clampString(options.targetPostId || '', 64, '');
+    const fallbackTargetId = clampString(explicitOptionTargetId || forum.activePostId || '', 64, '');
+
+    // In-flight guard: if this update was explicitly bound to a post that the user deleted while generation was running, drop it cleanly.
+    if (options.bindToTargetPost && explicitOptionTargetId) {
+      if (deletedPostSet.has(explicitOptionTargetId) || !forum.posts.some((p) => p.id === explicitOptionTargetId)) {
+        continue;
+      }
+    }
+    if (explicitBoundId && (deletedPostSet.has(explicitBoundId) || !forum.posts.some((p) => p.id === explicitBoundId))) {
+      continue;
+    }
+
+    const incomingComments = Array.isArray(rawDetail.comments) ? rawDetail.comments : [];
+    const incomingIds = new Set(incomingComments.map((c) => c?.id).filter(Boolean));
+    const externalParentRefs = incomingComments
+      .map((c) => clampString(c?.parent || c?.orphanParent || '', 64, ''))
+      .filter((pid) => Boolean(pid && pid !== '-' && !incomingIds.has(pid)));
+
+    if (!options.bindToTargetPost && rawDetail.isIncrementalPatch && !explicitBoundId) {
+      if (rawId && deletedPostSet.has(rawId)) {
+        continue;
+      }
+      if (externalParentRefs.length > 0 && externalParentRefs.every((pid) => deletedCommentIdSet.has(pid))) {
+        continue;
+      }
+    }
+
+    if (!rawDetail.isIncrementalPatch && rawDetail.title) {
+      const detailSig = makeForumPostSigKey(rawDetail.community, rawDetail.author, rawDetail.title);
+      if (detailSig && deletedPostSigSet.has(detailSig)) {
+        continue;
+      }
+    }
+
+    const doesPostMatchIncomingDetail = (candidatePost) => {
+      if (!candidatePost) return false;
+      if (rawDetail.isIncrementalPatch) return true;
+      const targetCommentIds = new Set(
+        (Array.isArray(candidatePost.comments) ? candidatePost.comments : []).map((c) => c?.id).filter(Boolean)
+      );
+      const refsExistingComment = incomingComments.some((c) => {
+        const pid = clampString(c?.parent || '', 64, '');
+        return Boolean(pid && pid !== '-' && targetCommentIds.has(pid) && !incomingIds.has(pid));
+      });
+      if (refsExistingComment) return true;
+      const detailOrigTitle = normForumOrigTextKey(rawDetail.title);
+      const candOrigTitle = normForumOrigTextKey(candidatePost.title);
+      if (detailOrigTitle && candOrigTitle && detailOrigTitle === candOrigTitle) return true;
+      const isPlayerOwned = String(candidatePost.id || '').startsWith('fp_');
+      const hasNoNpcComments = isPlayerOwned && !(candidatePost.comments || []).some(
+        (c) => !String(c?.id || '').startsWith('fc_')
+      );
+      const sameComm = !rawDetail.community || !candidatePost.community
+        || normForumCommunityKey(rawDetail.community) === normForumCommunityKey(candidatePost.community);
+      if (isPlayerOwned && hasNoNpcComments && sameComm) return true;
+      return false;
+    };
 
     let existingIdx = -1;
-    if (explicitBoundId) {
-      existingIdx = forum.posts.findIndex((p) => p.id === explicitBoundId);
-    }
-    if (existingIdx < 0 && options.bindToTargetPost && fallbackTargetId && detailPosts.length === 1) {
+    if (options.bindToTargetPost && fallbackTargetId && detailPosts.length === 1) {
       existingIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
     }
-    if (existingIdx < 0 && rawId) {
-      existingIdx = forum.posts.findIndex((p) => p.id === rawId);
+    if (existingIdx < 0 && explicitBoundId) {
+      existingIdx = forum.posts.findIndex((p) => p.id === explicitBoundId);
     }
-    if (existingIdx < 0 && fallbackTargetId && detailPosts.length === 1) {
+    if (existingIdx < 0 && rawId && batchPostIdRemap.has(rawId)) {
+      const remappedId = batchPostIdRemap.get(rawId);
+      const remappedIdx = forum.posts.findIndex((p) => p.id === remappedId);
+      if (remappedIdx >= 0 && doesPostMatchIncomingDetail(forum.posts[remappedIdx])) {
+        existingIdx = remappedIdx;
+      }
+    }
+    if (existingIdx < 0 && externalParentRefs.length > 0) {
+      const ownerIdx = forum.posts.findIndex((p) => {
+        const cIds = new Set((Array.isArray(p.comments) ? p.comments : []).map((c) => c?.id).filter(Boolean));
+        return externalParentRefs.some((pid) => cIds.has(pid));
+      });
+      if (ownerIdx >= 0) {
+        existingIdx = ownerIdx;
+      }
+    }
+    if (existingIdx < 0 && rawId && !deletedPostSet.has(rawId)) {
+      const candidateIdx = forum.posts.findIndex((p) => p.id === rawId);
+      if (candidateIdx >= 0 && doesPostMatchIncomingDetail(forum.posts[candidateIdx])) {
+        existingIdx = candidateIdx;
+      }
+    }
+    if (existingIdx < 0 && !rawDetail.isIncrementalPatch && rawDetail.title) {
+      const detailOrigTitle = normForumOrigTextKey(rawDetail.title);
+      if (detailOrigTitle) {
+        const sigIdx = forum.posts.findIndex(
+          (p) =>
+            normForumCommunityKey(p.community) === normForumCommunityKey(rawDetail.community)
+            && normForumAuthorKey(p.author) === normForumAuthorKey(rawDetail.author)
+            && normForumOrigTextKey(p.title) === detailOrigTitle
+        );
+        if (sigIdx >= 0) {
+          existingIdx = sigIdx;
+        }
+      }
+    }
+    if (existingIdx < 0 && fallbackTargetId && detailPosts.length === 1 && !deletedPostSet.has(fallbackTargetId)) {
       const candidateIdx = forum.posts.findIndex((p) => p.id === fallbackTargetId);
       if (candidateIdx >= 0) {
         const candidatePost = forum.posts[candidateIdx];
-        let shouldBind = Boolean(
+        const shouldBind = Boolean(
           !rawId
           || rawDetail.isIncrementalPatch
           || options.bindToTargetPost
-          || (rawDetail.boundTargetPostId && rawDetail.boundTargetPostId === fallbackTargetId)
+          || doesPostMatchIncomingDetail(candidatePost)
         );
-        if (!shouldBind && rawId) {
-          const targetCommentIds = new Set(
-            (Array.isArray(candidatePost.comments) ? candidatePost.comments : []).map((c) => c.id)
-          );
-          const incomingComments = Array.isArray(rawDetail.comments) ? rawDetail.comments : [];
-          const incomingIds = new Set(incomingComments.map((c) => c?.id).filter(Boolean));
-          const refsExistingComment = incomingComments.some(
-            (c) => c?.parent && targetCommentIds.has(c.parent) && !incomingIds.has(c.parent)
-          );
-          const isPlayerOwned = String(candidatePost.id || '').startsWith('fp_');
-          const normTitle = (t) => {
-            const s = String(t || '').trim();
-            const idx = s.indexOf('⟡');
-            return (idx >= 0 ? s.slice(0, idx) : s).replace(/\s+/g, ' ').trim().toLowerCase();
-          };
-          const sameTitle = Boolean(
-            rawDetail.title && candidatePost.title && normTitle(rawDetail.title) === normTitle(candidatePost.title)
-          );
-          const hasNoNpcComments = isPlayerOwned && !(candidatePost.comments || []).some(
-            (c) => !String(c?.id || '').startsWith('fc_')
-          );
-          if (refsExistingComment || (isPlayerOwned && (sameTitle || hasNoNpcComments))) {
-            shouldBind = true;
-          }
-        }
         if (shouldBind) {
           existingIdx = candidateIdx;
         }
@@ -3357,46 +3562,81 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
     if (existingIdx >= 0) {
       const existing = forum.posts[existingIdx];
       const isPlayerOwnedPost = String(existing.id || '').startsWith('fp_');
+      const incomingMatchesExistingTitle = Boolean(
+        !rawDetail.title
+        || !existing.title
+        || normForumOrigTextKey(rawDetail.title) === normForumOrigTextKey(existing.title)
+      );
 
+      // Lock existing post identity (community / author / title) so a misaligned `P|p1|...` header
+      // during a comment refresh can NEVER mutate the post into a different topic!
       if (!rawDetail.isIncrementalPatch && !isPlayerOwnedPost) {
-        if (rawDetail.community) {
+        if (!existing.community && rawDetail.community) {
           const rc = clampString(rawDetail.community, 64, '');
           if (rc) existing.community = /^r\//i.test(rc) ? rc : `r/${rc.replace(/^\/+/, '')}`;
         }
-        if (rawDetail.author) existing.author = clampString(rawDetail.author, 48, existing.author);
-        if (rawDetail.time) existing.time = clampString(rawDetail.time, 32, existing.time);
-        if (rawDetail.votes && String(rawDetail.votes) !== '0') {
+        if ((!existing.author || existing.author === 'u/anonymous') && rawDetail.author) {
+          existing.author = clampString(rawDetail.author, 48, existing.author);
+        }
+        if (rawDetail.time && incomingMatchesExistingTitle) {
+          existing.time = clampString(rawDetail.time, 32, existing.time);
+        }
+        if (rawDetail.votes && String(rawDetail.votes) !== '0' && existing.voteDir === 0 && incomingMatchesExistingTitle) {
           existing.votes = clampString(String(rawDetail.votes), 24, existing.votes);
         }
-        if (rawDetail.title && rawDetail.title.length >= existing.title.length) {
-          existing.title = clampString(rawDetail.title, 400, existing.title);
+        if (rawDetail.title) {
+          if (!existing.title) {
+            existing.title = clampString(rawDetail.title, 400, existing.title);
+          } else if (
+            incomingMatchesExistingTitle
+            && rawDetail.title.includes('⟡')
+            && !existing.title.includes('⟡')
+          ) {
+            existing.title = clampString(rawDetail.title, 400, existing.title);
+          }
         }
       } else if (isPlayerOwnedPost && rawDetail.votes && String(rawDetail.votes) !== '0' && String(rawDetail.votes) !== '1') {
         existing.votes = clampString(String(rawDetail.votes), 24, existing.votes);
       }
 
       const incomingBody = clampString(rawDetail.body, 4000, '');
-      if (incomingBody) {
+      if (incomingBody && incomingMatchesExistingTitle) {
         if (!existing.body) {
           existing.body = incomingBody;
-        } else if (!isPlayerOwnedPost && incomingBody.length > existing.body.length) {
+        } else if (!isPlayerOwnedPost && !existing.commentsLoaded && incomingBody.length > existing.body.length) {
+          existing.body = incomingBody;
+        } else if (
+          !isPlayerOwnedPost
+          && normForumOrigTextKey(incomingBody) === normForumOrigTextKey(existing.body)
+          && incomingBody.includes('⟡')
+          && !existing.body.includes('⟡')
+        ) {
           existing.body = incomingBody;
         }
       }
 
+      const isCommentIdTombstonedForPost = (cid) => Boolean(
+        cid && (deletedCommentIdSet.has(`${existing.id}::${cid}`) || deletedCommentIdSet.has(cid))
+      );
+      const isEchoOfDeletedComment = (origCid, author, body) => {
+        if (String(origCid || '').startsWith('fc_') && isCommentIdTombstonedForPost(origCid)) {
+          return true;
+        }
+        const sig = makeForumCommentSigKey(existing.id, author, body);
+        return Boolean(sig && deletedCommentSigSet.has(sig));
+      };
+
       // Incrementally merge incoming comments into `existing.comments`:
-      // - Topological parent-first resolution ensures out-of-order batches (child reply emitted BEFORE
-      //   its in-batch parent comment) resolve the parent's re-keyed/deduplicated ID FIRST, so replies
-      //   never attach under an unrelated old comment when IDs collide.
-      // - Same-author new comments reusing an old generic ID (e.g. `c1`) NEVER overwrite or drop the
-      //   old comment; only genuine echoes (same author + same original body + matching resolved parent,
-      //   or echoed player `fc_` comment) deduplicate in-place.
+      // - Topological parent-first resolution ensures out-of-order batches resolve parent IDs first.
+      // - Deleted comments and in-flight replies targeting deleted comments are cascade-dropped so they
+      //   never resurrect or fall back as out-of-context top-level orphans.
+      // - Brand-new comments reusing a previously deleted generic ID (`c1`) get a fresh collision-free ID.
       const incomingRawComments = Array.isArray(rawDetail.comments) ? rawDetail.comments : [];
       const mergedComments = [...existing.comments];
       const existingById = new Map(mergedComments.map((c) => [c.id, c]));
       const existingByAuthorBody = new Map();
       const registerCommentSig = (c) => {
-        const key = `${normForumAuthorKey(c.author)}::${normForumBodyKey(c.body)}`;
+        const key = `${normForumAuthorKey(c.author)}::${normForumOrigTextKey(c.body)}`;
         const bucket = existingByAuthorBody.get(key);
         if (bucket) {
           bucket.push(c);
@@ -3408,7 +3648,7 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
         registerCommentSig(c);
       }
       const findEchoMatch = (author, resolvedParent, body) => {
-        const key = `${normForumAuthorKey(author)}::${normForumBodyKey(body)}`;
+        const key = `${normForumAuthorKey(author)}::${normForumOrigTextKey(body)}`;
         const bucket = existingByAuthorBody.get(key);
         if (!bucket || bucket.length === 0) return null;
         const targetParent = resolvedParent || null;
@@ -3424,13 +3664,17 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
       const staged = [];
       const incomingByOrigId = new Map();
       for (let ci = 0; ci < incomingRawComments.length; ci += 1) {
-        const normC = normalizeForumComment(incomingRawComments[ci], mergedComments.length + ci);
+        const rawRow = incomingRawComments[ci];
+        const normC = normalizeForumComment(rawRow, mergedComments.length + ci);
         if (!normC) continue;
+        const rawOrigParent = clampString(rawRow?.orphanParent || rawRow?.parent || '', 64, '');
         const item = {
           origId: normC.id,
           rawParent: normC.parent || null,
+          origParentRef: rawOrigParent && rawOrigParent !== '-' ? rawOrigParent : null,
           comment: normC,
           isEcho: false,
+          isDroppedDeleted: false,
         };
         staged.push(item);
         if (!incomingByOrigId.has(item.origId)) {
@@ -3440,6 +3684,15 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
 
       const reservedBatchOrigIds = new Set(incomingByOrigId.keys());
       const allocatedIds = new Set(existingById.keys());
+      const postDeletedPrefix = `${existing.id}::`;
+      for (const tombKey of deletedCommentIdSet) {
+        if (tombKey.startsWith(postDeletedPrefix)) {
+          const oldCid = tombKey.slice(postDeletedPrefix.length);
+          if (oldCid) allocatedIds.add(oldCid);
+        } else if (tombKey.startsWith('fc_')) {
+          allocatedIds.add(tombKey);
+        }
+      }
       const batchIdAlias = new Map();
       const itemState = new Map(); // 0 = unvisited, 1 = visiting, 2 = resolved
 
@@ -3470,11 +3723,38 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
         }
         itemState.set(item, 1);
 
+        const normC = item.comment;
+        const origIncomingId = item.origId;
+
+        if (isEchoOfDeletedComment(origIncomingId, normC.author, normC.body)) {
+          item.isDroppedDeleted = true;
+          itemState.set(item, 2);
+          return;
+        }
+
+        // If this comment's original parent was NOT defined in this incoming batch and NOT live in `existing`,
+        // check whether that external parent was explicitly deleted by the user (in-flight reply to deleted comment).
+        if (
+          item.origParentRef
+          && !incomingByOrigId.has(item.origParentRef)
+          && !existingById.has(item.origParentRef)
+          && isCommentIdTombstonedForPost(item.origParentRef)
+        ) {
+          item.isDroppedDeleted = true;
+          itemState.set(item, 2);
+          return;
+        }
+
         let resolvedParent = item.rawParent;
         if (resolvedParent && incomingByOrigId.has(resolvedParent)) {
           const parentItem = incomingByOrigId.get(resolvedParent);
           if (parentItem && parentItem !== item && (itemState.get(parentItem) || 0) !== 1) {
             resolveStagedItem(parentItem);
+            if (parentItem.isDroppedDeleted) {
+              item.isDroppedDeleted = true;
+              itemState.set(item, 2);
+              return;
+            }
             if (batchIdAlias.has(resolvedParent)) {
               resolvedParent = batchIdAlias.get(resolvedParent);
             }
@@ -3485,8 +3765,6 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
           resolvedParent = batchIdAlias.get(resolvedParent);
         }
 
-        const normC = item.comment;
-        const origIncomingId = item.origId;
         if (resolvedParent && !incomingByOrigId.has(resolvedParent) && !batchIdAlias.has(resolvedParent) && !existingById.has(resolvedParent)) {
           resolvedParent = null;
         }
@@ -3496,7 +3774,7 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
         const sigMatch = findEchoMatch(normC.author, normC.parent, normC.body);
         if (sigMatch) {
           setCanonicalBatchAlias(item, sigMatch.id);
-          if (normC.votes && normC.votes !== '0' && normC.votes !== '1') {
+          if (normC.votes && normC.votes !== '0' && normC.votes !== '1' && (sigMatch.voteDir || 0) === 0) {
             sigMatch.votes = normC.votes;
           }
           if (normC.body.length > sigMatch.body.length && normC.body.includes('⟡') && !sigMatch.body.includes('⟡')) {
@@ -3507,7 +3785,7 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
           return;
         }
 
-        // 2) New comment: NEVER overwrite an existing comment (even if by the same author!).
+        // 2) New comment: NEVER overwrite an existing or tombstoned comment ID!
         if (allocatedIds.has(origIncomingId)) {
           const freshId = allocateCollisionFreeId(origIncomingId);
           normC.id = freshId;
@@ -3529,38 +3807,53 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
 
       let newlyAppendedCount = 0;
       for (const item of staged) {
-        if (item.isEcho) continue;
+        if (item.isEcho || item.isDroppedDeleted) continue;
         mergedComments.push(item.comment);
         newlyAppendedCount += 1;
       }
 
+      const keptAnyDetailChange = newlyAppendedCount > 0 || !existing.commentsLoaded || staged.some((it) => it.isEcho);
       existing.comments = mergedComments.slice(-MAX_FORUM_COMMENTS_PER_POST);
       existing.commentsLoaded = true;
 
-      const prevNumCount = /^\d+$/.test(String(existing.commentCount || ''))
-        ? Number(existing.commentCount)
-        : 0;
-      const incomingNumCount = /^\d+$/.test(String(rawDetail.commentCount || ''))
-        ? Number(rawDetail.commentCount)
-        : 0;
-      if (prevNumCount > 0 || incomingNumCount > 0 || !existing.commentCount) {
-        existing.commentCount = String(
-          Math.max(prevNumCount + newlyAppendedCount, incomingNumCount, existing.comments.length)
-        );
-      } else if (rawDetail.commentCount) {
-        existing.commentCount = clampString(String(rawDetail.commentCount), 24, existing.commentCount);
-      }
+      if (keptAnyDetailChange) {
+        const prevNumCount = /^\d+$/.test(String(existing.commentCount || ''))
+          ? Number(existing.commentCount)
+          : 0;
+        const incomingNumCount = incomingMatchesExistingTitle && /^\d+$/.test(String(rawDetail.commentCount || ''))
+          ? Number(rawDetail.commentCount)
+          : 0;
+        if (prevNumCount > 0 || incomingNumCount > 0 || !existing.commentCount) {
+          existing.commentCount = String(
+            Math.max(prevNumCount + newlyAppendedCount, incomingNumCount, existing.comments.length)
+          );
+        } else if (rawDetail.commentCount && incomingMatchesExistingTitle) {
+          existing.commentCount = clampString(String(rawDetail.commentCount), 24, existing.commentCount);
+        }
 
-      updatedDetailPosts += 1;
-      if (options.selectDetailPost) {
-        forum.activePostId = existing.id;
+        updatedDetailPosts += 1;
+        touchedAnyLivePost = true;
+        if (options.selectDetailPost) {
+          forum.activePostId = existing.id;
+        }
       }
     } else {
+      // Never synthesize a headless `"Untitled"` post from an orphan comment-only block
+      if (rawDetail.isIncrementalPatch || !clampString(rawDetail.title, 400, '')) {
+        continue;
+      }
       const normalized = normalizeForumPost({ ...rawDetail, commentsLoaded: true }, i);
       if (!normalized) continue;
-      forum.posts = [normalized, ...forum.posts].slice(0, MAX_FORUM_POSTS);
+      if (usedOrDeletedPostIds.has(normalized.id)) {
+        normalized.id = allocateFreshForumPostId(normalized.id);
+      } else {
+        usedOrDeletedPostIds.add(normalized.id);
+      }
+      const nextActiveId = options.selectDetailPost ? normalized.id : forum.activePostId;
+      forum.posts = capForumPostsPreservingActive([normalized, ...forum.posts], nextActiveId);
       addedPosts += 1;
       updatedDetailPosts += 1;
+      touchedAnyLivePost = true;
       if (options.selectDetailPost) {
         forum.activePostId = normalized.id;
       }
@@ -3568,7 +3861,7 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
   }
 
   forum.lastError = null;
-  if (!(options.isOpen && options.activeScreen === 'forum')) {
+  if ((addedPosts > 0 || updatedDetailPosts > 0) && !(options.isOpen && options.activeScreen === 'forum')) {
     const unreadDelta = addedPosts > 0 ? addedPosts : (updatedDetailPosts > 0 ? 1 : 0);
     forum.unreadCount = Math.min(99, (forum.unreadCount || 0) + unreadDelta);
   }
@@ -3582,7 +3875,7 @@ export function mergeRedditUpdate(chatState, parsedPayload, fingerprint = '', op
 
   return {
     state: next,
-    applied: true,
+    applied: touchedAnyLivePost,
     addedPosts,
     updatedDetailPosts,
   };
@@ -3699,6 +3992,10 @@ export function appendPlayerForumPost(
     comments: [],
   };
 
+  const playerPostSig = makeForumPostSigKey(post.community, post.author, post.title);
+  if (playerPostSig && Array.isArray(next.apps.forum.deletedPostSigs)) {
+    next.apps.forum.deletedPostSigs = next.apps.forum.deletedPostSigs.filter((s) => s !== playerPostSig);
+  }
   next.apps.forum.posts = [post, ...next.apps.forum.posts].slice(0, MAX_FORUM_POSTS);
   next.apps.forum.activePostId = post.id;
   if (!next.apps.forum.joinedCommunities.includes(cleanCommunity)) {
@@ -3763,11 +4060,51 @@ export function deleteForumPost(chatState, { postId = '' } = {}) {
   const next = normalizeChatState(chatState);
   const cleanId = clampString(postId, 80, '');
   if (!cleanId) return { state: next, deleted: false, deletedId: '' };
-  const before = next.apps.forum.posts.length;
-  next.apps.forum.posts = next.apps.forum.posts.filter((p) => p.id !== cleanId);
-  const deleted = next.apps.forum.posts.length < before;
-  if (deleted && next.apps.forum.activePostId === cleanId) {
-    next.apps.forum.activePostId = '';
+  const forum = next.apps.forum;
+  const target = forum.posts.find((p) => p.id === cleanId) || null;
+  const before = forum.posts.length;
+  forum.posts = forum.posts.filter((p) => p.id !== cleanId);
+  const deleted = forum.posts.length < before;
+  if (deleted) {
+    if (forum.activePostId === cleanId) {
+      forum.activePostId = '';
+    }
+    forum.deletedPostIds = sanitizeForumTombstoneList(
+      [...(forum.deletedPostIds || []), cleanId],
+      MAX_FORUM_DELETED_POST_TOMBSTONES,
+      80
+    );
+    const postSig = target ? makeForumPostSigKey(target.community, target.author, target.title) : '';
+    if (postSig) {
+      forum.deletedPostSigs = sanitizeForumTombstoneList(
+        [...(forum.deletedPostSigs || []), postSig],
+        MAX_FORUM_DELETED_POST_TOMBSTONES,
+        260
+      );
+    }
+    const extraCommentIds = [];
+    const extraCommentSigs = [];
+    for (const c of (Array.isArray(target?.comments) ? target.comments : [])) {
+      if (!c?.id) continue;
+      extraCommentIds.push(`${cleanId}::${c.id}`);
+      if (String(c.id).startsWith('fc_')) extraCommentIds.push(c.id);
+      const sig = makeForumCommentSigKey(cleanId, c.author, c.body);
+      if (sig) extraCommentSigs.push(sig);
+    }
+    if (extraCommentIds.length > 0) {
+      forum.deletedCommentIds = sanitizeForumTombstoneList(
+        [...(forum.deletedCommentIds || []), ...extraCommentIds],
+        MAX_FORUM_DELETED_COMMENT_TOMBSTONES,
+        180
+      );
+    }
+    if (extraCommentSigs.length > 0) {
+      forum.deletedCommentSigs = sanitizeForumTombstoneList(
+        [...(forum.deletedCommentSigs || []), ...extraCommentSigs],
+        MAX_FORUM_DELETED_COMMENT_TOMBSTONES,
+        260
+      );
+    }
   }
   return { state: next, deleted, deletedId: deleted ? cleanId : '' };
 }
@@ -3777,11 +4114,12 @@ export function deleteForumComment(chatState, { postId = '', commentId = '' } = 
   const cleanPostId = clampString(postId, 80, '');
   const cleanCommentId = clampString(commentId, 80, '');
   if (!cleanPostId || !cleanCommentId) {
-    return { state: next, deleted: false, removedCount: 0 };
+    return { state: next, deleted: false, removedCount: 0, removedIds: [] };
   }
-  const post = next.apps.forum.posts.find((p) => p.id === cleanPostId);
+  const forum = next.apps.forum;
+  const post = forum.posts.find((p) => p.id === cleanPostId);
   if (!post || !Array.isArray(post.comments) || !post.comments.some((c) => c.id === cleanCommentId)) {
-    return { state: next, deleted: false, removedCount: 0 };
+    return { state: next, deleted: false, removedCount: 0, removedIds: [] };
   }
   const removedIds = new Set([cleanCommentId]);
   let changed = true;
@@ -3794,15 +4132,43 @@ export function deleteForumComment(chatState, { postId = '', commentId = '' } = 
       }
     }
   }
+  const removedComments = post.comments.filter((c) => c && removedIds.has(c.id));
   const before = post.comments.length;
   post.comments = post.comments.filter((c) => !removedIds.has(c.id));
   const removedCount = before - post.comments.length;
-  if (removedCount > 0 && /^\d+$/.test(String(post.commentCount || ''))) {
-    post.commentCount = String(
-      Math.max(post.comments.length, Math.max(0, Number(post.commentCount) - removedCount))
+  if (removedCount > 0) {
+    if (/^\d+$/.test(String(post.commentCount || ''))) {
+      post.commentCount = String(
+        Math.max(post.comments.length, Math.max(0, Number(post.commentCount) - removedCount))
+      );
+    }
+    const extraCommentIds = [];
+    const extraCommentSigs = [];
+    for (const c of removedComments) {
+      extraCommentIds.push(`${cleanPostId}::${c.id}`);
+      if (String(c.id).startsWith('fc_')) extraCommentIds.push(c.id);
+      const sig = makeForumCommentSigKey(cleanPostId, c.author, c.body);
+      if (sig) extraCommentSigs.push(sig);
+    }
+    forum.deletedCommentIds = sanitizeForumTombstoneList(
+      [...(forum.deletedCommentIds || []), ...extraCommentIds],
+      MAX_FORUM_DELETED_COMMENT_TOMBSTONES,
+      180
     );
+    if (extraCommentSigs.length > 0) {
+      forum.deletedCommentSigs = sanitizeForumTombstoneList(
+        [...(forum.deletedCommentSigs || []), ...extraCommentSigs],
+        MAX_FORUM_DELETED_COMMENT_TOMBSTONES,
+        260
+      );
+    }
   }
-  return { state: next, deleted: removedCount > 0, removedCount };
+  return {
+    state: next,
+    deleted: removedCount > 0,
+    removedCount,
+    removedIds: [...removedIds],
+  };
 }
 
 export function clearForumUnread(chatState) {
@@ -4675,6 +5041,10 @@ export function clearPhoneChatData(chatState, { keepDesktop = true } = {}) {
   fresh.apps.forum.posts = [];
   fresh.apps.forum.activePostId = '';
   fresh.apps.forum.unreadCount = 0;
+  fresh.apps.forum.deletedPostIds = [];
+  fresh.apps.forum.deletedPostSigs = [];
+  fresh.apps.forum.deletedCommentIds = [];
+  fresh.apps.forum.deletedCommentSigs = [];
 
   fresh.apps.facebook.posts = [];
   fresh.apps.facebook.feedIds = [];

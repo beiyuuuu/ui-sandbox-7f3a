@@ -474,6 +474,219 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     lastScrollEl = null;
   }
 
+  function purgePostLocalUiState(postId) {
+    const cleanId = str(postId).trim();
+    if (!cleanId) return;
+
+    local.replyTargets.delete(cleanId);
+    local.replyDrafts.delete(cleanId);
+    local.commentSearchByPost.delete(cleanId);
+
+    const postScrollKey = `post:${cleanId}`;
+    const detailScrollKey = `detail:${cleanId}`;
+    for (const key of Array.from(local.scrollPositions.keys())) {
+      if (
+        key === cleanId
+        || key === postScrollKey
+        || key === detailScrollKey
+        || key.startsWith(`${postScrollKey}:`)
+        || key.startsWith(`${detailScrollKey}:`)
+      ) {
+        local.scrollPositions.delete(key);
+      }
+    }
+    if (
+      lastScrollKey === cleanId
+      || lastScrollKey === postScrollKey
+      || lastScrollKey === detailScrollKey
+      || lastScrollKey.startsWith(`${postScrollKey}:`)
+      || lastScrollKey.startsWith(`${detailScrollKey}:`)
+    ) {
+      lastScrollKey = '';
+      lastScrollEl = null;
+    }
+
+    const collapsePrefix = `${cleanId}:`;
+    for (const key of Array.from(local.collapsedIds)) {
+      if (key.startsWith(collapsePrefix)) {
+        local.collapsedIds.delete(key);
+      }
+    }
+
+    const titleKey = `post-title:${cleanId}`;
+    const bodyKey = `post-body:${cleanId}`;
+    const commentPrefix = `comment:${cleanId}:`;
+    for (const key of Array.from(local.translatedKeys)) {
+      if (key === titleKey || key === bodyKey || key.startsWith(commentPrefix)) {
+        local.translatedKeys.delete(key);
+      }
+    }
+  }
+
+  function purgeCommentSubtreeLocalUiState(postId, commentNode) {
+    const cleanPostId = str(postId).trim();
+    if (!cleanPostId || !isObj(commentNode)) return;
+
+    const removedSet = new Set();
+    const collectSubtree = (node) => {
+      if (!isObj(node)) return;
+      const cid = str(node.id).trim();
+      if (!cid || removedSet.has(cid)) return;
+      removedSet.add(cid);
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          collectSubtree(child);
+        }
+      }
+    };
+    collectSubtree(commentNode);
+
+    const rawForum = isObj(lastVm?.chatState?.apps?.forum)
+      ? lastVm.chatState.apps.forum
+      : isObj(lastVm?.forum)
+        ? lastVm.forum
+        : null;
+    const rawPost = Array.isArray(rawForum?.posts)
+      ? rawForum.posts.find((p) => isObj(p) && str(p.id).trim() === cleanPostId)
+      : null;
+    if (Array.isArray(rawPost?.comments) && removedSet.size > 0) {
+      let added = true;
+      while (added) {
+        added = false;
+        for (const c of rawPost.comments) {
+          if (!isObj(c)) continue;
+          const cid = str(c.id).trim();
+          const pid = c.parent === null || c.parent === undefined ? '' : str(c.parent).trim();
+          if (cid && pid && removedSet.has(pid) && !removedSet.has(cid)) {
+            removedSet.add(cid);
+            added = true;
+          }
+        }
+      }
+    }
+
+    if (removedSet.size === 0) return;
+
+    const currentTarget = local.replyTargets.get(cleanPostId);
+    if (currentTarget && removedSet.has(str(currentTarget.id).trim())) {
+      local.replyTargets.delete(cleanPostId);
+    }
+
+    for (const cid of removedSet) {
+      local.collapsedIds.delete(`${cleanPostId}:${cid}`);
+      local.translatedKeys.delete(`comment:${cleanPostId}:${cid}`);
+    }
+  }
+
+  function pruneDeletedPostsLocalUiState(vm, forum) {
+    const rawForum = isObj(vm?.chatState?.apps?.forum)
+      ? vm.chatState.apps.forum
+      : isObj(vm?.forum)
+        ? vm.forum
+        : null;
+    if (!rawForum || !Array.isArray(rawForum.posts)) return;
+
+    const livePostIds = new Set();
+    const loadedCommentsByPost = new Map();
+    for (const post of forum.posts) {
+      livePostIds.add(post.id);
+      if (post.commentsLoaded) {
+        loadedCommentsByPost.set(post.id, new Set(post.comments.map((c) => c.id)));
+      }
+    }
+
+    const resolveLivePostAndRest = (compoundKey) => {
+      const sep = compoundKey.indexOf(':');
+      if (sep <= 0) return null;
+      const candidatePid = compoundKey.slice(0, sep);
+      if (livePostIds.has(candidatePid)) {
+        return { postId: candidatePid, rest: compoundKey.slice(sep + 1) };
+      }
+      for (const pid of livePostIds) {
+        if (compoundKey.startsWith(`${pid}:`)) {
+          return { postId: pid, rest: compoundKey.slice(pid.length + 1) };
+        }
+      }
+      return null;
+    };
+
+    for (const [pid, target] of Array.from(local.replyTargets.entries())) {
+      if (!livePostIds.has(pid)) {
+        local.replyTargets.delete(pid);
+        continue;
+      }
+      const loadedComments = loadedCommentsByPost.get(pid);
+      if (loadedComments && (!target || !loadedComments.has(str(target.id).trim()))) {
+        local.replyTargets.delete(pid);
+      }
+    }
+
+    for (const pid of Array.from(local.replyDrafts.keys())) {
+      if (!livePostIds.has(pid)) {
+        local.replyDrafts.delete(pid);
+      }
+    }
+
+    for (const pid of Array.from(local.commentSearchByPost.keys())) {
+      if (!livePostIds.has(pid)) {
+        local.commentSearchByPost.delete(pid);
+      }
+    }
+
+    for (const key of Array.from(local.scrollPositions.keys())) {
+      if (key === 'home') continue;
+      let keep = false;
+      if (key.startsWith('post:')) {
+        keep = livePostIds.has(key.slice('post:'.length));
+      } else if (key.startsWith('detail:')) {
+        keep = livePostIds.has(key.slice('detail:'.length));
+      } else {
+        keep = livePostIds.has(key);
+      }
+      if (!keep) {
+        local.scrollPositions.delete(key);
+        if (lastScrollKey === key) {
+          lastScrollKey = '';
+          lastScrollEl = null;
+        }
+      }
+    }
+
+    for (const key of Array.from(local.collapsedIds)) {
+      const matched = resolveLivePostAndRest(key);
+      if (!matched) {
+        local.collapsedIds.delete(key);
+        continue;
+      }
+      const loadedComments = loadedCommentsByPost.get(matched.postId);
+      if (loadedComments && !loadedComments.has(matched.rest)) {
+        local.collapsedIds.delete(key);
+      }
+    }
+
+    for (const key of Array.from(local.translatedKeys)) {
+      if (key.startsWith('post-title:')) {
+        if (!livePostIds.has(key.slice('post-title:'.length))) {
+          local.translatedKeys.delete(key);
+        }
+      } else if (key.startsWith('post-body:')) {
+        if (!livePostIds.has(key.slice('post-body:'.length))) {
+          local.translatedKeys.delete(key);
+        }
+      } else if (key.startsWith('comment:')) {
+        const matched = resolveLivePostAndRest(key.slice('comment:'.length));
+        if (!matched) {
+          local.translatedKeys.delete(key);
+          continue;
+        }
+        const loadedComments = loadedCommentsByPost.get(matched.postId);
+        if (loadedComments && !loadedComments.has(matched.rest)) {
+          local.translatedKeys.delete(key);
+        }
+      }
+    }
+  }
+
   function saveCurrentScroll() {
     if (lastScrollEl && lastScrollKey) {
       local.scrollPositions.set(lastScrollKey, lastScrollEl.scrollTop || 0);
@@ -499,6 +712,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       restoring = false;
     }
     scrollEl.addEventListener('scroll', () => {
+      if (lastScrollEl !== scrollEl || lastScrollKey !== key) return;
       if (restoring && (scrollEl.scrollTop || 0) === 0 && (local.scrollPositions.get(key) || 0) > 0) {
         return;
       }
@@ -864,9 +1078,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     delBtn.appendChild(createSvgIcon(doc, 'trash', 15.5, 1.9));
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      local.replyTargets.delete(post.id);
-      local.replyDrafts.delete(post.id);
-      local.commentSearchByPost.delete(post.id);
+      purgePostLocalUiState(post.id);
       emit('onDeleteForumPost', { postId: post.id });
     });
     return delBtn;
@@ -1365,7 +1577,15 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return filtered;
   }
 
-  function buildCommentNode(doc, post, row, onPickReply, registerCommentRef = null, onTranslateToggle = null) {
+  function buildCommentNode(
+    doc,
+    post,
+    row,
+    onPickReply,
+    registerCommentRef = null,
+    onTranslateToggle = null,
+    onReplyTargetSync = null
+  ) {
     const collapseKey = `${post.id}:${row.id}`;
     const isCollapsed = local.collapsedIds.has(collapseKey);
     const activeReply = local.replyTargets.get(post.id);
@@ -1475,10 +1695,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     delCommentBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveCurrentScroll();
-      const currentTarget = local.replyTargets.get(post.id);
-      if (currentTarget && currentTarget.id === row.id) {
-        local.replyTargets.delete(post.id);
-      }
+      purgeCommentSubtreeLocalUiState(post.id, row);
+      if (typeof onReplyTargetSync === 'function') onReplyTargetSync();
       emit('onDeleteForumComment', { postId: post.id, commentId: row.id });
     });
 
@@ -1495,7 +1713,15 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       const childrenWrap = makeEl(doc, 'div', 'st-cp-rd-children');
       for (const child of row.children) {
         childrenWrap.appendChild(
-          buildCommentNode(doc, post, child, onPickReply, registerCommentRef, onTranslateToggle)
+          buildCommentNode(
+            doc,
+            post,
+            child,
+            onPickReply,
+            registerCommentRef,
+            onTranslateToggle,
+            onReplyTargetSync
+          )
         );
       }
       article.appendChild(childrenWrap);
@@ -1743,6 +1969,11 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
       syncReplyContextDom(updated);
     };
 
+    const handleReplyTargetSync = () => {
+      syncReplyContextDom(local.replyTargets.get(post.id) || null);
+      syncTargetCommentHighlight();
+    };
+
     replyCancel.addEventListener('click', () => setReplyTarget(null));
 
     composerInput.addEventListener('keydown', (e) => {
@@ -1848,7 +2079,8 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
             rootComment,
             setReplyTarget,
             registerCommentRef,
-            handleCommentTranslateToggle
+            handleCommentTranslateToggle,
+            handleReplyTargetSync
           )
         );
       }
@@ -1915,6 +2147,7 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     const forum = normalizeForumState(vm);
+    pruneDeletedPostsLocalUiState(vm, forum);
     const activePost = forum.activePostId
       ? forum.posts.find((p) => p.id === forum.activePostId) || null
       : null;

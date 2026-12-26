@@ -315,6 +315,7 @@ function validateIncrementalRedditComments(commentRows, knownParents, { allowOrp
       if (!byId.has(cur.parent)) {
         if (knownParents && !knownParents.has(cur.parent)) {
           if (allowOrphanParentFallback) {
+            cur.orphanParent = cur.parent;
             cur.parent = null;
             break;
           }
@@ -426,27 +427,45 @@ export function parseRedditPostBlock(
 
     const cached = Array.isArray(cachedPosts) ? cachedPosts : [];
     const batchIds = new Set(commentRows.map((r) => r.id));
+    const externalParentIds = commentRows
+      .map((r) => r.parent)
+      .filter((pid) => Boolean(pid && !batchIds.has(pid)));
+    const normOrigTitle = (t) => splitRedditTranslation(String(t || '')).original.replace(/\s+/g, ' ').trim().toLowerCase();
+    const postOwnsAnyExternalParent = (cand) => {
+      if (!cand || externalParentIds.length === 0) return false;
+      const itemIds = new Set(
+        (Array.isArray(cand.comments) ? cand.comments : []).map((c) => c && c.id).filter(Boolean)
+      );
+      return externalParentIds.some((pid) => itemIds.has(pid));
+    };
+
     const explicitTargetPost = targetPostId
       ? cached.find((item) => item && item.id === targetPostId) || null
       : null;
-    // When `bindToTargetPost` is true (user clicked refresh/reply inside `targetPostId`),
-    // NEVER let a generic LLM-emitted `P|p1|` hijack binding onto an unrelated older `p1` in `cached`!
-    const directCachedPost = (bindToTargetPost && explicitTargetPost)
+
+    // Verify direct `post.id` cache hit: if LLM reused a generic ID like `P|p1|...` for a brand-new post
+    // (different title and zero shared parent comments), do NOT mistake old `p1` for this post!
+    const rawDirectCachedPost = bindToTargetPost
       ? null
       : (post.id ? cached.find((item) => item && item.id === post.id) || null : null);
-    const candidateTargetPost = !directCachedPost ? explicitTargetPost : null;
+    const directCachedPost = (
+      rawDirectCachedPost
+      && (
+        post.isIncrementalPatch
+        || !post.title
+        || !rawDirectCachedPost.title
+        || normOrigTitle(post.title) === normOrigTitle(rawDirectCachedPost.title)
+        || postOwnsAnyExternalParent(rawDirectCachedPost)
+      )
+    )
+      ? rawDirectCachedPost
+      : null;
+
+    const candidateTargetPost = (!bindToTargetPost && !directCachedPost) ? explicitTargetPost : null;
     let autoBindToTarget = false;
     if (candidateTargetPost && !bindToTargetPost && !post.isIncrementalPatch && post.id) {
-      const targetCommentIds = new Set(
-        (Array.isArray(candidateTargetPost.comments) ? candidateTargetPost.comments : [])
-          .map((c) => c && c.id)
-          .filter(Boolean)
-      );
-      const referencesTargetComment = commentRows.some(
-        (r) => r.parent && targetCommentIds.has(r.parent) && !batchIds.has(r.parent)
-      );
+      const referencesTargetComment = postOwnsAnyExternalParent(candidateTargetPost);
       const isPlayerPendingPost = String(candidateTargetPost.id || '').startsWith('fp_');
-      const normOrigTitle = (t) => splitRedditTranslation(String(t || '')).original.replace(/\s+/g, ' ').trim().toLowerCase();
       const sameOrigTitle = Boolean(
         post.title && candidateTargetPost.title && normOrigTitle(post.title) === normOrigTitle(candidateTargetPost.title)
       );
@@ -459,33 +478,25 @@ export function parseRedditPostBlock(
         autoBindToTarget = true;
       }
     }
-    let cachedPost = (bindToTargetPost && explicitTargetPost)
-      ? explicitTargetPost
-      : (directCachedPost
-        || ((!post.id || post.isIncrementalPatch || autoBindToTarget)
-          ? candidateTargetPost
-          : null));
 
-    // If still unbound (e.g. `refresh_home` where `targetPostId` is '' and LLM emitted an incremental
-    // `<reddit_post>` replying to `fc_...` without a matching `P|` ID), infer the owning cached post
-    // directly from external `parent` comment IDs!
+    // If incoming comments explicitly reply to an existing cached comment (e.g. `fc_...` inside `p5`)
+    // during an unbound `refresh_home` or `story_turn`, bind directly to the post that owns that comment,
+    // even if the LLM wrote a generic `P|p1|` header!
     let inferredFromParentOwner = false;
-    if (!cachedPost && cached.length > 0 && commentRows.length > 0) {
-      const externalParentIds = commentRows
-        .map((r) => r.parent)
-        .filter((pid) => Boolean(pid && !batchIds.has(pid)));
-      if (externalParentIds.length > 0) {
-        const ownerPost = cached.find((item) => {
-          const itemIds = new Set(
-            (Array.isArray(item?.comments) ? item.comments : []).map((c) => c && c.id).filter(Boolean)
-          );
-          return externalParentIds.some((pid) => itemIds.has(pid));
-        }) || null;
-        if (ownerPost) {
-          cachedPost = ownerPost;
-          inferredFromParentOwner = true;
-        }
-      }
+    const parentOwnerPost = (!bindToTargetPost && externalParentIds.length > 0)
+      ? (cached.find((item) => postOwnsAnyExternalParent(item)) || null)
+      : null;
+
+    let cachedPost = null;
+    if (bindToTargetPost) {
+      cachedPost = explicitTargetPost;
+    } else if (parentOwnerPost && (!directCachedPost || !postOwnsAnyExternalParent(directCachedPost))) {
+      cachedPost = parentOwnerPost;
+      inferredFromParentOwner = true;
+    } else if (directCachedPost) {
+      cachedPost = directCachedPost;
+    } else if (!post.id || post.isIncrementalPatch || autoBindToTarget) {
+      cachedPost = candidateTargetPost;
     }
 
     if (cachedPost && (bindToTargetPost || autoBindToTarget || inferredFromParentOwner)) {
@@ -903,16 +914,32 @@ export function buildStandaloneRedditPrompt({
     systemLines.push('\n【挂载的匿名论坛世界书规则】\n' + String(worldbookText).trim());
   }
 
+  const usedPostIdList = [
+    ...new Set([
+      ...posts.map((p) => String(p?.id || '').trim()),
+      ...(Array.isArray(state.deletedPostIds) ? state.deletedPostIds.map((id) => String(id || '').trim()) : []),
+    ].filter(Boolean)),
+  ];
+  const usedPostIdSet = new Set(usedPostIdList);
+  let nextBatchIndex = Math.floor(posts.length / 5) + 1;
+  while (usedPostIdSet.has(`p_b${nextBatchIndex}_1`) || usedPostIdSet.has(`p${nextBatchIndex}_1`)) {
+    nextBatchIndex += 1;
+  }
+  const freshPostIdHint = `p_b${nextBatchIndex}_1、p_b${nextBatchIndex}_2…`;
+
   const lastBatchRedditBlacklist =
-    actionType === 'refresh_home' && posts.length > 0
+    actionType === 'refresh_home' && (posts.length > 0 || usedPostIdList.length > 0)
       ? [
-          '【上一轮刚刷出过的帖子 · 防撞车黑名单（严禁重复相同标题、相同事件切角或换皮复读，本轮必须换全新话题切面或推进新进展！）】',
+          '【已入库帖子与占用 ID · 防撞车黑名单（严禁重复相同标题/事件切角，且新帖 post_id 严禁复用下方任何已占用 ID 或笼统的 p1/p2！）】',
+          usedPostIdList.length > 0
+            ? `- 已占用严禁复用的 post_id：${usedPostIdList.slice(0, 24).join(', ')}（本轮新帖 post_id 请统一采用全新批次前缀，如 ${freshPostIdHint}）`
+            : '',
           ...posts.slice(0, 6).map((p) => {
             const origTitle = clampString(splitRedditTranslation(p.title || '').original, 84);
             const origBody = clampString(oneLine(splitRedditTranslation(p.body || '').original), 72);
-            return `- [${p.community}] ${p.author}：《${origTitle}》${origBody ? `（${origBody}）` : ''}`;
+            return `- [id=${p.id} | ${p.community}] ${p.author}：《${origTitle}》${origBody ? `（${origBody}）` : ''}`;
           }),
-        ].join('\n')
+        ].filter(Boolean).join('\n')
       : '';
 
   const taskLines = [];
@@ -927,7 +954,7 @@ export function buildStandaloneRedditPrompt({
     if (targetCommunity) {
       taskLines.push(
         `【本次触发：玩家在 Reddit 定向刷新了指定版块 ${targetCommunity}】`,
-        `请严格在 ${targetCommunity} 版块内输出 5–7 条风格鲜明、立场多元的 Reddit 新帖（所有 P| 行的第 3 列版块名必须填 ${targetCommunity}，P| 与 B| 成对出现，post_id 唯一且不与已有重复）。`
+        `请严格在 ${targetCommunity} 版块内输出 5–7 条风格鲜明、立场多元的 Reddit 新帖（所有 P| 行的第 3 列版块名必须填 ${targetCommunity}，P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或已有 ID）。`
       );
     } else if (targetQuery) {
       const scopeHint = homeTab === 'following' && joinedList.length > 0
@@ -935,18 +962,18 @@ export function buildStandaloneRedditPrompt({
         : '';
       taskLines.push(
         `【本次触发：玩家在 Reddit 按关键词「${targetQuery}」定向搜索刷帖${scopeHint}】`,
-        `请围绕主题/关键词「${targetQuery}」${scopeHint}输出 5–7 条不同版块角度的 Reddit 新帖（注意：每条帖子的标题或正文必须自然包含「${targetQuery}」字样以便匹配当前搜索过滤视图！P| 与 B| 成对出现，post_id 唯一）。`
+        `请围绕主题/关键词「${targetQuery}」${scopeHint}输出 5–7 条不同版块角度的 Reddit 新帖（注意：每条帖子的标题或正文必须自然包含「${targetQuery}」字样以便匹配当前搜索过滤视图！P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或已有 ID）。`
       );
     } else if (homeTab === 'following' && joinedList.length > 0) {
       taskLines.push(
         `【本次触发：玩家切在 Reddit「Following（已关注频道）」定向刷新】`,
         `玩家当前已 Join 关注的频道清单：${joinedList.join('、')}`,
-        `请严格从上述【已关注频道清单】（${joinedList.join(' / ')}）中挑选版块，输出 5–7 条崭新的 Reddit 帖子（P| 行第 3 列版块名必须 100% 属于上述已关注频道，绝不编造未关注的陌生版块以免在 Following 页被隐藏；P| 与 B| 成对出现，post_id 唯一）。`
+        `请严格从上述【已关注频道清单】（${joinedList.join(' / ')}）中挑选版块，输出 5–7 条崭新的 Reddit 帖子（P| 行第 3 列版块名必须 100% 属于上述已关注频道，绝不编造未关注的陌生版块以免在 Following 页被隐藏；P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或已有 ID）。`
       );
     } else {
       taskLines.push(
         '【本次触发：玩家刷新了 Reddit 匿名论坛首页（For You）】',
-        '请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的多元 r/... 社区版块，输出 5–7 条风格鲜明、立场各异的 Reddit 帖子（P| 与 B| 成对出现，post_id 唯一且不与已有重复），混排圈层热议、疑似熟人匿名树洞、日常奇葩求助与行业背景贴。'
+        `请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的多元 r/... 社区版块，输出 5–7 条风格鲜明、立场各异的 Reddit 帖子（P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或上方已占用 ID），混排圈层热议、疑似熟人匿名树洞、日常奇葩求助与行业背景贴。`
       );
     }
   } else if (actionType === 'open_post') {

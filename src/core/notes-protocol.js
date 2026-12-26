@@ -807,11 +807,13 @@ function collectForumDelta(forumApp, fmCursor) {
     const comments = Array.isArray(p.comments) ? p.comments : [];
     for (const c of comments) {
       if (!isPlainObject(c) || !c.id) continue;
-      const cid = String(c.id);
-      if (seenComments.has(cid)) continue;
-      addCommentIds.push(cid);
+      const rawCid = String(c.id);
+      const scopedCid = `${pid}::${rawCid}`;
+      if (seenComments.has(scopedCid) || (seenComments.has(rawCid) && seenPosts.has(pid))) continue;
+      addCommentIds.push(scopedCid);
       count += 1;
-      const cIsPlayer = Boolean(playerHandleNorm && normalizeRedditHandle(c.author) === playerHandleNorm);
+      const cIsPlayer = rawCid.startsWith('fc_')
+        || Boolean(playerHandleNorm && normalizeRedditHandle(c.author) === playerHandleNorm);
       const cTag = cIsPlayer ? '[当前账号属性：玩家匿名小号/私密锁推，外界不知皮下身份] ' : '';
       if (eventLines.length === 0) {
         eventLines.push(`· [${community}] 帖子《${title.slice(0, 60)}》`);

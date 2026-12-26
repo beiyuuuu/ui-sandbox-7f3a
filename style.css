@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.9');
-@import url('./src/ui/facebook.css?v=0.7.9');
-@import url('./src/ui/live.css?v=0.7.9');
-@import url('./src/ui/x.css?v=0.7.9');
-@import url('./src/ui/wechat.css?v=0.7.9');
-@import url('./src/ui/contacts.css?v=0.7.9');
-@import url('./src/ui/ai.css?v=0.7.9');
-@import url('./src/ui/notes.css?v=0.7.9');
-@import url('./src/ui/camera.css?v=0.7.9');
-@import url('./src/ui/photos.css?v=0.7.9');
+@import url('./src/ui/reddit.css?v=0.7.10');
+@import url('./src/ui/facebook.css?v=0.7.10');
+@import url('./src/ui/live.css?v=0.7.10');
+@import url('./src/ui/x.css?v=0.7.10');
+@import url('./src/ui/wechat.css?v=0.7.10');
+@import url('./src/ui/contacts.css?v=0.7.10');
+@import url('./src/ui/ai.css?v=0.7.10');
+@import url('./src/ui/notes.css?v=0.7.10');
+@import url('./src/ui/camera.css?v=0.7.10');
+@import url('./src/ui/photos.css?v=0.7.10');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -3323,6 +3323,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   animation: st-cp-rise 0.24s cubic-bezier(0.2, 0.9, 0.25, 1);
 }
 
+#st-cyber-phone-root .st-cp-composer--open > * {
+  flex-shrink: 0;
+}
+
 #st-cyber-phone-root .st-cp-composer__head {
   display: flex;
   align-items: center;
@@ -5478,7 +5482,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   flex-direction: column;
   gap: 11px;
   width: 100%;
-  max-height: 82%;
+  max-height: min(90%, 560px);
   padding: 8px 14px 14px;
   border-radius: 22px 22px 0 0;
   background: rgba(246, 246, 249, 0.96);
@@ -5491,6 +5495,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   animation: st-cp-rise 0.22s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+#st-cyber-phone-root .st-cp-share-sheet > * {
+  flex-shrink: 0;
 }
 
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-share-sheet {
@@ -5630,6 +5638,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 #st-cyber-phone-root .st-cp-share-contacts {
   display: flex;
   align-items: flex-start;
+  flex-shrink: 0;
+  min-height: 72px;
   gap: 10px;
   padding: 2px 2px 4px;
   overflow-x: auto;
@@ -5747,6 +5757,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   --cp-inp-bg: var(--st-cp-card);
   --cp-inp-border: 0.5px solid var(--st-cp-sep);
   --cp-inp-radius: 11px;
+  flex-shrink: 0;
+  min-height: 38px;
+  height: 38px;
+  line-height: 22px;
   padding: 7px 12px;
   border-radius: 11px;
   background: var(--st-cp-card);
@@ -5758,20 +5772,35 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   --cp-inp-bg: var(--st-cp-card);
   --cp-inp-border: 0.5px solid var(--st-cp-sep);
   --cp-inp-radius: 999px;
-  padding: 8px 13px;
+  flex-shrink: 0;
+  min-height: 40px;
+  height: 40px;
+  line-height: 22px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: var(--st-cp-card);
   border: 0.5px solid var(--st-cp-sep);
   font-size: 13.5px;
 }
 
+#st-cyber-phone-root .st-cp-share-custom:focus,
+#st-cyber-phone-root .st-cp-share-note:focus {
+  --cp-inp-border: 1px solid #007AFF;
+  --cp-inp-bg: var(--st-cp-card);
+  --cp-inp-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+  border-color: #007AFF;
+  background: var(--st-cp-card);
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+}
+
 #st-cyber-phone-root .st-cp-share-submit {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   gap: 6px;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 16px;
   border-radius: 13px;
   background: #007AFF;
@@ -6661,6 +6690,10 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   gap: 12px;
 }
 
+#st-cyber-phone-root .st-cp-imapp-detail-scroll > * {
+  flex-shrink: 0;
+}
+
 #st-cyber-phone-root .st-cp-im-detail-hero {
   display: flex;
   flex-direction: column;
@@ -7407,6 +7440,36 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 /* 2. 完整帖子 + 评论区转发卡片（分享面板 & iMessage 气泡卡） */
 #st-cyber-phone-root .st-cp-share-preview__snippet.is-multiline {
   max-height: 168px;
+}
+
+@media (max-height: 640px) {
+  #st-cyber-phone-root .st-cp-share-sheet:focus-within .st-cp-share-preview__snippet.is-multiline {
+    max-height: 68px;
+  }
+}
+
+@media (max-height: 560px) {
+  #st-cyber-phone-root .st-cp-share-sheet {
+    max-height: 95%;
+    gap: 8px;
+    padding: 6px 14px 12px;
+  }
+  #st-cyber-phone-root .st-cp-share-preview__snippet.is-multiline {
+    max-height: 68px;
+  }
+}
+
+@supports selector(:has(*)) {
+  @media (pointer: coarse) {
+    #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-share-sheet:has(input:focus) {
+      max-height: 95%;
+      gap: 8px;
+      padding: 6px 14px 12px;
+    }
+    #st-cyber-phone-root .st-cp-shell--fullscreen .st-cp-share-sheet:has(input:focus) .st-cp-share-preview__snippet.is-multiline {
+      max-height: 68px;
+    }
+  }
 }
 
 #st-cyber-phone-root .st-cp-imapp-share-card.st-cp-imapp-share-card--full {

@@ -1604,6 +1604,10 @@
   gap: 8px;
 }
 
+#st-cyber-phone-root .st-cp-ai-skill-mgr-body > * {
+  flex-shrink: 0;
+}
+
 #st-cyber-phone-root .st-cp-ai-skill-card {
   border: 0.5px solid var(--ai-border);
   border-radius: 13px;

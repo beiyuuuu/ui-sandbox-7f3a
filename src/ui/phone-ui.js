@@ -6719,6 +6719,78 @@ export function createCyberPhoneUI(callbacks) {
       onclick: confirmShareToIMessage,
     }, icon('send'), h('span', { text: isAiSelected ? `塞进 ${aiBrandName} 输入框并跳转` : '塞进聊天框并跳转' })));
 
+    const scrollShareSheetControlsIntoView = (targetInput) => {
+      if (!sheet || !sheet.isConnected || !ui.shareSheet) return;
+      if (doc && doc.activeElement && sheet.contains(doc.activeElement) && doc.activeElement !== targetInput) return;
+      const maxScroll = sheet.scrollHeight - sheet.clientHeight;
+      if (maxScroll <= 1) return;
+      let nextTop = maxScroll;
+      if (targetInput && typeof targetInput.getBoundingClientRect === 'function' && typeof sheet.getBoundingClientRect === 'function') {
+        const sheetRect = sheet.getBoundingClientRect();
+        const inputRect = targetInput.getBoundingClientRect();
+        if (sheetRect.height > 0 && inputRect.height > 0) {
+          const inputTopInSheet = (inputRect.top - sheetRect.top) + sheet.scrollTop;
+          nextTop = Math.min(maxScroll, Math.max(0, Math.round(inputTopInSheet - 8)));
+        }
+      }
+      if (nextTop > sheet.scrollTop) {
+        if (typeof sheet.scrollTo === 'function') {
+          try {
+            sheet.scrollTo({ top: nextTop, behavior: 'smooth' });
+            return;
+          } catch (_) { /* fallback to scrollTop */ }
+        }
+        sheet.scrollTop = nextTop;
+      }
+    };
+
+    const bindShareInputFocusScroll = (inp) => {
+      if (!inp) return;
+      let t1 = 0;
+      let t2 = 0;
+      let vvBound = null;
+      const timerHost = win || globalThis;
+      const cleanup = () => {
+        if (t1) { timerHost.clearTimeout(t1); t1 = 0; }
+        if (t2) { timerHost.clearTimeout(t2); t2 = 0; }
+        if (vvBound && vvBound.vv) {
+          vvBound.vv.removeEventListener('resize', vvBound.fn);
+          vvBound = null;
+        }
+      };
+      inp.addEventListener('focus', () => {
+        cleanup();
+        if (win && typeof win.requestAnimationFrame === 'function') {
+          win.requestAnimationFrame(() => scrollShareSheetControlsIntoView(inp));
+        } else {
+          scrollShareSheetControlsIntoView(inp);
+        }
+        t1 = timerHost.setTimeout(() => {
+          t1 = 0;
+          scrollShareSheetControlsIntoView(inp);
+        }, 90);
+        t2 = timerHost.setTimeout(() => {
+          t2 = 0;
+          scrollShareSheetControlsIntoView(inp);
+        }, 240);
+        if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+          const onVvResize = () => {
+            if (!sheet.isConnected || !ui.shareSheet) {
+              cleanup();
+              return;
+            }
+            scrollShareSheetControlsIntoView(inp);
+          };
+          win.visualViewport.addEventListener('resize', onVvResize, { passive: true });
+          vvBound = { vv: win.visualViewport, fn: onVvResize };
+        }
+      });
+      inp.addEventListener('blur', cleanup);
+    };
+
+    bindShareInputFocusScroll(customInput);
+    bindShareInputFocusScroll(noteInput);
+
     return h('div', {
       class: 'st-cp-share-backdrop',
       onclick: () => { ui.shareSheet = null; paint(true); },

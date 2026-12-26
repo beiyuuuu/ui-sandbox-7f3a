@@ -109,6 +109,12 @@ const ICON_SPECS = {
     ['path', { d: 'M12 3.2 5.5 6v5.4c0 4.5 2.8 7.9 6.5 9.4 3.7-1.5 6.5-4.9 6.5-9.4V6L12 3.2Z' }],
     ['path', { d: 'm9.3 12.2 1.9 1.9 3.6-3.8' }],
   ],
+  plus: [['path', { d: 'M12 5v14M5 12h14' }]],
+  upload: [
+    ['path', { d: 'M12 15V4' }],
+    ['path', { d: 'm7.5 8.5 4.5-4.5 4.5 4.5' }],
+    ['path', { d: 'M4.5 15.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3' }],
+  ],
 };
 
 const SOURCE_APP_LABELS = {
@@ -120,7 +126,55 @@ const SOURCE_APP_LABELS = {
   imessage: '信息',
   live: 'TikTok 直播',
   camera: '头像工坊',
+  upload: '本地导入',
 };
+
+const MAX_LOCAL_PHOTO_UPLOAD_BATCH = 12;
+const MAX_PHOTO_DATA_URL_LEN = 30000000;
+const LOCAL_PHOTO_ACCEPT = 'image/png,image/webp,image/jpeg,image/gif,.png,.webp,.jpg,.jpeg';
+
+function safePhotoUrl(rawUrl) {
+  return sanitizeGeneratedImageUrl(rawUrl, { maxDataLen: MAX_PHOTO_DATA_URL_LEN });
+}
+
+function readPhotoFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      resolve('');
+      return;
+    }
+    if (typeof FileReader === 'function') {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('读取本地图片失败'));
+      reader.readAsDataURL(file);
+      return;
+    }
+    if (typeof file.dataUrl === 'string' && file.dataUrl.startsWith('data:')) {
+      resolve(file.dataUrl);
+      return;
+    }
+    if (typeof file.arrayBuffer === 'function') {
+      Promise.resolve(file.arrayBuffer())
+        .then((ab) => {
+          const bytes = new Uint8Array(ab);
+          let b64 = '';
+          if (typeof Buffer === 'function') {
+            b64 = Buffer.from(bytes).toString('base64');
+          } else if (typeof btoa === 'function') {
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+            b64 = btoa(bin);
+          }
+          const mime = String(file.type || 'image/png').trim() || 'image/png';
+          resolve(b64 ? `data:${mime};base64,${b64}` : '');
+        })
+        .catch((err) => reject(err));
+      return;
+    }
+    reject(new Error('当前环境不支持读取本地图片文件'));
+  });
+}
 
 const SIZE_LABELS = {
   square: '1:1 正方形',
@@ -232,10 +286,14 @@ export function createPhotosSubApp(host = {}) {
     deleteInheritedDisk: false,
     // Viewer state
     detailId: '',
+    pendingOpenDetailId: '',
     chromeHidden: false,
     infoOpen: false,
     shareMenuOpen: false,
     exportingClean: false,
+    batchExportingClean: false,
+    uploading: false,
+    resetScrollOnNextPaint: false,
     // iOS Action Sheet confirmation: null | { photoIds: string[], title: string, hasInheritedInBatch: boolean }
     confirmDelete: null,
     // Local optimistic overrides for favorite toggles before host state round-trip
@@ -248,6 +306,8 @@ export function createPhotosSubApp(host = {}) {
   let rootEl = null;
   let lastVm = null;
   let lastCb = null;
+  let filePickerEl = null;
+  let filePickerDoc = null;
 
   function getDoc() {
     return (typeof host.getDoc === 'function' ? host.getDoc() : null) || globalThis.document;
@@ -334,56 +394,221 @@ export function createPhotosSubApp(host = {}) {
     return true;
   }
 
+  async function performSingleCleanExportDownload(doc, detail, fileNameBase) {
+    const res = await exportCleanImageWithoutMetadata({
+      imageUrl: detail.displayUrl || detail.url || '',
+      fileNameBase: fileNameBase || detail.title || 'cyberphone_photo',
+      doc,
+    });
+    if (res && res.ok && (res.blob || res.bytes)) {
+      const blobObj = res.blob || (typeof Blob === 'function'
+        ? new Blob([res.bytes], { type: res.mimeType || 'image/png' })
+        : null);
+      const fileName = res.fileName || `${buildSafeExportStem(fileNameBase || detail.title)}.png`;
+      let dlHref = '';
+      let shouldRevoke = false;
+      if (blobObj && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        dlHref = URL.createObjectURL(blobObj);
+        shouldRevoke = true;
+      } else if (res.bytes && typeof btoa === 'function') {
+        let bin = '';
+        for (let i = 0; i < res.bytes.length; i += 1) {
+          bin += String.fromCharCode(res.bytes[i]);
+        }
+        dlHref = `data:${res.mimeType || 'image/png'};base64,${btoa(bin)}`;
+      }
+      if (dlHref) {
+        triggerBlobOrUrlDownload(doc, dlHref, fileName);
+        if (shouldRevoke && typeof URL.revokeObjectURL === 'function') {
+          setTimeout(() => {
+            try { URL.revokeObjectURL(dlHref); } catch { /* ignore */ }
+          }, 1500);
+        }
+      }
+      return { ok: true, res };
+    }
+    return { ok: false, res, error: (res && res.error) || '导出净图失败' };
+  }
+
   async function exportCleanPhoto(detail, srcLabel) {
-    if (!detail || local.exportingClean) return null;
+    if (!detail || local.exportingClean || local.batchExportingClean) return null;
     local.exportingClean = true;
+    rerender();
     try {
       const doc = getDoc();
-      const res = await exportCleanImageWithoutMetadata({
-        imageUrl: detail.displayUrl || detail.url || '',
-        fileNameBase: detail.title || srcLabel || 'cyberphone_photo',
+      const out = await performSingleCleanExportDownload(
         doc,
-      });
-      if (res && res.ok && (res.blob || res.bytes)) {
-        const blobObj = res.blob || (typeof Blob === 'function'
-          ? new Blob([res.bytes], { type: res.mimeType || 'image/png' })
-          : null);
-        const fileName = res.fileName || `${buildSafeExportStem(detail.title || srcLabel)}.png`;
-        let dlHref = '';
-        let shouldRevoke = false;
-        if (blobObj && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          dlHref = URL.createObjectURL(blobObj);
-          shouldRevoke = true;
-        } else if (res.bytes && typeof btoa === 'function') {
-          let bin = '';
-          for (let i = 0; i < res.bytes.length; i += 1) {
-            bin += String.fromCharCode(res.bytes[i]);
-          }
-          dlHref = `data:${res.mimeType || 'image/png'};base64,${btoa(bin)}`;
-        }
-        if (dlHref) {
-          triggerBlobOrUrlDownload(doc, dlHref, fileName);
-          if (shouldRevoke && typeof URL.revokeObjectURL === 'function') {
-            setTimeout(() => {
-              try { URL.revokeObjectURL(dlHref); } catch { /* ignore */ }
-            }, 1500);
-          }
-        }
+        detail,
+        detail.title || srcLabel || 'cyberphone_photo'
+      );
+      if (out.ok) {
         notify('已导出无元数据净图（已清除 NAI 提示词与隐写信息）', 'success');
-        return res;
+        return out.res;
       }
-      notify((res && res.error) || '导出净图失败', 'info');
-      return res;
+      notify(out.error || '导出净图失败', 'info');
+      return out.res;
     } catch (err) {
       notify(err?.message || '导出净图失败', 'info');
       return null;
     } finally {
       local.exportingClean = false;
+      rerender();
     }
   }
 
+  async function batchExportCleanPhotos(items) {
+    const list = Array.isArray(items) ? items.filter(Boolean) : [];
+    if (list.length === 0 || local.exportingClean || local.batchExportingClean) return;
+    if (list.length === 1) {
+      const only = list[0];
+      const srcLabel = SOURCE_APP_LABELS[only.sourceApp] || only.sourceApp || (only.isUploaded ? '本地导入' : '照片');
+      await exportCleanPhoto(only, srcLabel);
+      return;
+    }
+    local.batchExportingClean = true;
+    rerender();
+    try {
+      const doc = getDoc();
+      const usedStems = new Map();
+      let successCount = 0;
+      let lastError = '';
+      for (let i = 0; i < list.length; i += 1) {
+        const item = list[i];
+        const rawStem = buildSafeExportStem(
+          item.title || SOURCE_APP_LABELS[item.sourceApp] || 'cyberphone_photo',
+          'cyberphone_photo'
+        );
+        const seenCount = (usedStems.get(rawStem) || 0) + 1;
+        usedStems.set(rawStem, seenCount);
+        const uniqueStem = seenCount > 1 ? `${rawStem}_${seenCount}` : rawStem;
+        try {
+          const out = await performSingleCleanExportDownload(doc, item, uniqueStem);
+          if (out.ok) {
+            successCount += 1;
+          } else if (out.error) {
+            lastError = out.error;
+          }
+        } catch (err) {
+          lastError = err?.message || '导出净图失败';
+        }
+        if (i < list.length - 1 && typeof setTimeout === 'function') {
+          await new Promise((r) => setTimeout(r, 90));
+        }
+      }
+      if (successCount === list.length) {
+        notify(`已批量导出 ${successCount} 张无元数据净图`, 'success');
+      } else if (successCount > 0) {
+        notify(`已导出 ${successCount}/${list.length} 张无元数据净图`, 'info');
+      } else {
+        notify(lastError || '批量导出净图失败', 'info');
+      }
+    } finally {
+      local.batchExportingClean = false;
+      rerender();
+    }
+  }
+
+  async function handleLocalPhotoFiles(rawFiles) {
+    const rawList = Array.from(rawFiles || []).filter(Boolean);
+    if (rawList.length === 0 || local.uploading) return;
+    let picked = rawList;
+    if (rawList.length > MAX_LOCAL_PHOTO_UPLOAD_BATCH) {
+      picked = rawList.slice(0, MAX_LOCAL_PHOTO_UPLOAD_BATCH);
+      notify(`单次最多导入 ${MAX_LOCAL_PHOTO_UPLOAD_BATCH} 张照片，已自动选取前 ${MAX_LOCAL_PHOTO_UPLOAD_BATCH} 张`, 'info');
+    }
+    local.uploading = true;
+    local.moreMenuOpen = false;
+    rerender();
+    try {
+      const payloadFiles = [];
+      for (const f of picked) {
+        const dataUrl = await readPhotoFileAsDataUrl(f);
+        if (!dataUrl) continue;
+        payloadFiles.push({
+          name: String(f.name || 'upload.png'),
+          dataUrl,
+          mimeType: String(f.type || ''),
+          byteSize: Number(f.size) || 0,
+        });
+      }
+      if (payloadFiles.length === 0) {
+        notify('未读取到有效的图片文件', 'info');
+        return;
+      }
+      const res = await Promise.resolve(emit('onUploadLocalPhotos', { files: payloadFiles }));
+      if (res && res.ok === false) return;
+      const importedIds = Array.isArray(res?.importedIds) ? res.importedIds.filter(Boolean).map(String) : [];
+      if (payloadFiles.length === 1 && importedIds.length === 1) {
+        local.detailId = importedIds[0];
+        local.pendingOpenDetailId = importedIds[0];
+        local.chromeHidden = false;
+        local.infoOpen = false;
+        local.shareMenuOpen = false;
+        local.selectMode = false;
+        local.selectedIds.clear();
+        local._activeViewerIds = null;
+      } else if (importedIds.length > 0 || payloadFiles.length > 1) {
+        local.detailId = '';
+        local.pendingOpenDetailId = '';
+        local.chromeHidden = false;
+        local.infoOpen = false;
+        local.shareMenuOpen = false;
+        local.selectMode = false;
+        local.selectedIds.clear();
+        if (local.mainTab === 'albums' && local.openAlbumId !== 'upload' && local.openAlbumId !== 'recents') {
+          local.mainTab = 'library';
+          local.openAlbumId = '';
+        }
+        local.resetScrollOnNextPaint = true;
+        local.lastScrollTop = 0;
+      }
+    } catch (err) {
+      notify(err?.message || '读取本地图片失败', 'info');
+    } finally {
+      local.uploading = false;
+      rerender();
+    }
+  }
+
+  function ensureLocalPhotoInput(doc) {
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    if (!filePickerEl || filePickerDoc !== doc) {
+      const inp = doc.createElement('input');
+      inp.type = 'file';
+      inp.setAttribute('type', 'file');
+      inp.multiple = true;
+      inp.setAttribute('multiple', 'multiple');
+      inp.accept = LOCAL_PHOTO_ACCEPT;
+      inp.setAttribute('accept', LOCAL_PHOTO_ACCEPT);
+      inp.className = 'st-cp-sr-only st-cp-ph-file-input';
+      inp.tabIndex = -1;
+      inp.setAttribute('aria-hidden', 'true');
+      inp.setAttribute('data-ph-input', 'upload-local-photo');
+      inp.addEventListener('change', () => {
+        const chosen = Array.from(inp.files || []);
+        inp.value = '';
+        if (chosen.length > 0) {
+          handleLocalPhotoFiles(chosen);
+        }
+      });
+      filePickerEl = inp;
+      filePickerDoc = doc;
+    }
+    return filePickerEl;
+  }
+
+  function openLocalPhotoPicker(doc) {
+    if (local.uploading) return;
+    const targetDoc = doc || getDoc();
+    const inp = ensureLocalPhotoInput(targetDoc);
+    if (!inp) return;
+    inp.value = '';
+    if (typeof inp.click === 'function') inp.click();
+    else if (typeof inp.dispatch === 'function') inp.dispatch('click');
+  }
+
   async function exportOriginalPhoto(detail, srcLabel) {
-    const safeUrl = sanitizeGeneratedImageUrl(detail?.displayUrl || detail?.url || '');
+    const safeUrl = safePhotoUrl(detail?.displayUrl || detail?.url || '');
     if (!safeUrl) {
       notify('当前照片地址无效，无法导出', 'info');
       return false;
@@ -524,6 +749,13 @@ export function createPhotosSubApp(host = {}) {
         isPrimary: true,
       },
       {
+        id: 'upload',
+        title: '本地导入',
+        items: enriched.filter((x) => x.isUploaded),
+        icon: 'upload',
+        isPrimary: true,
+      },
+      {
         id: 'unreferenced',
         title: '未引用历史备选',
         items: unreferencedItems,
@@ -560,6 +792,7 @@ export function createPhotosSubApp(host = {}) {
         rerender();
       } else {
         local.detailId = item.id;
+        local.pendingOpenDetailId = '';
         local.chromeHidden = false;
         local.infoOpen = false;
         local.shareMenuOpen = false;
@@ -568,7 +801,7 @@ export function createPhotosSubApp(host = {}) {
       }
     });
 
-    const safeUrl = sanitizeGeneratedImageUrl(item.displayUrl);
+    const safeUrl = safePhotoUrl(item.displayUrl);
     if (safeUrl) {
       const img = doc.createElement('img');
       img.className = 'st-cp-ph-tile__img';
@@ -585,7 +818,7 @@ export function createPhotosSubApp(host = {}) {
       tile.appendChild(favGlyph);
     }
 
-    if (!item.isActive && !local.selectMode) {
+    if (!item.isActive && !item.isUploaded && !local.selectMode) {
       const dot = makeEl(doc, 'span', 'st-cp-ph-tile__unused-dot');
       dot.title = '未引用历史备选图';
       tile.appendChild(dot);
@@ -611,12 +844,26 @@ export function createPhotosSubApp(host = {}) {
       if (emptyDesc) {
         empty.appendChild(makeEl(doc, 'p', 'st-cp-ph-empty__desc', emptyDesc));
       }
+      const emptyActs = makeEl(doc, 'div', 'st-cp-ph-empty__actions');
+      const uploadEmptyBtn = makeEl(doc, 'button', 'st-cp-ph-empty__cta st-cp-ph-empty__cta--primary');
+      uploadEmptyBtn.type = 'button';
+      uploadEmptyBtn.disabled = Boolean(local.uploading);
+      uploadEmptyBtn.setAttribute('data-ph-action', 'empty-upload-local-photo');
+      uploadEmptyBtn.appendChild(createSvgIcon(doc, 'upload', 14, 2.1));
+      uploadEmptyBtn.appendChild(
+        makeEl(doc, 'span', '', local.uploading ? '导入中…' : '上传本地 PNG / 照片')
+      );
+      uploadEmptyBtn.addEventListener('click', () => openLocalPhotoPicker(doc));
+      emptyActs.appendChild(uploadEmptyBtn);
+
       const goCamBtn = makeEl(doc, 'button', 'st-cp-ph-empty__cta');
       goCamBtn.type = 'button';
       goCamBtn.appendChild(createSvgIcon(doc, 'camera', 14, 2));
       goCamBtn.appendChild(makeEl(doc, 'span', '', '前往相机头像工坊'));
       goCamBtn.addEventListener('click', () => emit('onSwitchScreen', 'camera'));
-      empty.appendChild(goCamBtn);
+      emptyActs.appendChild(goCamBtn);
+
+      empty.appendChild(emptyActs);
       frag.appendChild(empty);
       return frag;
     }
@@ -700,7 +947,7 @@ export function createPhotosSubApp(host = {}) {
         for (let i = 0; i < 4; i += 1) {
           const cell = makeEl(doc, 'div', 'st-cp-ph-albcard__cell');
           const hit = alb.items[i];
-          const u = hit ? sanitizeGeneratedImageUrl(hit.displayUrl) : '';
+          const u = hit ? safePhotoUrl(hit.displayUrl) : '';
           if (u) {
             const img = doc.createElement('img');
             img.src = u;
@@ -712,7 +959,7 @@ export function createPhotosSubApp(host = {}) {
         }
         cover.appendChild(collage);
       } else if (alb.items.length > 0) {
-        const u = sanitizeGeneratedImageUrl(alb.items[0].displayUrl);
+        const u = safePhotoUrl(alb.items[0].displayUrl);
         if (u) {
           const img = doc.createElement('img');
           img.className = 'st-cp-ph-albcard__img';
@@ -914,6 +1161,7 @@ export function createPhotosSubApp(host = {}) {
     vBack.appendChild(createSvgIcon(doc, 'back', 20, 2.2));
     vBack.addEventListener('click', () => {
       local.detailId = '';
+      local.pendingOpenDetailId = '';
       local.infoOpen = false;
       local.chromeHidden = false;
       local.shareMenuOpen = false;
@@ -921,7 +1169,9 @@ export function createPhotosSubApp(host = {}) {
     });
     vTop.appendChild(vBack);
 
-    const srcLabel = SOURCE_APP_LABELS[detail.sourceApp] || detail.sourceApp || (detail.kind === 'avatar' ? '头像工坊' : '照片');
+    const srcLabel = SOURCE_APP_LABELS[detail.sourceApp]
+      || detail.sourceApp
+      || (detail.kind === 'avatar' ? '头像工坊' : (detail.isUploaded ? '本地导入' : '照片'));
     const vMeta = makeEl(doc, 'div', 'st-cp-ph-viewer__headmeta');
     vMeta.appendChild(
       makeEl(
@@ -943,7 +1193,20 @@ export function createPhotosSubApp(host = {}) {
     vTop.appendChild(vMeta);
 
     const vRight = makeEl(doc, 'div', 'st-cp-ph-viewer__topright');
-    if (!detail.isActive) {
+    if (detail.isUploaded) {
+      const cleanPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
+      cleanPill.type = 'button';
+      cleanPill.disabled = Boolean(local.exportingClean);
+      cleanPill.title = '导出清除全部元数据与 NAI 隐写的干净 PNG';
+      cleanPill.setAttribute('title', '导出清除全部元数据与 NAI 隐写的干净 PNG');
+      cleanPill.setAttribute('data-ph-action', 'quick-export-clean');
+      cleanPill.appendChild(createSvgIcon(doc, 'shield', 13, 2.1));
+      cleanPill.appendChild(makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '导出净图'));
+      cleanPill.addEventListener('click', () => {
+        exportCleanPhoto(detail, srcLabel);
+      });
+      vRight.appendChild(cleanPill);
+    } else if (!detail.isActive) {
       const applyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill', '设为当前使用');
       applyPill.type = 'button';
       applyPill.setAttribute('data-ph-action', 'reapply-photo');
@@ -1006,7 +1269,7 @@ export function createPhotosSubApp(host = {}) {
       stage.appendChild(prevBtn);
     }
 
-    const safeUrl = sanitizeGeneratedImageUrl(detail.displayUrl);
+    const safeUrl = safePhotoUrl(detail.displayUrl);
     if (safeUrl) {
       const img = doc.createElement('img');
       img.className = 'st-cp-ph-viewer__img';
@@ -1038,7 +1301,7 @@ export function createPhotosSubApp(host = {}) {
         const thumb = makeEl(doc, 'button', `st-cp-ph-filmstrip__item${isCur ? ' is-current' : ''}`);
         thumb.type = 'button';
         thumb.setAttribute('aria-label', item.title || '切换照片');
-        const u = sanitizeGeneratedImageUrl(item.displayUrl);
+        const u = safePhotoUrl(item.displayUrl);
         if (u) {
           const tImg = doc.createElement('img');
           tImg.src = u;
@@ -1090,7 +1353,8 @@ export function createPhotosSubApp(host = {}) {
       shareMenu.appendChild(origBtn);
 
       const negPromptText = String(detail.negative || detail.rawNegative || '').trim();
-      if (detail.prompt || detail.nl || negPromptText || !detail.isActive) {
+      const canReapplyFromMenu = !detail.isActive && !detail.isUploaded;
+      if (detail.prompt || detail.nl || negPromptText || canReapplyFromMenu) {
         shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
       }
 
@@ -1131,7 +1395,7 @@ export function createPhotosSubApp(host = {}) {
         });
         shareMenu.appendChild(bNeg);
       }
-      if (!detail.isActive) {
+      if (canReapplyFromMenu) {
         const b3 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
         b3.type = 'button';
         b3.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '重新应用到原头像 / 动态位置'));
@@ -1244,8 +1508,11 @@ export function createPhotosSubApp(host = {}) {
       const exif = makeEl(doc, 'div', 'st-cp-ph-exif');
       const exifHead = makeEl(doc, 'div', 'st-cp-ph-exif__top');
       const lensLeft = makeEl(doc, 'div', 'st-cp-ph-exif__lens');
+      const cameraHeading = detail.isUploaded
+        ? (detail.backend ? `本地导入 · ${detail.backend}` : '本地导入原图')
+        : (detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio');
       lensLeft.appendChild(
-        makeEl(doc, 'div', 'st-cp-ph-exif__camera', detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio')
+        makeEl(doc, 'div', 'st-cp-ph-exif__camera', cameraHeading)
       );
       lensLeft.appendChild(
         makeEl(
@@ -1257,13 +1524,13 @@ export function createPhotosSubApp(host = {}) {
       );
       exifHead.appendChild(lensLeft);
       exifHead.appendChild(
-        makeEl(doc, 'span', 'st-cp-ph-exif__fmt', (detail.format || 'webp').toUpperCase())
+        makeEl(doc, 'span', 'st-cp-ph-exif__fmt', (detail.format || (detail.isUploaded ? 'png' : 'webp')).toUpperCase())
       );
       exif.appendChild(exifHead);
 
       const specStrip = makeEl(doc, 'div', 'st-cp-ph-exif__specs');
       const specs = [
-        SIZE_LABELS[detail.size] || '1:1 正方形',
+        SIZE_LABELS[detail.size] || (detail.isUploaded ? '原始画幅' : '1:1 正方形'),
         detail.byteSize > 0 ? formatBytesMB(detail.byteSize) : '',
         detail.seed !== null && detail.seed !== undefined ? `Seed ${detail.seed}` : '',
         timeStr || '',
@@ -1274,7 +1541,11 @@ export function createPhotosSubApp(host = {}) {
       exif.appendChild(specStrip);
 
       const usageFoot = makeEl(doc, 'div', 'st-cp-ph-exif__usage');
-      if (detail.isActive) {
+      if (detail.isUploaded) {
+        usageFoot.appendChild(
+          makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持无元数据净图导出')
+        );
+      } else if (detail.isActive) {
         const whereText = detail.usageLabels.length > 0 ? detail.usageLabels.join('、') : srcLabel;
         usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill is-active', `当前使用于：${whereText}`));
       } else {
@@ -1352,7 +1623,31 @@ export function createPhotosSubApp(host = {}) {
 
       sheet.appendChild(sBody);
 
-      if (!detail.isActive) {
+      if (detail.isUploaded) {
+        const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
+        const cleanRowBtn = makeEl(
+          doc,
+          'button',
+          'st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn'
+        );
+        cleanRowBtn.type = 'button';
+        cleanRowBtn.disabled = Boolean(local.exportingClean);
+        cleanRowBtn.setAttribute('data-ph-action', 'info-export-clean');
+        cleanRowBtn.appendChild(createSvgIcon(doc, 'shield', 15, 2.1));
+        cleanRowBtn.appendChild(
+          makeEl(
+            doc,
+            'span',
+            '',
+            local.exportingClean ? '导出中…' : '导出无元数据净图（清除 NAI 提示词与隐写）'
+          )
+        );
+        cleanRowBtn.addEventListener('click', () => {
+          exportCleanPhoto(detail, srcLabel);
+        });
+        sFoot.appendChild(cleanRowBtn);
+        sheet.appendChild(sFoot);
+      } else if (!detail.isActive) {
         const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
         const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
         reapplyRowBtn.type = 'button';
@@ -1428,7 +1723,12 @@ export function createPhotosSubApp(host = {}) {
     if (!doc || !container) return;
 
     const prevScroll = container.querySelector?.('.st-cp-ph-scroll');
-    if (prevScroll) local.lastScrollTop = prevScroll.scrollTop;
+    if (local.resetScrollOnNextPaint) {
+      local.lastScrollTop = 0;
+      local.resetScrollOnNextPaint = false;
+    } else if (prevScroll) {
+      local.lastScrollTop = prevScroll.scrollTop;
+    }
 
     const chatState = vm?.chatState || {};
     const chatKey = String(vm?.chatKey || '');
@@ -1437,6 +1737,7 @@ export function createPhotosSubApp(host = {}) {
       local.selectedIds.clear();
       local.selectMode = false;
       local.detailId = '';
+      local.pendingOpenDetailId = '';
       local.prevDetailId = '';
       local.infoOpen = false;
       local.chromeHidden = false;
@@ -1461,16 +1762,18 @@ export function createPhotosSubApp(host = {}) {
     const enriched = allItems.map((item) => {
       const displayUrl = toDisplayImageUrl(item.url);
       const isActive = Boolean(displayUrl && urlSet.has(displayUrl));
+      const isUploaded = item.sourceApp === 'upload' || item.kind === 'upload';
       const isInherited = Boolean(item.originChatKey && chatKey && item.originChatKey !== chatKey);
       const isFavorite = local.optimisticFavs.has(item.id)
         ? Boolean(local.optimisticFavs.get(item.id))
         : Boolean(item.favorite);
       const usageLabels = humanizeUsageLabels(displayUrl ? usageMap.get(displayUrl) : []);
-      return { ...item, displayUrl, isActive, isInherited, isFavorite, usageLabels };
+      return { ...item, displayUrl, isActive, isUploaded, isInherited, isFavorite, usageLabels };
     });
 
     const totalBytes = enriched.reduce((sum, it) => sum + (Number(it.byteSize) || 0), 0);
-    const unreferencedItems = enriched.filter((it) => !it.isActive);
+    const unreferencedItems = enriched.filter((it) => !it.isActive && !it.isUploaded);
+    const uploadedItems = enriched.filter((it) => it.isUploaded);
     const inheritedItems = enriched.filter((it) => it.isInherited);
     const albums = getAlbumDescriptors(enriched, unreferencedItems, inheritedItems);
 
@@ -1478,10 +1781,19 @@ export function createPhotosSubApp(host = {}) {
     for (const sid of [...local.selectedIds]) {
       if (!validIdSet.has(sid)) local.selectedIds.delete(sid);
     }
-    if (local.detailId && !validIdSet.has(local.detailId)) {
-      local.detailId = '';
-      local.infoOpen = false;
+    if (local.pendingOpenDetailId && validIdSet.has(local.pendingOpenDetailId)) {
+      local.detailId = local.pendingOpenDetailId;
+      local.pendingOpenDetailId = '';
       local.chromeHidden = false;
+      local.infoOpen = false;
+      local.shareMenuOpen = false;
+    }
+    if (local.detailId && !validIdSet.has(local.detailId)) {
+      if (local.pendingOpenDetailId !== local.detailId) {
+        local.detailId = '';
+        local.infoOpen = false;
+        local.chromeHidden = false;
+      }
     }
 
     const activeAlbum = local.mainTab === 'albums' && local.openAlbumId
@@ -1530,6 +1842,28 @@ export function createPhotosSubApp(host = {}) {
     nav.appendChild(makeEl(doc, 'div', 'st-cp-ph-nav__title', navCenterTitle));
 
     const navRight = makeEl(doc, 'div', 'st-cp-ph-nav__right');
+    if (!local.selectMode) {
+      const uploadPill = makeEl(
+        doc,
+        'button',
+        'st-cp-ph-pillbtn st-cp-ph-pillbtn--upload'
+      );
+      uploadPill.type = 'button';
+      uploadPill.disabled = Boolean(local.uploading);
+      uploadPill.title = '导入本地 PNG / 照片（支持解析 NAI 提示词与无元数据净图导出）';
+      uploadPill.setAttribute('title', '导入本地 PNG / 照片（支持解析 NAI 提示词与无元数据净图导出）');
+      uploadPill.setAttribute('data-ph-action', 'upload-local-photo');
+      if (!local.uploading) {
+        uploadPill.appendChild(createSvgIcon(doc, 'plus', 12, 2.5));
+      }
+      uploadPill.appendChild(makeEl(doc, 'span', '', local.uploading ? '导入中…' : '导入'));
+      uploadPill.addEventListener('click', () => {
+        local.moreMenuOpen = false;
+        openLocalPhotoPicker(doc);
+      });
+      navRight.appendChild(uploadPill);
+    }
+
     if (showingGridView && currentGridItems.length > 0) {
       const selPill = makeEl(
         doc,
@@ -1597,6 +1931,25 @@ export function createPhotosSubApp(host = {}) {
         pop.appendChild(b);
       };
 
+      const importMenuBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+      importMenuBtn.type = 'button';
+      importMenuBtn.disabled = Boolean(local.uploading);
+      importMenuBtn.setAttribute('data-ph-action', 'menu-upload-local-photo');
+      const importMenuLeft = makeEl(doc, 'span', 'st-cp-ph-popmenu__left');
+      importMenuLeft.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__chk', ''));
+      importMenuLeft.appendChild(
+        makeEl(doc, 'span', '', local.uploading ? '导入中…' : '导入本地 PNG / 照片')
+      );
+      importMenuBtn.appendChild(importMenuLeft);
+      importMenuBtn.appendChild(createSvgIcon(doc, 'upload', 15, 2));
+      importMenuBtn.addEventListener('click', () => {
+        local.moreMenuOpen = false;
+        rerender();
+        openLocalPhotoPicker(doc);
+      });
+      pop.appendChild(importMenuBtn);
+      pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+
       addOpt('标准三列网格', 'grid', local.gridCols === 3, () => {
         local.gridCols = 3;
         rerender();
@@ -1646,7 +1999,7 @@ export function createPhotosSubApp(host = {}) {
             doc,
             'div',
             'st-cp-ph-libhero__sub',
-            `${enriched.length} 张照片${unreferencedItems.length > 0 ? ` · 含 ${unreferencedItems.length} 张历史备选` : ''}`
+            `${enriched.length} 张照片${uploadedItems.length > 0 ? ` · 含 ${uploadedItems.length} 张本地导入` : ''}${unreferencedItems.length > 0 ? ` · 含 ${unreferencedItems.length} 张历史备选` : ''}`
           )
         );
         scroller.appendChild(libHero);
@@ -1655,7 +2008,7 @@ export function createPhotosSubApp(host = {}) {
         renderPhotoGridContent(doc, enriched, {
           groupedByDay: local.libraryScope === 'days',
           emptyTitle: '图库暂无照片',
-          emptyDesc: '在「相机」生成角色头像，或在微博、朋友圈、X、Facebook、Reddit、信息中点击配图显影后，照片会自动收入图库。',
+          emptyDesc: '可上传本地 NovelAI / PNG 原图归档查词并一键导出无元数据净图，也可在「相机」生成头像或在社交动态点击配图显影。',
         })
       );
     } else if (activeAlbum) {
@@ -1688,7 +2041,9 @@ export function createPhotosSubApp(host = {}) {
           emptyTitle: `「${activeAlbum.title}」暂无照片`,
           emptyDesc: activeAlbum.id === 'favorites'
             ? '点开任意照片轻点底部红心 ♥，即可将喜欢的出图收入个人收藏。'
-            : '当前相簿下还没有归档照片。',
+            : activeAlbum.id === 'upload'
+              ? '上传本地 NovelAI / PNG 照片后将自动归入此相簿，可随时查看内嵌词串并一键导出无元数据净图。'
+              : '当前相簿下还没有归档照片。',
         })
       );
     } else {
@@ -1768,6 +2123,23 @@ export function createPhotosSubApp(host = {}) {
       selBar.appendChild(centerStatus);
 
       const rightIcons = makeEl(doc, 'div', 'st-cp-ph-selbar__acts');
+      const batchCleanBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
+      batchCleanBtn.type = 'button';
+      batchCleanBtn.disabled = local.selectedIds.size === 0 || Boolean(local.batchExportingClean || local.exportingClean);
+      batchCleanBtn.title = '批量导出所选照片的无元数据净图';
+      batchCleanBtn.setAttribute('title', '批量导出所选照片的无元数据净图');
+      batchCleanBtn.setAttribute('aria-label', '批量导出所选照片的无元数据净图');
+      batchCleanBtn.setAttribute('data-ph-action', 'batch-export-clean');
+      batchCleanBtn.appendChild(createSvgIcon(doc, 'shield', 18, 2));
+      batchCleanBtn.addEventListener('click', () => {
+        const orderedInGrid = currentGridItems.filter((x) => local.selectedIds.has(x.id));
+        const targets = orderedInGrid.length > 0
+          ? orderedInGrid
+          : enriched.filter((x) => local.selectedIds.has(x.id));
+        batchExportCleanPhotos(targets);
+      });
+      rightIcons.appendChild(batchCleanBtn);
+
       const batchFavBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
       batchFavBtn.type = 'button';
       batchFavBtn.disabled = local.selectedIds.size === 0;
@@ -1843,6 +2215,12 @@ export function createPhotosSubApp(host = {}) {
     const actionSheet = buildDeleteActionSheet(doc);
     if (actionSheet) {
       container.appendChild(actionSheet);
+    }
+
+    // 7. Persistent hidden local photo file picker (kept inside root DOM for iOS Safari / WebKit reliability)
+    const hiddenFileInput = ensureLocalPhotoInput(doc);
+    if (hiddenFileInput) {
+      container.appendChild(hiddenFileInput);
     }
 
     // Auto-focus newly opened photo viewer so Escape / Arrow keys work immediately

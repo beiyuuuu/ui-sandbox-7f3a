@@ -3879,6 +3879,7 @@ export function createCyberPhoneUI(callbacks) {
       onDeletePhotos: (payload) => safePhCall('onDeletePhotos', payload),
       onReapplyPhoto: (payload) => safePhCall('onReapplyPhoto', payload),
       onToggleFavoritePhoto: (payload) => safePhCall('onToggleFavoritePhoto', payload),
+      onUploadLocalPhotos: (payload) => safePhCall('onUploadLocalPhotos', payload),
     };
     return photosSubApp.render(phVm, phCallbacks);
   }

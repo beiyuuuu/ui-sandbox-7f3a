@@ -298,12 +298,14 @@ import {
 } from './src/core/prompt-inspector.js';
 import {
   sanitizeCameraConfig,
+  sanitizeGeneratedImageUrl,
   resolveActiveImagePlan,
   probeImageBackendStatus,
   generateImageViaBridge,
   compressGeneratedImageDataUrl,
   uploadCyberPhoneImage,
   deleteCyberPhoneImage,
+  extractEmbeddedPngMetadata,
   parseImageGenPromptOutput,
   buildMediaTaggerContext,
   buildAvatarStudioContext,
@@ -6794,6 +6796,99 @@ function createUICallbacks() {
         'info'
       );
       renderAll();
+    },
+
+    onUploadLocalPhotos: async ({ files = [] } = {}) => {
+      const list = Array.isArray(files) ? files.slice(0, 12) : [];
+      if (list.length === 0) {
+        return { ok: false, importedIds: [], count: 0, recognizedMetaCount: 0, error: '未选择可导入的图片' };
+      }
+
+      const context = getHostContext();
+      const chatKey = getChatKey(context);
+      const importedIds = [];
+      let recognizedMetaCount = 0;
+
+      for (const file of list) {
+        if (!file || typeof file !== 'object') continue;
+        const safeDataUrl = sanitizeGeneratedImageUrl(String(file.dataUrl || ''), { maxDataLen: 30000000 });
+        if (!safeDataUrl || !safeDataUrl.startsWith('data:image/')) continue;
+
+        const fmtMatch = /^data:image\/(png|webp|jpeg|jpg|gif);base64,/i.exec(safeDataUrl);
+        const fmt = fmtMatch ? fmtMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'png';
+        const meta = extractEmbeddedPngMetadata(safeDataUrl);
+
+        // Lossless disk upload — never pass through lossy WebP compression
+        const uploaded = await uploadCyberPhoneImage({
+          context,
+          base64: safeDataUrl,
+          format: fmt,
+          dataUrl: safeDataUrl,
+          filenamePrefix: 'cp_upload',
+        });
+
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, importedIds: [], error: '已切换聊天角色卡，已中止导入' };
+        }
+        if (!uploaded.ok || !uploaded.url) continue;
+
+        const cleanTitle = String(file.name || '')
+          .trim()
+          .replace(/\.(png|webp|jpg|jpeg|gif)$/i, '')
+          .trim()
+          .slice(0, 80) || '本地导入图片';
+
+        const b64Part = safeDataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
+        const rawByteSize = Number(file.byteSize);
+        const byteSize = Number.isFinite(rawByteSize) && rawByteSize > 0
+          ? Math.round(rawByteSize)
+          : Math.round(b64Part.length * 0.75);
+
+        const appended = appendPhotoRecord(runtimeState.chatState, {
+          url: uploaded.url,
+          diskPath: uploaded.diskPath,
+          originChatKey: chatKey,
+          kind: 'upload',
+          sourceApp: 'upload',
+          title: cleanTitle,
+          prompt: meta.prompt || '',
+          rawPrompt: meta.prompt || '',
+          negative: meta.negative || '',
+          rawNegative: '',
+          characters: meta.characters || [],
+          seed: meta.seed,
+          backend: meta.backend || '本地导入',
+          format: uploaded.format || fmt,
+          size: meta.size || 'portrait',
+          byteSize,
+          createdAt: Date.now(),
+        });
+        runtimeState.chatState = appended.state;
+        if (appended.item?.id) {
+          importedIds.push(appended.item.id);
+          if (meta.hasEmbeddedMetadata) recognizedMetaCount += 1;
+        }
+      }
+
+      if (importedIds.length === 0) {
+        notifyIsland('未能导入有效图片（仅支持 PNG / JPG / WebP / GIF）', 'error');
+        return { ok: false, importedIds: [], count: 0, recognizedMetaCount: 0, error: '未能导入有效图片' };
+      }
+
+      saveChatState(context, runtimeState.chatState);
+      renderAll();
+      notifyIsland(
+        recognizedMetaCount > 0
+          ? `已导入 ${importedIds.length} 张照片（已识别内嵌提示词，可一键导出无元数据净图）`
+          : `已导入 ${importedIds.length} 张照片至本聊天相册`,
+        'success'
+      );
+      return {
+        ok: true,
+        importedIds,
+        count: importedIds.length,
+        recognizedMetaCount,
+      };
     },
   };
 }

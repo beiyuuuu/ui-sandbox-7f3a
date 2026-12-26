@@ -171,7 +171,7 @@ export function normalizeDiskImagePath(rawPath) {
 }
 
 export function toDisplayImageUrl(rawPath) {
-  const clean = sanitizeGeneratedImageUrl(rawPath);
+  const clean = sanitizeGeneratedImageUrl(rawPath, { maxDataLen: 30000000 });
   if (!clean) return '';
   if (clean.startsWith('user/images/')) return `/${clean}`;
   return clean;
@@ -2879,7 +2879,7 @@ export async function uploadCyberPhoneImage({
   const filename = `${String(filenamePrefix || 'cp').replace(/[^A-Za-z0-9_-]/g, '')}_${Date.now()}_${rand6}`;
   const fallbackDataUrl = sanitizeGeneratedImageUrl(
     dataUrl || (rawBase64 ? `data:image/${safeFmt === 'jpg' ? 'jpeg' : safeFmt};base64,${rawBase64}` : ''),
-    { maxDataLen: 4000000 }
+    { maxDataLen: 30000000 }
   );
 
   if (typeof fetchImpl !== 'function' || typeof context?.getRequestHeaders !== 'function' || !rawBase64) {
@@ -4038,7 +4038,7 @@ export function buildStandaloneAvatarStudioPrompt({
  * 6. Chat-Scoped Photos State & Branch-Safe Deletion Helpers
  * -------------------------------------------------------------------------- */
 
-const VALID_PHOTO_KINDS = new Set(['avatar', 'social', 'imessage']);
+const VALID_PHOTO_KINDS = new Set(['avatar', 'social', 'imessage', 'upload']);
 
 export function createFreshPhotosState() {
   return {
@@ -4055,7 +4055,7 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
   const characters = Array.isArray(raw.characters)
     ? raw.characters
       .filter((c) => isPlainObject(c))
-      .slice(0, 3)
+      .slice(0, 6)
       .map((c) => ({
         name: clampString(c.name, 80, ''),
         tag: clampString(c.tag, 1200, ''),
@@ -4860,7 +4860,7 @@ export async function exportCleanImageWithoutMetadata({
   fetchImpl = globalThis.fetch,
   ImageCtor = globalThis.Image,
 } = {}) {
-  const safeUrl = sanitizeGeneratedImageUrl(imageUrl);
+  const safeUrl = sanitizeGeneratedImageUrl(imageUrl, { maxDataLen: 30000000 });
   if (!safeUrl) {
     return { ok: false, blob: null, bytes: null, mimeType: '', fileName: '', strippedStealth: false, removedCount: 0, error: '图片地址无效或不可访问' };
   }
@@ -4983,4 +4983,256 @@ export async function exportCleanImageWithoutMetadata({
     removedCount: 0,
     error: '无法读取原图字节进行无痕导出',
   };
+}
+
+function decodePngLatin1(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function decodePngChunkText(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return '';
+  if (typeof TextDecoder === 'function') {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      try {
+        return new TextDecoder('latin1').decode(bytes);
+      } catch {
+        // fall through to manual Latin-1 decode
+      }
+    }
+  }
+  return decodePngLatin1(bytes);
+}
+
+function decodePngInputToBytes(inputBytesOrDataUrl) {
+  if (inputBytesOrDataUrl instanceof Uint8Array) return inputBytesOrDataUrl;
+  if (inputBytesOrDataUrl instanceof ArrayBuffer) return new Uint8Array(inputBytesOrDataUrl);
+  if (ArrayBuffer.isView(inputBytesOrDataUrl)) {
+    return new Uint8Array(
+      inputBytesOrDataUrl.buffer,
+      inputBytesOrDataUrl.byteOffset,
+      inputBytesOrDataUrl.byteLength
+    );
+  }
+  if (typeof inputBytesOrDataUrl !== 'string') return null;
+  const trimmed = inputBytesOrDataUrl.trim();
+  if (!trimmed) return null;
+  try {
+    if (/^data:/i.test(trimmed)) {
+      return decodeDataUrlToBytes(trimmed);
+    }
+    const cleanB64 = trimmed.replace(/\s+/g, '');
+    if (cleanB64.length < 8 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) return null;
+    if (typeof globalThis.atob === 'function') {
+      const bin = globalThis.atob(cleanB64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    if (typeof globalThis.Buffer !== 'undefined') {
+      return new Uint8Array(globalThis.Buffer.from(cleanB64, 'base64'));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function firstNonEmptyString(...candidates) {
+  for (const val of candidates) {
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (s) return s;
+    }
+  }
+  return '';
+}
+
+/**
+ * Zero-dependency pure parser for embedded PNG metadata (NovelAI V3/V4/V4.5/V5 and SD WebUI/Forge/ComfyUI).
+ * Accepts Uint8Array, ArrayBuffer, DataURL string, or raw Base64 string. Never throws on malformed input.
+ */
+export function extractEmbeddedPngMetadata(inputBytesOrDataUrl) {
+  const result = {
+    isPng: false,
+    width: 0,
+    height: 0,
+    size: 'square',
+    prompt: '',
+    negative: '',
+    characters: [],
+    seed: null,
+    backend: '本地导入',
+    hasEmbeddedMetadata: false,
+  };
+
+  try {
+    const bytes = decodePngInputToBytes(inputBytesOrDataUrl);
+    if (!bytes || !hasPngSignature(bytes)) {
+      return result;
+    }
+
+    result.isPng = true;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const chunks = Object.create(null);
+    let offset = 8;
+
+    while (offset + 12 <= bytes.length) {
+      const dataLen = view.getUint32(offset, false);
+      const chunkTotal = 12 + dataLen;
+      if (dataLen > bytes.length || offset + chunkTotal > bytes.length) {
+        break;
+      }
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7]
+      );
+      const payload = bytes.subarray(offset + 8, offset + 8 + dataLen);
+
+      if (type === 'IHDR' && dataLen >= 8) {
+        const w = view.getUint32(offset + 8, false);
+        const h = view.getUint32(offset + 12, false);
+        result.width = w;
+        result.height = h;
+        if (w > 0 && h > 0) {
+          if (h > w * 1.08) result.size = 'portrait';
+          else if (w > h * 1.08) result.size = 'landscape';
+          else result.size = 'square';
+        }
+      } else if (type === 'tEXt') {
+        const nulIdx = payload.indexOf(0);
+        if (nulIdx > 0) {
+          const keyword = decodePngLatin1(payload.subarray(0, nulIdx)).trim();
+          const value = decodePngChunkText(payload.subarray(nulIdx + 1));
+          if (keyword) chunks[keyword] = value;
+        }
+      } else if (type === 'iTXt') {
+        const nul1 = payload.indexOf(0);
+        if (nul1 > 0 && nul1 + 3 <= payload.length) {
+          const keyword = decodePngLatin1(payload.subarray(0, nul1)).trim();
+          const compressionFlag = payload[nul1 + 1];
+          if (keyword && compressionFlag === 0) {
+            const nul2 = payload.indexOf(0, nul1 + 3);
+            if (nul2 !== -1) {
+              const nul3 = payload.indexOf(0, nul2 + 1);
+              if (nul3 !== -1) {
+                chunks[keyword] = decodePngChunkText(payload.subarray(nul3 + 1));
+              }
+            }
+          }
+        }
+      } else if (type === 'IEND') {
+        break;
+      }
+
+      offset += chunkTotal;
+    }
+
+    let commentObj = null;
+    if (typeof chunks.Comment === 'string' && chunks.Comment.trim()) {
+      try {
+        const parsed = JSON.parse(chunks.Comment);
+        if (isPlainObject(parsed)) commentObj = parsed;
+      } catch {
+        commentObj = null;
+      }
+    }
+
+    const softwareStr = String(chunks.Software || '');
+    const isNovelAi = Boolean(commentObj) || /novelai/i.test(softwareStr);
+
+    if (isNovelAi) {
+      result.prompt = firstNonEmptyString(
+        commentObj?.v4_prompt?.caption?.base_caption,
+        commentObj?.prompt,
+        chunks.Description
+      );
+      result.negative = firstNonEmptyString(
+        commentObj?.v4_negative_prompt?.caption?.base_caption,
+        commentObj?.uc
+      );
+
+      const v4CharCaptions = commentObj?.v4_prompt?.caption?.char_captions;
+      const legacyCharPrompts = commentObj?.characterPrompts;
+      if (Array.isArray(v4CharCaptions) && v4CharCaptions.some((c) => typeof c?.char_caption === 'string' && c.char_caption.trim())) {
+        result.characters = v4CharCaptions
+          .map((c) => (typeof c?.char_caption === 'string' ? c.char_caption.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 6)
+          .map((tag, i) => ({
+            name: `角色 ${i + 1}`,
+            tag,
+            nl: '',
+          }));
+      } else if (Array.isArray(legacyCharPrompts) && legacyCharPrompts.some((c) => typeof c?.prompt === 'string' && c.prompt.trim())) {
+        result.characters = legacyCharPrompts
+          .map((c) => (typeof c?.prompt === 'string' ? c.prompt.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 6)
+          .map((tag, i) => ({
+            name: `角色 ${i + 1}`,
+            tag,
+            nl: '',
+          }));
+      }
+
+      if (
+        commentObj
+        && commentObj.seed !== undefined
+        && commentObj.seed !== null
+        && commentObj.seed !== ''
+        && Number.isFinite(Number(commentObj.seed))
+      ) {
+        result.seed = Number(commentObj.seed);
+      }
+
+      result.hasEmbeddedMetadata = Boolean(
+        result.prompt || result.negative || result.characters.length > 0 || result.seed !== null
+      );
+
+      const cleanSource = String(chunks.Source || '').replace(/^NovelAI Diffusion\s*/i, '').trim();
+      result.backend = cleanSource
+        ? `NovelAI · ${cleanSource}`.slice(0, 40)
+        : 'NovelAI (本地导入)';
+    } else if (typeof chunks.parameters === 'string' && chunks.parameters.trim()) {
+      const rawParams = chunks.parameters.replace(/\r\n?/g, '\n').trim();
+      let headPart = rawParams;
+      let stepsPart = '';
+      const stepsMatch = /\nSteps:\s*/i.exec(rawParams);
+      if (stepsMatch) {
+        headPart = rawParams.slice(0, stepsMatch.index);
+        stepsPart = rawParams.slice(stepsMatch.index + 1);
+      }
+
+      const negMatch = /\nNegative prompt:\s*/i.exec(headPart);
+      if (negMatch) {
+        result.prompt = headPart.slice(0, negMatch.index).trim();
+        result.negative = headPart.slice(negMatch.index + negMatch[0].length).trim();
+      } else if (/^Negative prompt:\s*/i.test(headPart)) {
+        result.prompt = '';
+        result.negative = headPart.replace(/^Negative prompt:\s*/i, '').trim();
+      } else {
+        result.prompt = headPart.trim();
+      }
+
+      const seedMatch = /\bSeed:\s*(\d+)/i.exec(stepsPart || rawParams);
+      if (seedMatch && Number.isFinite(Number(seedMatch[1]))) {
+        result.seed = Number(seedMatch[1]);
+      }
+
+      result.backend = 'SD (本地导入)';
+      result.hasEmbeddedMetadata = Boolean(result.prompt || result.negative || result.seed !== null);
+    }
+  } catch {
+    // Malformed inputs must never throw; return safe partial/default structure
+  }
+
+  return result;
 }

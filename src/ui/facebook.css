@@ -2983,3 +2983,12 @@
 #st-cyber-phone-root .st-cp-fb-danger-button:hover {
   background: rgba(228, 30, 63, 0.18);
 }
+
+/* v0.7.11: Hide Facebook bottom tabbar while soft keyboard is focused on touch devices */
+@supports selector(:has(*)) {
+  @media (pointer: coarse) {
+    #st-cyber-phone-root .st-cp-fb:has(input:focus, textarea:focus) .st-cp-fb-tabbar {
+      display: none !important;
+    }
+  }
+}

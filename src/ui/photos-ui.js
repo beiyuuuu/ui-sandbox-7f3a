@@ -1089,7 +1089,8 @@ export function createPhotosSubApp(host = {}) {
       });
       shareMenu.appendChild(origBtn);
 
-      if (detail.prompt || detail.nl || !detail.isActive) {
+      const negPromptText = String(detail.negative || detail.rawNegative || '').trim();
+      if (detail.prompt || detail.nl || negPromptText || !detail.isActive) {
         shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
       }
 
@@ -1116,6 +1117,19 @@ export function createPhotosSubApp(host = {}) {
           rerender();
         });
         shareMenu.appendChild(b2);
+      }
+      if (negPromptText) {
+        const bNeg = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+        bNeg.type = 'button';
+        bNeg.setAttribute('data-ph-action', 'copy-negative-prompt');
+        bNeg.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制负面生图词'));
+        bNeg.appendChild(createSvgIcon(doc, 'copy', 14, 2));
+        bNeg.addEventListener('click', () => {
+          local.shareMenuOpen = false;
+          copyText(negPromptText, '负面 Prompt');
+          rerender();
+        });
+        shareMenu.appendChild(bNeg);
       }
       if (!detail.isActive) {
         const b3 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
@@ -1172,7 +1186,7 @@ export function createPhotosSubApp(host = {}) {
     infoBtn.setAttribute('aria-label', '查看照片 EXIF 与生图信息');
     infoBtn.setAttribute('data-ph-action', 'toggle-info');
     infoBtn.appendChild(createSvgIcon(doc, 'info', 20, 1.9));
-    if (detail.prompt || detail.nl) {
+    if (detail.prompt || detail.nl || detail.negative || detail.rawNegative) {
       infoBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-toolbar__sparkle'));
     }
     infoBtn.addEventListener('click', () => {
@@ -1310,6 +1324,30 @@ export function createPhotosSubApp(host = {}) {
           pCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `NL: ${detail.nl}`));
         }
         sBody.appendChild(pCard);
+      }
+
+      // Negative Prompt Inspector Card
+      const fullNegText = String(detail.negative || detail.rawNegative || '').trim();
+      const rawNegText = String(detail.rawNegative || '').trim();
+      if (fullNegText) {
+        const nCard = makeEl(doc, 'div', 'st-cp-ph-promptcard');
+        const nHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
+        nHead.appendChild(makeEl(doc, 'span', '', '负面提示词 (Negative)'));
+        const copyNegBtn = makeEl(doc, 'button', 'st-cp-ph-copybtn');
+        copyNegBtn.type = 'button';
+        copyNegBtn.setAttribute('data-ph-action', 'copy-info-negative');
+        copyNegBtn.appendChild(createSvgIcon(doc, 'copy', 12, 2));
+        copyNegBtn.appendChild(makeEl(doc, 'span', '', '复制'));
+        copyNegBtn.addEventListener('click', () => copyText(fullNegText, '负面 Prompt'));
+        nHead.appendChild(copyNegBtn);
+        nCard.appendChild(nHead);
+        nCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__code', fullNegText));
+        if (rawNegText && rawNegText !== fullNegText) {
+          nCard.appendChild(
+            makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `场景补充负面: ${rawNegText}`)
+          );
+        }
+        sBody.appendChild(nCard);
       }
 
       sheet.appendChild(sBody);

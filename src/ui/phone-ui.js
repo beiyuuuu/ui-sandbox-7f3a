@@ -1069,6 +1069,7 @@ export function createCyberPhoneUI(callbacks) {
     addContactOpen: false,
     addDraft: null,
     expanded: new Set(),
+    activeReplyPostId: '',
     drafts: {
       post: '',
       postTopic: '',
@@ -1164,10 +1165,12 @@ export function createCyberPhoneUI(callbacks) {
   };
 
   const refs = {};
-  const timers = { clock: 0, ticker: 0, island: 0, flush: 0, notesToast: 0, orbIdle: 0, orbKbd: 0 };
+  const timers = { clock: 0, ticker: 0, island: 0, flush: 0, notesToast: 0, orbIdle: 0, orbKbd: 0, replyDockHold: 0 };
   const listeners = [];
   let composing = false;
   let composingEl = null;
+  let replyDockPointerHold = false;
+  let replyDockFocusEpoch = 0;
   let deferred = false;
   let isFullscreen = false;
   let shellPos = null;
@@ -1896,6 +1899,7 @@ export function createCyberPhoneUI(callbacks) {
       try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
     }
     if (!open) {
+      ui.activeReplyPostId = '';
       const a = doc && doc.activeElement;
       if (a && refs.root && refs.root.contains(a)) {
         try { a.blur(); } catch (_) { /* ignore */ }
@@ -1919,6 +1923,7 @@ export function createCyberPhoneUI(callbacks) {
   function switchScreen(screen, opts) {
     composing = false;
     composingEl = null;
+    ui.activeReplyPostId = '';
     const s = oneOf(screen, SCREENS, 'home');
     if (isObj(opts) && (opts.walletTab === 'ai' || opts.walletTab === 'phone')) {
       ui.walletTab = opts.walletTab;
@@ -1954,6 +1959,7 @@ export function createCyberPhoneUI(callbacks) {
     emit('onSwitchScreen', s);
   }
   function openWeibo(tab, extra) {
+    ui.activeReplyPostId = '';
     ui.weiboVisitor = null;
     ui.weiboNavStack = [];
     ui.weiboTab = oneOf(tab, WEIBO_TABS, ui.weiboTab);
@@ -2081,6 +2087,7 @@ export function createCyberPhoneUI(callbacks) {
     if (ui.weiboNavStack.length > 20) ui.weiboNavStack.shift();
   }
   function weiboBackOrHome() {
+    ui.activeReplyPostId = '';
     if (ui.weiboNavStack.length > 0) {
       const prev = ui.weiboNavStack.pop();
       if (prev) {
@@ -2118,6 +2125,7 @@ export function createCyberPhoneUI(callbacks) {
       if (!(ui.weiboTab === 'me' && !ui.weiboVisitor && vm.weibo.activeAccount === ownMode)) {
         pushWeiboNavSnapshot();
       }
+      ui.activeReplyPostId = '';
       ui.weiboVisitor = null;
       ui.relationEditing = '';
       ui.weiboTab = 'me';
@@ -2140,6 +2148,7 @@ export function createCyberPhoneUI(callbacks) {
       normalizeWeiboLookup(p.authorName) === nameKey ||
       (handleKey && normalizeWeiboLookup(p.authorHandle) === handleKey)
     ));
+    ui.activeReplyPostId = '';
     ui.weiboVisitor = { name: displayName, handle: cleanHandle };
     ui.weiboVisitorTab = hasAuthored ? 'posts' : 'related';
     ui.relationEditing = '';
@@ -2216,6 +2225,7 @@ export function createCyberPhoneUI(callbacks) {
     const tag = `@${contact.name} `;
     const cur = ui.drafts.post;
     if (!cur.includes(`@${contact.name}`)) ui.drafts.post = cur.trim() ? `${tag}${cur}` : tag;
+    ui.activeReplyPostId = '';
     ui.drafts.composerOpen = true;
     if (!ui.weiboVisitor) ui.weiboTab = 'feed';
     ui.focusRequest = 'composer';
@@ -2291,6 +2301,7 @@ export function createCyberPhoneUI(callbacks) {
     if (ui.islandSeq === seq) notifyIsland(`已添加 ${name}`, 'success');
   }
   function setTopicFilter(tag) {
+    ui.activeReplyPostId = '';
     if (ui.weiboVisitor) {
       pushWeiboNavSnapshot();
       ui.weiboVisitor = null;
@@ -2307,6 +2318,7 @@ export function createCyberPhoneUI(callbacks) {
     if (ui.expanded.has(postId)) {
       ui.expanded.delete(postId);
       if (ui.justExpandedPostId === postId) ui.justExpandedPostId = '';
+      if (ui.activeReplyPostId === postId) ui.activeReplyPostId = '';
     } else {
       ui.expanded.add(postId);
       ui.justExpandedPostId = postId;
@@ -2458,6 +2470,7 @@ export function createCyberPhoneUI(callbacks) {
       if (replyTarget && ui.drafts.commentReplyTargets[postId]?.commentId === replyTarget.commentId) {
         delete ui.drafts.commentReplyTargets[postId];
       }
+      if (ui.activeReplyPostId === postId) ui.activeReplyPostId = '';
       if (ui.islandSeq === seq) {
         notifyIsland(
           vm.prefs.refreshTriggerMode === 'manual_only'
@@ -2475,6 +2488,7 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function startEditProfile() {
+    ui.activeReplyPostId = '';
     const acc = activeAccount();
     ui.profileDraft = {
       handle: acc.handle,
@@ -5141,7 +5155,7 @@ export function createCyberPhoneUI(callbacks) {
             class: `st-cp-wb-toptab${tab === k ? ' is-active' : ''}`,
             'aria-selected': tab === k ? 'true' : 'false',
             'data-cp-focus': `top-tab:${k}`,
-            onclick: () => { if (ui.weiboTab !== k) { ui.weiboTab = k; paint(true); } },
+            onclick: () => { if (ui.weiboTab !== k) { ui.activeReplyPostId = ''; ui.weiboTab = k; paint(true); } },
           }, label)))
         : h('div', { class: 'st-cp-wb-header__center' },
           h('span', { class: 'st-cp-wb-header__pagetitle', text: tab === 'mutual' ? '互关人脉' : '我的主页' }));
@@ -5185,6 +5199,16 @@ export function createCyberPhoneUI(callbacks) {
         closeBtn()),
       busy ? h('div', { class: 'st-cp-progress', role: 'progressbar', 'aria-label': vm.generatingLabel || '正在刷新' }) : null);
 
+    const canShowReplyDock = !ui.drafts.composerOpen
+      && !ui.editingProfile
+      && (Boolean(visitor) || tab === 'feed' || tab === 'following' || tab === 'me');
+    const activeReplyPost = (canShowReplyDock && ui.activeReplyPostId)
+      ? arr(wb.posts).find((x) => x && x.id === ui.activeReplyPostId) || null
+      : null;
+    if (ui.activeReplyPostId && !activeReplyPost) {
+      ui.activeReplyPostId = '';
+    }
+
     let body;
     if (visitor) { refs.ticker = null; body = buildWeiboVisitorProfile(visitor); }
     else if (tab === 'hot') { refs.ticker = null; body = buildHotTab(); }
@@ -5201,6 +5225,7 @@ export function createCyberPhoneUI(callbacks) {
         'aria-selected': isTabActive ? 'true' : 'false',
         'data-cp-focus': `tab:${k}`,
         onclick: () => {
+          ui.activeReplyPostId = '';
           ui.weiboVisitor = null;
           ui.weiboNavStack = [];
           ui.relationEditing = '';
@@ -5220,19 +5245,20 @@ export function createCyberPhoneUI(callbacks) {
         'aria-label': hasDraft ? '继续编辑微博草稿' : '发微博',
         title: '发微博',
         'data-cp-focus': 'composer-open',
-        onclick: () => { ui.drafts.composerOpen = true; ui.focusRequest = 'composer'; paint(true); },
+        onclick: () => { ui.activeReplyPostId = ''; ui.drafts.composerOpen = true; ui.focusRequest = 'composer'; paint(true); },
       },
       icon('plus'),
       hasDraft ? h('span', { class: 'st-cp-wb-tabbar__draftdot', 'aria-hidden': 'true' }) : null),
       tabBtn('mutual', '互关', 'userplus'),
       tabBtn('me', '我', 'user'));
 
+    const bottomBar = activeReplyPost ? buildWeiboReplyDock(activeReplyPost) : tabbar;
     const scrollKey = visitor ? `weibo:visitor:${visitor.name}` : `weibo:${tab}`;
-    return h('div', { class: 'st-cp-app st-cp-weibo' },
+    return h('div', { class: `st-cp-app st-cp-weibo${activeReplyPost ? ' is-replydock-open' : ''}` },
       header,
       scroller(scrollKey, 'st-cp-wb-scroll',
         h('div', { class: 'st-cp-wb-body' }, bannerEls(true), body)),
-      tabbar,
+      bottomBar,
       ui.drafts.composerOpen ? buildComposer() : null);
   }
 
@@ -5359,13 +5385,118 @@ export function createCyberPhoneUI(callbacks) {
     return lines.join('\n').trim() || '分享了一条微博';
   }
 
+  function armReplyDockPointerHold() {
+    replyDockPointerHold = true;
+    if (timers.replyDockHold && win) {
+      win.clearTimeout(timers.replyDockHold);
+      timers.replyDockHold = 0;
+    }
+    if (win && typeof win.setTimeout === 'function') {
+      timers.replyDockHold = win.setTimeout(() => {
+        replyDockPointerHold = false;
+        timers.replyDockHold = 0;
+      }, 260);
+    } else {
+      replyDockPointerHold = false;
+    }
+  }
+
+  function scrollWeiboReplyIntoView(postId) {
+    const cleanPid = str(postId).trim();
+    if (!cleanPid || !refs.screen || typeof refs.screen.querySelector !== 'function') return;
+    const scrollerEl = refs.screen.querySelector('.st-cp-wb-scroll');
+    if (!scrollerEl || typeof scrollerEl.querySelectorAll !== 'function') return;
+    const rt = ui.drafts.commentReplyTargets[cleanPid] || null;
+    let targetEl = null;
+    if (rt && rt.commentId) {
+      for (const node of scrollerEl.querySelectorAll('[data-wb-comment-id]')) {
+        if (node.getAttribute('data-wb-comment-id') === rt.commentId &&
+            (!node.getAttribute('data-wb-post-id') || node.getAttribute('data-wb-post-id') === cleanPid)) {
+          targetEl = node;
+          break;
+        }
+      }
+    }
+    if (!targetEl) {
+      for (const node of scrollerEl.querySelectorAll('[data-wb-reply-entry]')) {
+        if (node.getAttribute('data-wb-reply-entry') === cleanPid) {
+          targetEl = node;
+          break;
+        }
+      }
+    }
+    if (!targetEl) {
+      for (const node of scrollerEl.querySelectorAll('[data-wb-post-id]')) {
+        if (node.getAttribute('data-wb-post-id') === cleanPid) {
+          targetEl = node;
+          break;
+        }
+      }
+    }
+    if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function' || typeof scrollerEl.getBoundingClientRect !== 'function') return;
+    const sRect = scrollerEl.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    if (!sRect.height) return;
+    const pad = 12;
+    let nextTop = scrollerEl.scrollTop;
+    if (tRect.height > sRect.height - pad * 2) {
+      const deltaBottom = tRect.bottom - (sRect.bottom - pad);
+      if (deltaBottom > 0 || tRect.top < sRect.top) {
+        nextTop = scrollerEl.scrollTop + deltaBottom;
+      }
+    } else if (tRect.bottom > sRect.bottom - pad) {
+      nextTop = scrollerEl.scrollTop + (tRect.bottom - (sRect.bottom - pad));
+    } else if (tRect.top < sRect.top + pad) {
+      nextTop = scrollerEl.scrollTop - ((sRect.top + pad) - tRect.top);
+    }
+    nextTop = Math.max(0, nextTop);
+    if (Math.abs(nextTop - scrollerEl.scrollTop) > 1) {
+      scrollerEl.scrollTop = nextTop;
+      const sk = scrollerEl.getAttribute('data-cp-scroll-key');
+      if (sk) ui.scroll[sk] = nextTop;
+    }
+  }
+
+  function scheduleWeiboReplyScroll(postId) {
+    const cleanPid = str(postId).trim();
+    if (!cleanPid) return;
+    scrollWeiboReplyIntoView(cleanPid);
+    if (win && typeof win.setTimeout === 'function') {
+      win.setTimeout(() => {
+        if (ui.activeReplyPostId === cleanPid) scrollWeiboReplyIntoView(cleanPid);
+      }, 100);
+      win.setTimeout(() => {
+        if (ui.activeReplyPostId === cleanPid) scrollWeiboReplyIntoView(cleanPid);
+      }, 280);
+    }
+  }
+
+  function activateWeiboReplyDock(postId) {
+    const cleanPid = str(postId).trim();
+    if (!cleanPid) return;
+    replyDockFocusEpoch += 1;
+    ui.expanded.add(cleanPid);
+    ui.activeReplyPostId = cleanPid;
+    ui.focusRequest = `reply:${cleanPid}`;
+    paint(true);
+    scheduleWeiboReplyScroll(cleanPid);
+  }
+
   function setWeiboReplyTarget(postId, comment) {
     const cleanPid = str(postId).trim();
     if (!cleanPid || !comment) return;
+    ui.expanded.add(cleanPid);
     const cur = ui.drafts.commentReplyTargets[cleanPid];
     if (cur && cur.commentId === comment.id) {
       delete ui.drafts.commentReplyTargets[cleanPid];
-      ui.focusRequest = `reply:${cleanPid}`;
+      if (ui.activeReplyPostId === cleanPid) {
+        if (str(ui.drafts.comments[cleanPid]).trim()) {
+          replyDockFocusEpoch += 1;
+          ui.focusRequest = `reply:${cleanPid}`;
+        } else {
+          ui.activeReplyPostId = '';
+        }
+      }
       paint(true);
       return;
     }
@@ -5375,15 +5506,22 @@ export function createCyberPhoneUI(callbacks) {
       badgeText: str(comment.badgeText),
       snippet: str(comment.content).replace(/\s+/g, ' ').trim().slice(0, 120),
     };
+    replyDockFocusEpoch += 1;
+    ui.activeReplyPostId = cleanPid;
     ui.focusRequest = `reply:${cleanPid}`;
     paint(true);
+    scheduleWeiboReplyScroll(cleanPid);
   }
 
   function clearWeiboReplyTarget(postId, focusInput = true) {
     const cleanPid = str(postId).trim();
     if (!cleanPid || !ui.drafts.commentReplyTargets[cleanPid]) return;
     delete ui.drafts.commentReplyTargets[cleanPid];
-    if (focusInput) ui.focusRequest = `reply:${cleanPid}`;
+    if (focusInput) {
+      replyDockFocusEpoch += 1;
+      ui.activeReplyPostId = cleanPid;
+      ui.focusRequest = `reply:${cleanPid}`;
+    }
     paint(true);
   }
 
@@ -5391,6 +5529,7 @@ export function createCyberPhoneUI(callbacks) {
     const cleanId = str(postId).trim();
     if (!cleanId) return;
     ui.expanded.delete(cleanId);
+    if (ui.activeReplyPostId === cleanId) ui.activeReplyPostId = '';
     delete ui.drafts.comments[cleanId];
     delete ui.drafts.commentReplyTargets[cleanId];
     vm.weibo.posts = arr(vm.weibo.posts).filter((x) => x && x.id !== cleanId);
@@ -5552,7 +5691,11 @@ export function createCyberPhoneUI(callbacks) {
       ? h('ul', { class: 'st-cp-comments__list' }, p.comments.map((c) => {
         const cPulse = ui.likePulse.has(`c:${pid}:${c.id}`);
         const isReplyTarget = Boolean(replyTarget && replyTarget.commentId === c.id);
-        return h('li', { class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}${isReplyTarget ? ' is-reply-target' : ''}` },
+        return h('li', {
+          class: `st-cp-comment${c.isPlayerReply ? ' st-cp-comment--mine' : ''}${isReplyTarget ? ' is-reply-target' : ''}`,
+          'data-wb-comment-id': str(c.id),
+          'data-wb-post-id': str(pid),
+        },
           (() => {
             const cAlt = c.isPlayerReply && c.accountMode === 'alt' ? '__weibo_alt__' : '';
             const cKey = cAlt || (c.isPlayerReply ? '__self__' : buildPersonAvatarKey(c.authorName));
@@ -5632,25 +5775,99 @@ export function createCyberPhoneUI(callbacks) {
       }))
       : h('div', { class: 'st-cp-comments__empty', text: '还没有评论，快来抢沙发' });
 
-    const replyBanner = replyTarget
-      ? h('div', { class: 'st-cp-reply-target' },
-          h('div', { class: 'st-cp-reply-target__info' },
-            h('span', { class: 'st-cp-reply-target__who', text: `回复 @${replyTarget.authorName}` }),
-            replyTarget.snippet
-              ? h('span', { class: 'st-cp-reply-target__quote', text: `：${replyTarget.snippet}` })
-              : null),
-          h('button', {
-            type: 'button',
-            class: 'st-cp-reply-target__cancel',
-            title: '取消定点回复，改为直接评论原博',
-            'aria-label': `取消回复 ${replyTarget.authorName}`,
-            'data-cp-focus': `reply-cancel:${pid}`,
-            onclick: (e) => {
-              e.stopPropagation();
-              clearWeiboReplyTarget(pid, true);
-            },
-          }, '取消'))
-      : null;
+    const isDocked = ui.activeReplyPostId === pid;
+    const trimmedDraft = draft.trim();
+    const hasDraftOrTarget = Boolean(trimmedDraft || replyTarget);
+    const acctHint = isAltAcct
+      ? `当前用匿名小号 @${accountName(acc)} 评论（外人不知皮下是你）· 点击切换为大号`
+      : `当前用公开大号 @${accountName(acc)} 评论 · 点击切换为匿名小号`;
+    const entryAcctBtn = h('button', {
+      type: 'button',
+      class: `st-cp-reply__acct ${isAltAcct ? 'is-alt' : 'is-main'}`,
+      'data-cp-action': 'toggle-comment-account',
+      'data-cp-focus': `reply-entry-acct:${pid}`,
+      title: acctHint,
+      'aria-label': acctHint,
+      disabled: disabled ? true : null,
+      onmousedown: isDocked ? (e) => e.preventDefault() : null,
+      onclick: (e) => {
+        e.stopPropagation();
+        if (ui.activeReplyPostId === pid) {
+          replyDockFocusEpoch += 1;
+          ui.focusRequest = `reply:${pid}`;
+        } else {
+          ui.focusRequest = `reply-entry-acct:${pid}`;
+        }
+        switchAccount(wb.activeAccount === 'main' ? 'alt' : 'main');
+      },
+    },
+    h('span', { class: 'st-cp-reply__acct-dot', 'aria-hidden': 'true' }),
+    h('span', { class: 'st-cp-reply__acct-label', text: isAltAcct ? '小号' : '大号' }));
+
+    const triggerKids = [];
+    if (pending) {
+      triggerKids.push(h('span', { class: 'st-cp-wb-reply-trigger__tag', text: '发送中…' }));
+      if (trimmedDraft) {
+        triggerKids.push(h('span', { class: 'st-cp-wb-reply-trigger__text', text: trimmedDraft }));
+      }
+    } else if (isDocked) {
+      triggerKids.push(h('span', { class: 'st-cp-wb-reply-trigger__tag', text: '正在输入' }));
+      triggerKids.push(h('span', {
+        class: 'st-cp-wb-reply-trigger__text',
+        text: trimmedDraft || (replyTarget ? `回复 @${replyTarget.authorName}…` : '正在底部输入评论…'),
+      }));
+    } else if (hasDraftOrTarget) {
+      if (trimmedDraft) {
+        triggerKids.push(h('span', { class: 'st-cp-wb-reply-trigger__tag', text: '[草稿]' }));
+      }
+      if (replyTarget) {
+        triggerKids.push(h('span', { class: 'st-cp-wb-reply-trigger__target', text: `回复 @${replyTarget.authorName}：` }));
+      }
+      triggerKids.push(h('span', {
+        class: 'st-cp-wb-reply-trigger__text',
+        text: trimmedDraft || replyTarget.snippet || '点击继续输入回复…',
+      }));
+    } else {
+      triggerKids.push(h('span', {
+        class: 'st-cp-wb-reply-trigger__ph',
+        text: `写评论（${accountName(acc)}）…`,
+      }));
+    }
+
+    const triggerBtn = h('button', {
+      type: 'button',
+      class: `st-cp-wb-reply-trigger${isDocked ? ' is-docked' : ''}${hasDraftOrTarget ? ' has-draft' : ''}`,
+      'data-cp-focus': `reply-trigger:${pid}`,
+      'aria-label': replyTarget
+        ? `在底部输入栏回复 ${replyTarget.authorName} 的评论`
+        : `在底部输入栏评论 ${p.authorName} 的微博`,
+      disabled: pending ? true : null,
+      onmousedown: isDocked ? (e) => e.preventDefault() : null,
+      onclick: (e) => {
+        e.stopPropagation();
+        activateWeiboReplyDock(pid);
+      },
+    }, ...triggerKids);
+
+    return h('div', {
+      class: `st-cp-comments${ui.justExpandedPostId === pid ? ' is-entering' : ''}`,
+      'data-wb-post-id': str(pid),
+    },
+    list,
+    h('div', { class: 'st-cp-wb-reply-entry', 'data-wb-reply-entry': str(pid) }, entryAcctBtn, triggerBtn));
+  }
+
+  function buildWeiboReplyDock(p) {
+    const wb = vm.weibo;
+    const pid = p.id;
+    const draft = str(ui.drafts.comments[pid]);
+    const replyTarget = ui.drafts.commentReplyTargets[pid] || null;
+    const pending = ui.pending.comments.has(pid);
+    const disabled = pending || vm.isGenerating;
+    const acc = activeAccount();
+    const isAltAcct = wb.activeAccount === 'alt';
+    const postMedia = extractWeiboMediaSegments(p.content);
+    const postSnippet = str(postMedia.cleanText || p.content).replace(/\s+/g, ' ').trim().slice(0, 72);
 
     const acctHint = isAltAcct
       ? `当前用匿名小号 @${accountName(acc)} 评论（外人不知皮下是你）· 点击切换为大号`
@@ -5662,9 +5879,12 @@ export function createCyberPhoneUI(callbacks) {
       'data-cp-focus': `reply-acct:${pid}`,
       title: acctHint,
       'aria-label': acctHint,
-      disabled: pending || vm.isGenerating ? true : null,
+      disabled: disabled ? true : null,
+      onmousedown: (e) => e.preventDefault(),
       onclick: (e) => {
         e.stopPropagation();
+        replyDockFocusEpoch += 1;
+        ui.activeReplyPostId = pid;
         ui.focusRequest = `reply:${pid}`;
         switchAccount(wb.activeAccount === 'main' ? 'alt' : 'main');
       },
@@ -5675,6 +5895,7 @@ export function createCyberPhoneUI(callbacks) {
     const inputEl = h('input', {
       class: 'st-cp-input st-cp-input--reply',
       type: 'text',
+      enterkeyhint: 'send',
       maxlength: String(COMMENT_MAX),
       placeholder: replyTarget
         ? `回复 @${replyTarget.authorName}（${accountName(acc)}）…`
@@ -5691,17 +5912,28 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-reply__send',
       'data-cp-focus': `reply-send:${pid}`,
       disabled: disabled || !draft.trim() ? true : null,
-      onclick: () => submitComment(pid),
+      onmousedown: (e) => e.preventDefault(),
+      onclick: (e) => {
+        e.stopPropagation();
+        submitComment(pid);
+      },
     }, pending ? '发送中…' : '发送');
+
     inputEl.addEventListener('input', () => {
       ui.drafts.comments[pid] = inputEl.value;
       sendBtn.disabled = disabled || !inputEl.value.trim();
     });
     inputEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && ui.drafts.commentReplyTargets[pid]) {
+      if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        clearWeiboReplyTarget(pid, true);
+        replyDockFocusEpoch += 1;
+        if (ui.drafts.commentReplyTargets[pid]) {
+          clearWeiboReplyTarget(pid, true);
+        } else {
+          ui.activeReplyPostId = '';
+          paint(true);
+        }
         return;
       }
       if (e.key === 'Enter' && !e.isComposing && !composing) {
@@ -5709,11 +5941,74 @@ export function createCyberPhoneUI(callbacks) {
         submitComment(pid);
       }
     });
+    inputEl.addEventListener('blur', () => {
+      if (!win || typeof win.setTimeout !== 'function') return;
+      const blurEpoch = replyDockFocusEpoch;
+      win.setTimeout(() => {
+        if (destroyed || !mounted) return;
+        if (replyDockFocusEpoch !== blurEpoch) return;
+        if (ui.activeReplyPostId !== pid) return;
+        if (replyDockPointerHold || ui.pending.comments.has(pid) || composing) return;
+        const liveDock = refs.screen && typeof refs.screen.querySelector === 'function'
+          ? refs.screen.querySelector('.st-cp-wb-replydock')
+          : null;
+        const activeEl = doc ? doc.activeElement : null;
+        if (liveDock && activeEl && liveDock.contains(activeEl)) return;
+        ui.activeReplyPostId = '';
+        paint(true);
+      }, 170);
+    });
 
-    return h('div', { class: `st-cp-comments${ui.justExpandedPostId === pid ? ' is-entering' : ''}` },
-      list,
-      replyBanner,
-      h('div', { class: 'st-cp-reply' }, acctToggleBtn, inputEl, sendBtn));
+    const headEl = h('div', { class: 'st-cp-wb-replydock__head' },
+      h('div', { class: 'st-cp-wb-replydock__ctx' },
+        h('span', {
+          class: `st-cp-wb-replydock__who${replyTarget ? ' is-reply' : ''}`,
+          text: replyTarget ? `回复 @${replyTarget.authorName}` : `评论 @${p.authorName}`,
+        }),
+        replyTarget
+          ? (replyTarget.snippet ? h('span', { class: 'st-cp-wb-replydock__quote', text: `：${replyTarget.snippet}` }) : null)
+          : (postSnippet ? h('span', { class: 'st-cp-wb-replydock__quote', text: `：${postSnippet}` }) : null)),
+      h('div', { class: 'st-cp-wb-replydock__head-acts' },
+        replyTarget
+          ? h('button', {
+              type: 'button',
+              class: 'st-cp-wb-replydock__clear-target',
+              title: '取消定点回复，改为直接评论原博',
+              'aria-label': `取消回复 ${replyTarget.authorName}，改为评论原博`,
+              'data-cp-focus': `reply-cancel:${pid}`,
+              onmousedown: (e) => e.preventDefault(),
+              onclick: (e) => {
+                e.stopPropagation();
+                clearWeiboReplyTarget(pid, true);
+              },
+            }, '改评原博')
+          : null,
+        h('button', {
+          type: 'button',
+          class: 'st-cp-wb-replydock__close',
+          title: '收起评论输入框',
+          'aria-label': '收起评论输入框',
+          'data-cp-focus': `reply-dock-close:${pid}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            replyDockFocusEpoch += 1;
+            ui.activeReplyPostId = '';
+            paint(true);
+          },
+        }, '收起')));
+
+    const dockEl = h('div', {
+      class: 'st-cp-wb-replydock',
+      role: 'region',
+      'aria-label': '微博评论输入栏',
+    },
+    headEl,
+    h('div', { class: 'st-cp-reply st-cp-wb-replydock__row' }, acctToggleBtn, inputEl, sendBtn));
+
+    dockEl.addEventListener('pointerdown', armReplyDockPointerHold);
+    dockEl.addEventListener('touchstart', armReplyDockPointerHold, { passive: true });
+    dockEl.addEventListener('mousedown', armReplyDockPointerHold);
+    return dockEl;
   }
 
   function buildHotTab() {
@@ -6010,6 +6305,7 @@ export function createCyberPhoneUI(callbacks) {
         'aria-selected': subTab === k ? 'true' : 'false',
         onclick: () => {
           if (ui.weiboVisitorTab !== k) {
+            ui.activeReplyPostId = '';
             ui.weiboVisitorTab = k;
             paint(true);
           }
@@ -6057,7 +6353,7 @@ export function createCyberPhoneUI(callbacks) {
       class: 'st-cp-stat st-cp-stat--btn',
       'aria-label': `${label} ${value}，查看列表`,
       'data-cp-focus': `stat:${jump}`,
-      onclick: () => { ui.mutualFilter = jump; ui.weiboTab = 'mutual'; ui.scroll['weibo:mutual'] = 0; paint(true); },
+      onclick: () => { ui.activeReplyPostId = ''; ui.mutualFilter = jump; ui.weiboTab = 'mutual'; ui.scroll['weibo:mutual'] = 0; paint(true); },
     }, kids);
   }
 
@@ -6812,6 +7108,7 @@ export function createCyberPhoneUI(callbacks) {
     if (appId === 'weibo') {
       if (/^self:(?:main|alt)$/i.test(targetId)) {
         const targetMode = targetId.toLowerCase().endsWith(':alt') ? 'alt' : 'main';
+        ui.activeReplyPostId = '';
         ui.weiboVisitor = null;
         ui.weiboNavStack = [];
         ui.relationEditing = '';
@@ -6834,6 +7131,7 @@ export function createCyberPhoneUI(callbacks) {
           return;
         }
       }
+      ui.activeReplyPostId = '';
       ui.weiboVisitor = null;
       ui.weiboNavStack = [];
       ui.topicFilter = '';
@@ -12443,6 +12741,7 @@ export function createCyberPhoneUI(callbacks) {
     vm = normalizeVM(next === undefined ? safeGetState() : next);
     const chatChanged = prevChatKey !== vm.chatKey;
     if (chatChanged) {
+      ui.activeReplyPostId = '';
       ui.weiboVisitor = null;
       ui.weiboNavStack = [];
       ui.weiboTab = 'feed';

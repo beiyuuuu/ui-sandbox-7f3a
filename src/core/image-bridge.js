@@ -21,9 +21,16 @@ export const MAX_CUSTOM_ARTIST_PRESETS = 50;
 export const MAX_PHOTOS_PER_CHAT = 300;
 export const MAX_NAI_ENDPOINTS = 20;
 export const MAX_IMAGE_PLANS = 30;
+export const MAX_VIBES_PER_PLAN = 6;
+export const DEFAULT_VIBE_STRENGTH = 0.6;
+export const DEFAULT_VIBE_INFO_EXTRACTED = 1;
 export const MAX_APPEARANCES_PER_CHAT = 120;
 export const CHATU8_DEFAULT_TIMEOUT_MS = 120000;
 export const NAI_API_KEYS_STORAGE_KEY = 'st_cyber_phone_nai_keys_v1';
+export const VIBE_VAULT_DB_NAME = 'st_cyber_phone_vibes_v1';
+export const VIBE_VAULT_STORE_NAME = 'vibes';
+const BAIBAI_VIBE_DB_NAME = 'baibai_image_vibes';
+const BAIBAI_VIBE_STORE_NAME = 'vibes';
 
 export const NAI_DIRECT_MODELS = Object.freeze([
   { id: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full', shortLabel: 'NAI 5 Full', isV5: true, isMedium: false },
@@ -292,6 +299,71 @@ function clampIntLocal(value, min, max, fallback) {
   return Math.round(clampFloat(value, min, max, fallback));
 }
 
+export function clampVibeStrength(raw, def = DEFAULT_VIBE_STRENGTH) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return def;
+  if (typeof raw === 'string' && !raw.trim()) return def;
+  const parsed = typeof raw === 'number' ? raw : Number.parseFloat(String(raw));
+  if (!Number.isFinite(parsed)) return def;
+  return Math.round(Math.min(1, Math.max(0.01, parsed)) * 100) / 100;
+}
+
+export function clampVibeInfoExtracted(raw, def = DEFAULT_VIBE_INFO_EXTRACTED) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return def;
+  if (typeof raw === 'string' && !raw.trim()) return def;
+  const parsed = typeof raw === 'number' ? raw : Number.parseFloat(String(raw));
+  if (!Number.isFinite(parsed)) return def;
+  return Math.round(Math.min(1, Math.max(0.01, parsed)) * 100) / 100;
+}
+
+export function naiSupportsVibeTransfer(model) {
+  const m = String(model || '').trim().toLowerCase();
+  return m.includes('nai-diffusion-4');
+}
+
+export function getNaiVibeModelKey(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (m.includes('nai-diffusion-5-curated')) return 'v5curated';
+  if (m.includes('nai-diffusion-5-full')) return 'v5full';
+  if (m.includes('4-5-curated')) return 'v4-5curated';
+  if (m.includes('4-5-full')) return 'v4-5full';
+  if (m.includes('4-curated')) return 'v4curated';
+  if (m.includes('4-full')) return 'v4full';
+  if (m.includes('diffusion-3')) return 'v3';
+  return 'v4-5full';
+}
+
+export function sanitizePlanVibeItem(raw, fallbackIdx = 0) {
+  if (!isPlainObject(raw)) return null;
+  const rawId = clampString(String(raw.id || ''), 80, '');
+  const id = rawId || `cp_vibe_${Date.now().toString(36)}_${fallbackIdx}_${Math.random().toString(36).slice(2, 5)}`;
+  const name = clampString(redactSecretStrings(raw.name || ''), 80, '') || `Vibe ${fallbackIdx + 1}`;
+  const sourceType = (raw.sourceType === 'image' || raw.sourceType === 'baibai_ref')
+    ? raw.sourceType
+    : 'naiv4vibe';
+  const modelKeys = [];
+  if (Array.isArray(raw.modelKeys)) {
+    for (const mk of raw.modelKeys) {
+      const ck = clampString(String(mk || ''), 40, '');
+      if (ck && !modelKeys.includes(ck) && modelKeys.length < 12) {
+        modelKeys.push(ck);
+      }
+    }
+  }
+  return {
+    id,
+    name,
+    enabled: raw.enabled !== false,
+    strength: clampVibeStrength(raw.strength, DEFAULT_VIBE_STRENGTH),
+    infoExtracted: clampVibeInfoExtracted(raw.infoExtracted, DEFAULT_VIBE_INFO_EXTRACTED),
+    sourceType,
+    baibaiVibeId: clampString(String(raw.baibaiVibeId || ''), 100, ''),
+    baibaiDataPath: clampString(String(raw.baibaiDataPath || ''), 500, ''),
+    modelKeys,
+    hasImage: Boolean(raw.hasImage),
+    thumbUrl: sanitizeGeneratedImageUrl(raw.thumbUrl || '', { maxDataLen: 64000 }),
+  };
+}
+
 function sanitizeBaiBaiArtistSnapshot(raw) {
   if (!isPlainObject(raw)) {
     return { name: '', prompt: '', quality: '', negative: '' };
@@ -316,6 +388,8 @@ export function createDefaultImagePlan(overrides = {}) {
     customArtistPrompt: '',
     customQuality: '',
     customNegative: '',
+    vibes: [],
+    normalizeVibeStrength: true,
     sampler: 'k_euler_ancestral',
     noiseSchedule: 'karras',
     steps: 28,
@@ -352,6 +426,15 @@ export function sanitizeImagePlan(raw, fallbackIdx = 0, validEndpointIds = null)
   const seed = Number.isFinite(rawSeedNum) && rawSeedNum > 0
     ? Math.min(4294967295, Math.floor(rawSeedNum))
     : 0;
+  const rawVibes = Array.isArray(raw.vibes) ? raw.vibes : [];
+  const vibes = [];
+  const seenVibeIds = new Set();
+  for (let i = 0; i < rawVibes.length && vibes.length < MAX_VIBES_PER_PLAN; i += 1) {
+    const vItem = sanitizePlanVibeItem(rawVibes[i], i);
+    if (!vItem || seenVibeIds.has(vItem.id)) continue;
+    seenVibeIds.add(vItem.id);
+    vibes.push(vItem);
+  }
   return {
     id,
     name,
@@ -363,6 +446,8 @@ export function sanitizeImagePlan(raw, fallbackIdx = 0, validEndpointIds = null)
     customArtistPrompt: clampString(redactSecretStrings(raw.customArtistPrompt || ''), 2000, ''),
     customQuality: clampString(redactSecretStrings(raw.customQuality || ''), 1000, ''),
     customNegative: clampString(redactSecretStrings(raw.customNegative || ''), 2000, ''),
+    vibes,
+    normalizeVibeStrength: raw.normalizeVibeStrength !== false,
     sampler,
     noiseSchedule,
     steps,
@@ -632,6 +717,7 @@ export function readBaiBaiArtistLibrary(context = null) {
     return {
       available: false,
       artistPresets: [],
+      vibes: [],
       plans: [],
       activePlanId: '',
       activePlanName: '',
@@ -654,6 +740,39 @@ export function readBaiBaiArtistLibrary(context = null) {
     artistPresets.push(item);
   }
 
+  const rawVibes = Array.isArray(nai.vibes) ? nai.vibes : [];
+  const vibes = [];
+  const seenVibeIds = new Set();
+  for (let i = 0; i < rawVibes.length && vibes.length < 100; i += 1) {
+    const rv = rawVibes[i];
+    if (!isPlainObject(rv)) continue;
+    const dataPath = clampString(String(rv.dataPath || ''), 500, '');
+    if (!dataPath) continue;
+    const vid = clampString(String(rv.id || `bbi_vibe_${i}`), 100, `bbi_vibe_${i}`);
+    if (seenVibeIds.has(vid)) continue;
+    seenVibeIds.add(vid);
+    const rawThumb = clampString(String(rv.thumbnailPath || ''), 64000, '');
+    const thumbDisplay = rawThumb
+      ? (sanitizeGeneratedImageUrl(toDisplayImageUrl(rawThumb) || rawThumb, { maxDataLen: 64000 }))
+      : '';
+    vibes.push({
+      id: vid,
+      name: clampString(redactSecretStrings(rv.name || `柏宝绘 Vibe ${i + 1}`), 80, `柏宝绘 Vibe ${i + 1}`),
+      dataPath,
+      thumbnailPath: thumbDisplay,
+      modelKeys: Array.isArray(rv.modelKeys)
+        ? rv.modelKeys.map((k) => clampString(String(k || ''), 40, '')).filter(Boolean).slice(0, 12)
+        : [],
+      hasImage: Boolean(rv.hasImage),
+      strength: clampVibeStrength(rv.strength, DEFAULT_VIBE_STRENGTH),
+      infoExtracted: clampVibeInfoExtracted(
+        rv.infoExtracted ?? rv.informationExtracted ?? rv.information_extracted,
+        DEFAULT_VIBE_INFO_EXTRACTED
+      ),
+      group: clampString(redactSecretStrings(rv.group || ''), 60, ''),
+    });
+  }
+
   const rawPlans = Array.isArray(nai.plans) ? nai.plans : [];
   const plans = rawPlans
     .filter((p) => isPlainObject(p))
@@ -672,8 +791,9 @@ export function readBaiBaiArtistLibrary(context = null) {
     : null;
 
   return {
-    available: artistPresets.length > 0 || plans.length > 0,
+    available: artistPresets.length > 0 || plans.length > 0 || vibes.length > 0,
     artistPresets,
+    vibes,
     plans,
     activePlanId,
     activePlanName: activePlan?.name || '',
@@ -1026,6 +1146,776 @@ export function normalizeNaiGenerateUrl(rawUrl) {
   return `${clean}/ai/generate-image`;
 }
 
+export function normalizeNaiEncodeVibeUrl(rawUrl) {
+  const clean = sanitizeNaiEndpointUrl(rawUrl) || 'https://image.novelai.net';
+  if (/\/ai\/encode-vibe$/i.test(clean)) return clean;
+  const base = clean
+    .replace(/\/ai\/generate-image$/i, '')
+    .replace(/\/generate-image$/i, '')
+    .replace(/\/ai$/i, '');
+  return `${base || 'https://image.novelai.net'}/ai/encode-vibe`;
+}
+
+/* -------------------------------------------------------------------------- *
+ * 1c-bis. Local Vibe Vault (IndexedDB + Memory Fallback), .naiv4vibe Parser
+ *         & On-Demand `/ai/encode-vibe` Persistent Cache
+ * -------------------------------------------------------------------------- */
+
+const memoryVibeVault = new Map();
+const vibeVaultDbPromises = new WeakMap();
+
+function stripDataUrlBase64Prefix(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const commaIdx = s.indexOf(',');
+  const payload = (/^data:/i.test(s) && commaIdx >= 0) ? s.slice(commaIdx + 1) : s;
+  const clean = payload.replace(/\s+/g, '');
+  return /^[A-Za-z0-9+/=]+$/.test(clean) ? clean : '';
+}
+
+function detectBase64ImageMime(b64) {
+  if (typeof b64 !== 'string' || !b64) return 'image/png';
+  if (b64.startsWith('/9j/')) return 'image/jpeg';
+  if (b64.startsWith('UklGR')) return 'image/webp';
+  if (b64.startsWith('R0lGOD')) return 'image/gif';
+  return 'image/png';
+}
+
+function makeVibeEncodingCacheKey(modelKey, infoExtracted) {
+  const mk = clampString(String(modelKey || 'v4-5full'), 40, 'v4-5full') || 'v4-5full';
+  const info = clampVibeInfoExtracted(infoExtracted, DEFAULT_VIBE_INFO_EXTRACTED);
+  return `${mk}@${info}`;
+}
+
+function sanitizeVibeVaultRecord(raw, fallbackId = '') {
+  if (!isPlainObject(raw)) return null;
+  const id = clampString(String(raw.id || fallbackId || ''), 80, '');
+  if (!id) return null;
+  const imageBase64 = stripDataUrlBase64Prefix(raw.imageBase64 || raw.image || '');
+  const rawThumb = typeof (raw.thumbUrl || raw.thumbnail) === 'string'
+    ? String(raw.thumbUrl || raw.thumbnail).trim()
+    : '';
+  const thumbCandidate = (rawThumb && !/^data:/i.test(rawThumb) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawThumb) && !rawThumb.startsWith('/'))
+    ? (() => {
+        const cleanB64 = stripDataUrlBase64Prefix(rawThumb);
+        return cleanB64 ? `data:${detectBase64ImageMime(cleanB64)};base64,${cleanB64}` : '';
+      })()
+    : rawThumb;
+  const thumbUrl = sanitizeGeneratedImageUrl(thumbCandidate, { maxDataLen: 64000 });
+  const encodings = {};
+  if (isPlainObject(raw.encodings)) {
+    for (const [rawKey, entry] of Object.entries(raw.encodings)) {
+      if (!isPlainObject(entry)) continue;
+      const encStr = stripDataUrlBase64Prefix(entry.encoding || '');
+      if (!encStr) continue;
+      const modelKey = clampString(String(entry.modelKey || String(rawKey).split('@')[0] || ''), 40, '');
+      if (!modelKey) continue;
+      const infoExtracted = clampVibeInfoExtracted(
+        entry.infoExtracted ?? (String(rawKey).includes('@') ? String(rawKey).split('@')[1] : undefined),
+        DEFAULT_VIBE_INFO_EXTRACTED
+      );
+      const normKey = makeVibeEncodingCacheKey(modelKey, infoExtracted);
+      encodings[normKey] = {
+        encoding: encStr,
+        modelKey,
+        infoExtracted,
+      };
+    }
+  }
+  return {
+    id,
+    imageBase64,
+    thumbUrl,
+    encodings,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Math.round(Number(raw.updatedAt)) : Date.now(),
+  };
+}
+
+function openVibeVaultIndexedDb(idbFactory = globalThis.indexedDB) {
+  if (!idbFactory || typeof idbFactory.open !== 'function') return Promise.resolve(null);
+  const existing = vibeVaultDbPromises.get(idbFactory);
+  if (existing) return existing;
+  const promise = new Promise((resolve) => {
+    try {
+      const req = idbFactory.open(VIBE_VAULT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (db && !db.objectStoreNames.contains(VIBE_VAULT_STORE_NAME)) {
+          db.createObjectStore(VIBE_VAULT_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => {
+        vibeVaultDbPromises.delete(idbFactory);
+        resolve(null);
+      };
+      req.onblocked = () => {
+        vibeVaultDbPromises.delete(idbFactory);
+        resolve(null);
+      };
+    } catch {
+      vibeVaultDbPromises.delete(idbFactory);
+      resolve(null);
+    }
+  });
+  vibeVaultDbPromises.set(idbFactory, promise);
+  return promise;
+}
+
+export async function saveVibeVaultRecord(vibeId, record, { idbFactory = globalThis.indexedDB } = {}) {
+  const clean = sanitizeVibeVaultRecord(record, vibeId);
+  if (!clean) return false;
+  memoryVibeVault.set(clean.id, clean);
+  const db = await openVibeVaultIndexedDb(idbFactory);
+  if (!db) return true;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VIBE_VAULT_STORE_NAME, 'readwrite');
+      const req = tx.objectStore(VIBE_VAULT_STORE_NAME).put(clean, clean.id);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(true);
+    } catch {
+      resolve(true);
+    }
+  });
+}
+
+export async function loadVibeVaultRecord(vibeId, { idbFactory = globalThis.indexedDB } = {}) {
+  const id = clampString(String(vibeId || ''), 80, '');
+  if (!id) return null;
+  if (memoryVibeVault.has(id)) {
+    return memoryVibeVault.get(id) || null;
+  }
+  const db = await openVibeVaultIndexedDb(idbFactory);
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VIBE_VAULT_STORE_NAME, 'readonly');
+      const req = tx.objectStore(VIBE_VAULT_STORE_NAME).get(id);
+      req.onsuccess = () => {
+        const clean = sanitizeVibeVaultRecord(req.result, id);
+        if (clean) memoryVibeVault.set(id, clean);
+        resolve(clean);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteVibeVaultRecord(vibeId, { idbFactory = globalThis.indexedDB } = {}) {
+  const id = clampString(String(vibeId || ''), 80, '');
+  if (!id) return false;
+  memoryVibeVault.delete(id);
+  const db = await openVibeVaultIndexedDb(idbFactory);
+  if (!db) return true;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VIBE_VAULT_STORE_NAME, 'readwrite');
+      const req = tx.objectStore(VIBE_VAULT_STORE_NAME).delete(id);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export function clearMemoryVibeVaultForTest() {
+  memoryVibeVault.clear();
+}
+
+/**
+ * Computes Vault-owned Vibe IDs (`cp_vibe_*`) referenced in `prevCameraConfig.plans`
+ * that are no longer referenced by ANY plan in `nextCameraConfig.plans`.
+ * Never marks an ID as orphaned if another plan (e.g. a duplicated plan) still references it.
+ */
+export function collectOrphanedVibeIds(prevCameraConfig, nextCameraConfig) {
+  const prevPlans = Array.isArray(prevCameraConfig?.plans) ? prevCameraConfig.plans : [];
+  const nextPlans = Array.isArray(nextCameraConfig?.plans) ? nextCameraConfig.plans : [];
+  const nextIds = new Set();
+  for (const plan of nextPlans) {
+    if (!isPlainObject(plan) || !Array.isArray(plan.vibes)) continue;
+    for (const v of plan.vibes) {
+      const vid = clampString(String(v?.id || ''), 80, '');
+      if (vid) nextIds.add(vid);
+    }
+  }
+  const orphaned = [];
+  const seen = new Set();
+  for (const plan of prevPlans) {
+    if (!isPlainObject(plan) || !Array.isArray(plan.vibes)) continue;
+    for (const v of plan.vibes) {
+      const vid = clampString(String(v?.id || ''), 80, '');
+      if (!vid || !vid.startsWith('cp_vibe_') || nextIds.has(vid) || seen.has(vid)) continue;
+      seen.add(vid);
+      orphaned.push(vid);
+    }
+  }
+  return orphaned;
+}
+
+function parseSingleNaiVibeObject(obj, fallbackName = '导入的 Vibe', idx = 0) {
+  if (!isPlainObject(obj)) return null;
+  if (obj.identifier && obj.identifier !== 'novelai-vibe-transfer') {
+    return null;
+  }
+  const encodings = {};
+  const modelKeys = [];
+  const rawImportInfo = obj?.importInfo?.information_extracted;
+  const hasExplicitImportInfo = (
+    rawImportInfo !== null
+    && rawImportInfo !== undefined
+    && typeof rawImportInfo !== 'boolean'
+    && String(rawImportInfo).trim() !== ''
+    && Number.isFinite(Number(rawImportInfo))
+  );
+  let defaultInfo = hasExplicitImportInfo
+    ? clampVibeInfoExtracted(rawImportInfo, DEFAULT_VIBE_INFO_EXTRACTED)
+    : DEFAULT_VIBE_INFO_EXTRACTED;
+  let foundDefaultInfo = hasExplicitImportInfo;
+
+  if (isPlainObject(obj.encodings)) {
+    for (const [rawModelKey, group] of Object.entries(obj.encodings)) {
+      const mk = clampString(String(rawModelKey || ''), 40, '');
+      if (!mk || !isPlainObject(group)) continue;
+      const entries = typeof group.encoding === 'string' ? [group] : Object.values(group);
+      for (const entry of entries) {
+        if (!isPlainObject(entry)) continue;
+        const encStr = stripDataUrlBase64Prefix(entry.encoding || '');
+        if (!encStr) continue;
+        const rawEntryInfo = entry?.params?.information_extracted
+          ?? entry?.information_extracted
+          ?? entry?.infoExtracted;
+        const infoVal = clampVibeInfoExtracted(
+          rawEntryInfo,
+          hasExplicitImportInfo ? defaultInfo : DEFAULT_VIBE_INFO_EXTRACTED
+        );
+        if (!foundDefaultInfo) {
+          defaultInfo = infoVal;
+          foundDefaultInfo = true;
+        }
+        encodings[makeVibeEncodingCacheKey(mk, infoVal)] = {
+          encoding: encStr,
+          modelKey: mk,
+          infoExtracted: infoVal,
+        };
+        if (!modelKeys.includes(mk) && modelKeys.length < 12) {
+          modelKeys.push(mk);
+        }
+      }
+    }
+  }
+
+  const rawImageField = typeof obj.image === 'string' ? obj.image.trim() : '';
+  const safeImageDataUrl = rawImageField && /^data:/i.test(rawImageField)
+    ? sanitizeGeneratedImageUrl(rawImageField, { maxDataLen: 20000000 })
+    : '';
+  const imageBase64 = rawImageField
+    ? (/^data:/i.test(rawImageField)
+        ? (safeImageDataUrl ? stripDataUrlBase64Prefix(safeImageDataUrl) : '')
+        : (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawImageField) ? stripDataUrlBase64Prefix(rawImageField) : ''))
+    : '';
+  if (Object.keys(encodings).length === 0 && !imageBase64) {
+    return null;
+  }
+
+  let rawThumb = '';
+  if (typeof obj.thumbnail === 'string' && obj.thumbnail.trim()) {
+    const trimmedThumb = obj.thumbnail.trim();
+    if (/^data:image\//i.test(trimmedThumb)) {
+      rawThumb = trimmedThumb;
+    } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedThumb)) {
+      const cleanThumbB64 = stripDataUrlBase64Prefix(trimmedThumb);
+      if (cleanThumbB64) {
+        rawThumb = `data:${detectBase64ImageMime(cleanThumbB64)};base64,${cleanThumbB64}`;
+      }
+    }
+  }
+  let thumbUrl = sanitizeGeneratedImageUrl(rawThumb, { maxDataLen: 64000 });
+  if (!thumbUrl && imageBase64 && imageBase64.length <= 60000) {
+    thumbUrl = sanitizeGeneratedImageUrl(
+      `data:${detectBase64ImageMime(imageBase64)};base64,${imageBase64}`,
+      { maxDataLen: 64000 }
+    );
+  }
+  const id = `cp_vibe_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+  const name = clampString(redactSecretStrings(obj.name || fallbackName), 80, fallbackName) || fallbackName;
+  const strength = clampVibeStrength(obj?.importInfo?.strength, DEFAULT_VIBE_STRENGTH);
+
+  const meta = sanitizePlanVibeItem({
+    id,
+    name,
+    enabled: true,
+    strength,
+    infoExtracted: defaultInfo,
+    sourceType: Object.keys(encodings).length > 0 ? 'naiv4vibe' : 'image',
+    modelKeys,
+    hasImage: Boolean(imageBase64),
+    thumbUrl,
+  }, idx);
+
+  const vaultRecord = sanitizeVibeVaultRecord({
+    id,
+    imageBase64,
+    thumbUrl,
+    encodings,
+    updatedAt: Date.now(),
+  }, id);
+
+  if (!meta || !vaultRecord) return null;
+  return { meta, vaultRecord };
+}
+
+/**
+ * Parses `.naiv4vibe` or `.naiv4vibebundle` JSON text into sanitized plan vibe metadata + vault records.
+ */
+export function parseNaiVibeFileJson(jsonText, fileName = '') {
+  if (typeof jsonText !== 'string' || !jsonText.trim()) {
+    return { ok: false, items: [], error: 'Vibe 文件内容为空' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    return {
+      ok: false,
+      items: [],
+      error: `Vibe 文件 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const cleanBaseName = clampString(
+    String(fileName || '').replace(/\.(naiv4vibebundle|naiv4vibe|json)$/i, ''),
+    60,
+    '导入的 Vibe'
+  ) || '导入的 Vibe';
+
+  const rawList = isPlainObject(parsed) && Array.isArray(parsed.vibes)
+    ? parsed.vibes
+    : (Array.isArray(parsed) ? parsed : [parsed]);
+
+  const items = [];
+  for (let i = 0; i < rawList.length && items.length < MAX_VIBES_PER_PLAN; i += 1) {
+    const fallback = rawList.length > 1 ? `${cleanBaseName} #${i + 1}` : cleanBaseName;
+    const item = parseSingleNaiVibeObject(rawList[i], fallback, i);
+    if (item) items.push(item);
+  }
+
+  if (items.length === 0) {
+    return {
+      ok: false,
+      items: [],
+      error: '未识别到有效的 NovelAI Vibe 数据（需为官方 .naiv4vibe 或 .naiv4vibebundle 格式）',
+    };
+  }
+  return { ok: true, items, error: null };
+}
+
+export async function importNaiVibeFileToVault(jsonText, fileName = '', opts = {}) {
+  const parsed = parseNaiVibeFileJson(jsonText, fileName);
+  if (!parsed.ok) {
+    return { ok: false, vibes: [], error: parsed.error };
+  }
+  const vibes = [];
+  for (const item of parsed.items) {
+    await saveVibeVaultRecord(item.meta.id, item.vaultRecord, opts);
+    vibes.push(item.meta);
+  }
+  return { ok: true, vibes, error: null };
+}
+
+export async function importReferenceImageDataUrlToVault({
+  dataUrl = '',
+  thumbUrl = '',
+  fileName = '',
+  strength = DEFAULT_VIBE_STRENGTH,
+  infoExtracted = DEFAULT_VIBE_INFO_EXTRACTED,
+  idbFactory = globalThis.indexedDB,
+} = {}) {
+  const trimmedInput = String(dataUrl || '').trim();
+  const safeFullUrl = sanitizeGeneratedImageUrl(trimmedInput, { maxDataLen: 20000000 });
+  let imageBase64 = '';
+  if (safeFullUrl && safeFullUrl.startsWith('data:image/')) {
+    imageBase64 = stripDataUrlBase64Prefix(safeFullUrl);
+  } else if (trimmedInput && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedInput)) {
+    imageBase64 = stripDataUrlBase64Prefix(trimmedInput);
+  }
+  if (!imageBase64 || imageBase64.length < 32) {
+    return { ok: false, vibe: null, error: '参考图数据无效或图片格式不受支持' };
+  }
+  const cleanName = clampString(
+    redactSecretStrings(String(fileName || '').replace(/\.(png|jpe?g|webp|gif)$/i, '')),
+    60,
+    '参考图 Vibe'
+  ) || '参考图 Vibe';
+  const id = `cp_vibe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const safeThumb = sanitizeGeneratedImageUrl(thumbUrl, { maxDataLen: 64000 })
+    || (safeFullUrl && safeFullUrl.startsWith('data:image/') && safeFullUrl.length <= 64000
+      ? safeFullUrl
+      : (imageBase64.length <= 60000
+        ? sanitizeGeneratedImageUrl(`data:${detectBase64ImageMime(imageBase64)};base64,${imageBase64}`, { maxDataLen: 64000 })
+        : ''));
+  const meta = sanitizePlanVibeItem({
+    id,
+    name: cleanName,
+    enabled: true,
+    strength,
+    infoExtracted,
+    sourceType: 'image',
+    modelKeys: [],
+    hasImage: true,
+    thumbUrl: safeThumb,
+  }, 0);
+  const vaultRecord = sanitizeVibeVaultRecord({
+    id,
+    imageBase64,
+    thumbUrl: safeThumb,
+    encodings: {},
+    updatedAt: Date.now(),
+  }, id);
+  await saveVibeVaultRecord(id, vaultRecord, { idbFactory });
+  return { ok: true, vibe: meta, error: null };
+}
+
+export function createPlanVibeFromBaiBai(bbiVibe, idx = 0) {
+  if (!isPlainObject(bbiVibe) || !bbiVibe.dataPath) return null;
+  return sanitizePlanVibeItem({
+    id: `cp_vibe_bbi_${clampString(String(bbiVibe.id || idx), 48, String(idx))}_${Math.random().toString(36).slice(2, 5)}`,
+    name: bbiVibe.name || '柏宝绘 Vibe',
+    enabled: true,
+    strength: clampVibeStrength(bbiVibe.strength, DEFAULT_VIBE_STRENGTH),
+    infoExtracted: clampVibeInfoExtracted(
+      bbiVibe.infoExtracted ?? bbiVibe.informationExtracted ?? bbiVibe.information_extracted,
+      DEFAULT_VIBE_INFO_EXTRACTED
+    ),
+    sourceType: 'baibai_ref',
+    baibaiVibeId: bbiVibe.id || '',
+    baibaiDataPath: bbiVibe.dataPath,
+    modelKeys: Array.isArray(bbiVibe.modelKeys) ? bbiVibe.modelKeys : [],
+    hasImage: Boolean(bbiVibe.hasImage),
+    thumbUrl: bbiVibe.thumbnailPath || bbiVibe.thumbUrl || '',
+  }, idx);
+}
+
+async function loadBaiBaiExternalVibeRecord(vibeMeta, {
+  fetchImpl = globalThis.fetch,
+  idbFactory = globalThis.indexedDB,
+} = {}) {
+  const dataPath = String(vibeMeta?.baibaiDataPath || '').trim();
+  if (!dataPath || dataPath.includes('..')) return null;
+  let rawData = null;
+  if (dataPath.startsWith('idb:')) {
+    const key = dataPath.slice('idb:'.length);
+    if (key && idbFactory && typeof idbFactory.open === 'function') {
+      rawData = await new Promise((resolve) => {
+        try {
+          const req = idbFactory.open(BAIBAI_VIBE_DB_NAME, 1);
+          req.onsuccess = () => {
+            const db = req.result;
+            if (!db || !db.objectStoreNames.contains(BAIBAI_VIBE_STORE_NAME)) {
+              try { db?.close?.(); } catch { /* ignore */ }
+              resolve(null);
+              return;
+            }
+            const gReq = db.transaction(BAIBAI_VIBE_STORE_NAME, 'readonly')
+              .objectStore(BAIBAI_VIBE_STORE_NAME)
+              .get(key);
+            gReq.onsuccess = () => {
+              const res = gReq.result || null;
+              try { db.close?.(); } catch { /* ignore */ }
+              resolve(res);
+            };
+            gReq.onerror = () => {
+              try { db.close?.(); } catch { /* ignore */ }
+              resolve(null);
+            };
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+  } else if (typeof fetchImpl === 'function') {
+    const isSafeLocalPath = /^\/?user\//i.test(dataPath) || /^\/[A-Za-z0-9_.\-\/%+@]+$/.test(dataPath);
+    const isSafeHttp = /^https?:\/\/[^\s"'<>\\()]+$/i.test(dataPath);
+    if (!isSafeLocalPath && !isSafeHttp) return null;
+    const fetchUrl = /^\/?user\//i.test(dataPath)
+      ? `/${dataPath.replace(/^\/+/, '')}`
+      : dataPath;
+    try {
+      const resp = await fetchImpl(fetchUrl);
+      if (resp && resp.ok) {
+        rawData = await resp.json();
+      }
+    } catch {
+      rawData = null;
+    }
+  }
+  if (!isPlainObject(rawData)) return null;
+  const encodings = {};
+  if (isPlainObject(rawData.encodings)) {
+    for (const [mkRaw, group] of Object.entries(rawData.encodings)) {
+      const mk = clampString(String(mkRaw || ''), 40, '');
+      if (!mk || !isPlainObject(group)) continue;
+      const entries = typeof group.encoding === 'string' ? [group] : Object.values(group);
+      for (const entry of entries) {
+        if (!isPlainObject(entry) || typeof entry.encoding !== 'string') continue;
+        const encStr = stripDataUrlBase64Prefix(entry.encoding);
+        if (!encStr) continue;
+        const infoVal = clampVibeInfoExtracted(
+          entry.infoExtracted ?? entry?.params?.information_extracted ?? entry.information_extracted,
+          DEFAULT_VIBE_INFO_EXTRACTED
+        );
+        encodings[makeVibeEncodingCacheKey(mk, infoVal)] = {
+          encoding: encStr,
+          modelKey: mk,
+          infoExtracted: infoVal,
+        };
+      }
+    }
+  }
+  return sanitizeVibeVaultRecord({
+    id: vibeMeta.id,
+    imageBase64: stripDataUrlBase64Prefix(rawData.image || ''),
+    thumbUrl: vibeMeta.thumbUrl || rawData.thumbnail || '',
+    encodings,
+    updatedAt: Date.now(),
+  }, vibeMeta.id);
+}
+
+/**
+ * Calls NovelAI `POST /ai/encode-vibe` to encode a raw reference image into a V4/V4.5 Vibe tensor (base64).
+ */
+export async function encodeNaiVibeImage({
+  endpoint = null,
+  apiKey = '',
+  imageBase64 = '',
+  model = 'nai-diffusion-4-5-full',
+  infoExtracted = DEFAULT_VIBE_INFO_EXTRACTED,
+  fetchImpl = globalThis.fetch,
+  signal = undefined,
+  maxRetries = 2,
+  retryBaseDelayMs = 1500,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('当前环境缺少 fetch 接口，无法编码 Vibe 参考图');
+  }
+  const cleanB64 = stripDataUrlBase64Prefix(imageBase64);
+  if (!cleanB64) {
+    throw new Error('Vibe 参考图缺少有效的图像 Base64 数据');
+  }
+  const safeEp = sanitizeNaiEndpoint(endpoint || createDefaultNaiEndpoints()[0], 0) || createDefaultNaiEndpoints()[0];
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error(`未配置接入点「${safeEp.name}」的 NovelAI API Key，无法编码 Vibe 参考图`);
+  }
+  const targetUrl = normalizeNaiEncodeVibeUrl(safeEp.url);
+  const safeInfo = clampVibeInfoExtracted(infoExtracted, DEFAULT_VIBE_INFO_EXTRACTED);
+  const cleanModel = clampString(String(model || 'nai-diffusion-4-5-full'), 80, 'nai-diffusion-4-5-full') || 'nai-diffusion-4-5-full';
+  if (!naiSupportsVibeTransfer(cleanModel)) {
+    throw new Error(`模型「${cleanModel}」不支持 NovelAI Vibe Transfer 编码`);
+  }
+  const safeModel = cleanModel;
+
+  const totalAttempts = Math.max(1, Math.min(4, (Number(maxRetries) || 0) + 1));
+  for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+    if (signal?.aborted) {
+      throw new Error('生图请求已取消');
+    }
+    let resp;
+    try {
+      resp = await fetchImpl(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${cleanKey}`,
+        },
+        body: JSON.stringify({
+          image: cleanB64,
+          information_extracted: safeInfo,
+          model: safeModel,
+        }),
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') {
+        throw new Error('生图请求已取消');
+      }
+      throw new Error(`Vibe 编码请求失败：${redactSecretStrings(err instanceof Error ? err.message : String(err))}`);
+    }
+
+    if (resp.status === 429 && attempt < totalAttempts - 1) {
+      const retryHdr = resp.headers && typeof resp.headers.get === 'function'
+        ? resp.headers.get('retry-after')
+        : '';
+      const waitMs = parseRetryAfterMs(retryHdr, retryBaseDelayMs * (attempt + 1));
+      await sleepWithAbort(waitMs, signal);
+      continue;
+    }
+
+    if (!resp.ok) {
+      let errDetail = '';
+      try {
+        errDetail = redactSecretStrings(await resp.text()).slice(0, 200);
+      } catch {
+        errDetail = '';
+      }
+      if (resp.status === 401) {
+        throw new Error(`Vibe 编码失败：NovelAI API Key 无效 (HTTP 401)${errDetail ? `：${errDetail}` : ''}`);
+      }
+      if (resp.status === 402) {
+        throw new Error(`Vibe 编码失败：Anlas 余额不足或订阅受限 (HTTP 402)${errDetail ? `：${errDetail}` : ''}`);
+      }
+      throw new Error(`Vibe 编码失败 (HTTP ${resp.status})${errDetail ? `：${errDetail}` : ''}`);
+    }
+
+    const ct = resp.headers && typeof resp.headers.get === 'function'
+      ? String(resp.headers.get('content-type') || '').toLowerCase()
+      : '';
+    if (ct.includes('application/json')) {
+      try {
+        const json = await resp.json();
+        const jsonEnc = stripDataUrlBase64Prefix(json?.encoding || json?.data || '');
+        if (jsonEnc && jsonEnc.length >= 64) {
+          return jsonEnc;
+        }
+      } catch {
+        throw new Error('Vibe 编码返回了无法解析的 JSON 响应');
+      }
+      throw new Error('Vibe 编码返回的 JSON 缺少有效的 encoding 数据');
+    }
+
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    if (bytes.length < 64) {
+      throw new Error(`Vibe 编码返回数据异常（仅 ${bytes.length} 字节）`);
+    }
+    return uint8ArrayToBase64(bytes);
+  }
+  throw new Error('Vibe 编码失败（已达最大重试次数）');
+}
+
+/**
+ * Resolves all active Vibes on a plan for the target model, hitting persistent Vibe Vault cache first
+ * and only calling `/ai/encode-vibe` once when a raw reference image lacks an encoding for `(modelKey, infoExtracted)`.
+ */
+export async function resolveEncodedVibesForPlan({
+  plan = null,
+  endpoint = null,
+  apiKey = '',
+  fetchImpl = globalThis.fetch,
+  idbFactory = globalThis.indexedDB,
+  signal = undefined,
+  onProgress = undefined,
+  retryBaseDelayMs = 1500,
+} = {}) {
+  const safePlan = sanitizeImagePlan(plan || createDefaultImagePlan(), 0) || createDefaultImagePlan();
+  const activeVibes = (Array.isArray(safePlan.vibes) ? safePlan.vibes : []).filter((v) => v && v.enabled !== false);
+  if (activeVibes.length === 0) {
+    return { resolvedVibes: [], skippedVibes: [] };
+  }
+  if (!naiSupportsVibeTransfer(safePlan.model)) {
+    return {
+      resolvedVibes: [],
+      skippedVibes: activeVibes.map((v) => ({ id: v.id, name: v.name, reason: 'unsupported_model' })),
+    };
+  }
+
+  const modelKey = getNaiVibeModelKey(safePlan.model);
+  const resolvedVibes = [];
+  const skippedVibes = [];
+
+  for (const vibe of activeVibes) {
+    if (signal?.aborted) {
+      throw new Error('生图请求已取消');
+    }
+    const targetInfo = clampVibeInfoExtracted(vibe.infoExtracted, DEFAULT_VIBE_INFO_EXTRACTED);
+    const exactKey = makeVibeEncodingCacheKey(modelKey, targetInfo);
+
+    let record = await loadVibeVaultRecord(vibe.id, { idbFactory });
+    if ((!record || (!record.encodings[exactKey] && !record.imageBase64)) && vibe.sourceType === 'baibai_ref' && vibe.baibaiDataPath) {
+      const bbiRec = await loadBaiBaiExternalVibeRecord(vibe, { fetchImpl, idbFactory });
+      if (bbiRec) {
+        record = {
+          id: vibe.id,
+          imageBase64: record?.imageBase64 || bbiRec.imageBase64 || '',
+          thumbUrl: record?.thumbUrl || bbiRec.thumbUrl || vibe.thumbUrl || '',
+          encodings: { ...(bbiRec.encodings || {}), ...(record?.encodings || {}) },
+          updatedAt: Date.now(),
+        };
+        await saveVibeVaultRecord(vibe.id, record, { idbFactory });
+      }
+    }
+
+    let encodingStr = record?.encodings?.[exactKey]?.encoding || '';
+
+    // If no exact (modelKey, infoExtracted) hit and no raw image exists to re-encode (e.g. pure .naiv4vibe file),
+    // pick the closest pre-encoded entry belonging to the same modelKey.
+    if (!encodingStr && record && !record.imageBase64 && isPlainObject(record.encodings)) {
+      const sameModelEntries = Object.values(record.encodings).filter((e) => e && e.modelKey === modelKey && e.encoding);
+      if (sameModelEntries.length > 0) {
+        sameModelEntries.sort((a, b) => Math.abs(a.infoExtracted - targetInfo) - Math.abs(b.infoExtracted - targetInfo));
+        encodingStr = sameModelEntries[0].encoding;
+      }
+    }
+
+    // If still missing and we have the raw reference image, encode via `/ai/encode-vibe` once and cache forever!
+    if (!encodingStr && record?.imageBase64) {
+      if (typeof onProgress === 'function') {
+        try {
+          onProgress({
+            stage: 'nai_encode_vibe',
+            message: `正在编码氛围参考图「${vibe.name}」（首次编码后自动本地缓存）…`,
+          });
+        } catch { /* ignore */ }
+      }
+      encodingStr = await encodeNaiVibeImage({
+        endpoint,
+        apiKey,
+        imageBase64: record.imageBase64,
+        model: safePlan.model,
+        infoExtracted: targetInfo,
+        fetchImpl,
+        signal,
+        retryBaseDelayMs,
+      });
+      if (encodingStr) {
+        const nextRecord = {
+          id: vibe.id,
+          imageBase64: record.imageBase64,
+          thumbUrl: record.thumbUrl || vibe.thumbUrl || '',
+          encodings: {
+            ...(record.encodings || {}),
+            [exactKey]: {
+              encoding: encodingStr,
+              modelKey,
+              infoExtracted: targetInfo,
+            },
+          },
+          updatedAt: Date.now(),
+        };
+        await saveVibeVaultRecord(vibe.id, nextRecord, { idbFactory });
+      }
+    }
+
+    if (!encodingStr) {
+      skippedVibes.push({ id: vibe.id, name: vibe.name, reason: 'missing_encoding' });
+      continue;
+    }
+
+    resolvedVibes.push({
+      id: vibe.id,
+      name: vibe.name,
+      encoding: encodingStr,
+      strength: clampVibeStrength(vibe.strength, DEFAULT_VIBE_STRENGTH),
+      infoExtracted: targetInfo,
+    });
+  }
+
+  return { resolvedVibes, skippedVibes };
+}
+
 function trimPromptSegment(text) {
   return String(text || '').trim().replace(/^,\s*|,\s*$/g, '').trim();
 }
@@ -1054,6 +1944,7 @@ export function buildDirectNaiRequestPayload({
   seed = undefined,
   forceRandomSeed = false,
   baibaiArtistLib = null,
+  resolvedVibes = [],
 } = {}) {
   const safePlan = sanitizeImagePlan(plan || createDefaultImagePlan(), 0) || createDefaultImagePlan();
   const model = VALID_NAI_DIRECT_MODELS.has(safePlan.model) ? safePlan.model : 'nai-diffusion-4-5-full';
@@ -1135,6 +2026,17 @@ export function buildDirectNaiRequestPayload({
     ? Math.max(0, Math.floor(Number(seed)))
     : (planFixedSeed > 0 ? planFixedSeed : Math.floor(Math.random() * 4294967295));
 
+  const normalizeRefStrength = safePlan.normalizeVibeStrength !== false;
+  const validResolvedVibes = naiSupportsVibeTransfer(model)
+    ? (Array.isArray(resolvedVibes) ? resolvedVibes : [])
+        .filter((v) => isPlainObject(v) && typeof v.encoding === 'string' && v.encoding.trim())
+        .slice(0, MAX_VIBES_PER_PLAN)
+    : [];
+  const rawVibeStrengths = validResolvedVibes.map((v) => clampVibeStrength(v.strength, DEFAULT_VIBE_STRENGTH));
+  const totalVibeStrength = rawVibeStrengths.reduce((sum, s) => sum + s, 0);
+  const vibeNormScale = (normalizeRefStrength && totalVibeStrength > 1) ? (1 / totalVibeStrength) : 1;
+  const effectiveVibeStrengths = rawVibeStrengths.map((s) => Math.round(s * vibeNormScale * 10000) / 10000);
+
   const payload = {
     input: baseCaption,
     model,
@@ -1160,7 +2062,7 @@ export function buildDirectNaiRequestPayload({
       skip_cfg_above_sigma: skipCfgAboveSigma,
       use_coords: false,
       legacy_uc: false,
-      normalize_reference_strength_multiple: true,
+      normalize_reference_strength_multiple: normalizeRefStrength,
       inpaintImg2ImgStrength: 1,
       seed: effectiveSeed,
       characterPrompts,
@@ -1185,6 +2087,11 @@ export function buildDirectNaiRequestPayload({
     },
   };
 
+  if (validResolvedVibes.length > 0) {
+    payload.parameters.reference_image_multiple = validResolvedVibes.map((v) => v.encoding.trim());
+    payload.parameters.reference_strength_multiple = effectiveVibeStrengths;
+  }
+
   return {
     payload,
     model,
@@ -1195,6 +2102,7 @@ export function buildDirectNaiRequestPayload({
     finalNegative,
     artistTerms,
     charactersApplied: cleanChars.length,
+    vibesApplied: validResolvedVibes.length,
     isV5Medium,
   };
 }
@@ -1493,6 +2401,7 @@ export async function generateViaDirectNaiPlan({
   forceRandomSeed = false,
   baibaiArtistLib = null,
   storage = globalThis.localStorage,
+  idbFactory = globalThis.indexedDB,
   fetchImpl = globalThis.fetch,
   signal = undefined,
   onProgress = undefined,
@@ -1510,22 +2419,35 @@ export async function generateViaDirectNaiPlan({
   }
 
   const targetUrl = normalizeNaiGenerateUrl(safeEndpoint.url);
-  const built = buildDirectNaiRequestPayload({
-    plan: safePlan,
-    prompt,
-    nl,
-    negative,
-    characters,
-    size,
-    seed,
-    forceRandomSeed,
-    baibaiArtistLib,
-  });
 
   return runNaiEndpointSerialized(safeEndpoint.id, async () => {
     if (signal?.aborted) {
       throw new Error('生图请求已取消');
     }
+
+    const vibeResolution = await resolveEncodedVibesForPlan({
+      plan: safePlan,
+      endpoint: safeEndpoint,
+      apiKey: resolvedKey,
+      fetchImpl,
+      idbFactory,
+      signal,
+      onProgress,
+      retryBaseDelayMs,
+    });
+
+    const built = buildDirectNaiRequestPayload({
+      plan: safePlan,
+      prompt,
+      nl,
+      negative,
+      characters,
+      size,
+      seed,
+      forceRandomSeed,
+      baibaiArtistLib,
+      resolvedVibes: vibeResolution.resolvedVibes,
+    });
 
     const totalAttempts = Math.max(1, Math.min(5, (Number(maxRetries) || 0) + 1));
     for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
@@ -1611,6 +2533,8 @@ export async function generateViaDirectNaiPlan({
         planId: safePlan.id,
         planName: safePlan.name,
         charactersApplied: built.charactersApplied,
+        vibesApplied: built.vibesApplied,
+        vibesSkipped: vibeResolution.skippedVibes,
         finalPrompt: built.baseCaption,
         finalNl: String(nl || '').trim(),
         finalNegative: built.finalNegative,
@@ -1641,6 +2565,7 @@ export async function generateImageViaBridge({
   globalObj = globalThis,
   context = null,
   storage = globalThis.localStorage,
+  idbFactory = globalThis.indexedDB,
   fetchImpl = globalThis.fetch,
   signal = undefined,
   onProgress = undefined,
@@ -1668,6 +2593,7 @@ export async function generateImageViaBridge({
         forceRandomSeed,
         baibaiArtistLib,
         storage,
+        idbFactory,
         fetchImpl,
         signal,
         onProgress,

@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.10');
-@import url('./src/ui/facebook.css?v=0.7.10');
-@import url('./src/ui/live.css?v=0.7.10');
-@import url('./src/ui/x.css?v=0.7.10');
-@import url('./src/ui/wechat.css?v=0.7.10');
-@import url('./src/ui/contacts.css?v=0.7.10');
-@import url('./src/ui/ai.css?v=0.7.10');
-@import url('./src/ui/notes.css?v=0.7.10');
-@import url('./src/ui/camera.css?v=0.7.10');
-@import url('./src/ui/photos.css?v=0.7.10');
+@import url('./src/ui/reddit.css?v=0.7.11');
+@import url('./src/ui/facebook.css?v=0.7.11');
+@import url('./src/ui/live.css?v=0.7.11');
+@import url('./src/ui/x.css?v=0.7.11');
+@import url('./src/ui/wechat.css?v=0.7.11');
+@import url('./src/ui/contacts.css?v=0.7.11');
+@import url('./src/ui/ai.css?v=0.7.11');
+@import url('./src/ui/notes.css?v=0.7.11');
+@import url('./src/ui/camera.css?v=0.7.11');
+@import url('./src/ui/photos.css?v=0.7.11');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -2928,6 +2928,93 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 #st-cyber-phone-root .st-cp-reply__send:disabled { opacity: 0.42; }
 #st-cyber-phone-root .st-cp-reply__send:active:not(:disabled) { transform: scale(0.95); }
 
+/* ---------- 帖子内点按唤起底部评论栏触发胶囊 ---------- */
+#st-cyber-phone-root .st-cp-wb-reply-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--st-cp-wb-surface);
+  border: 0.5px solid var(--st-cp-wb-hairline);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--st-cp-text);
+  overflow: hidden;
+  cursor: text;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger:hover:not(:disabled) {
+  border-color: rgba(255, 130, 0, 0.36);
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger.is-docked {
+  border-color: rgba(255, 130, 0, 0.52);
+  background: rgba(255, 130, 0, 0.08);
+  box-shadow: 0 0 0 2px rgba(255, 130, 0, 0.1);
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger.has-draft:not(.is-docked) {
+  border-color: rgba(255, 130, 0, 0.34);
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger__tag {
+  flex: none;
+  color: #FF8200;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger__target {
+  flex: 0 1 auto;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #FF8200;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-cp-text2);
+  font-size: 13px;
+}
+
+#st-cyber-phone-root .st-cp-wb-reply-trigger__ph {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-cp-text3);
+  font-size: 13px;
+}
+
 /* ---------- 热搜榜（通栏） ---------- */
 #st-cyber-phone-root .st-cp-hothead {
   display: flex;
@@ -3291,6 +3378,138 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   border-radius: 50%;
   background: #FF3B30;
   box-shadow: 0 0 0 1.5px var(--st-cp-wb-surface);
+}
+
+/* ---------- 微博底部贴靠评论输入栏（激活时替代底部导航栏，紧贴软键盘上方） ---------- */
+@keyframes st-cp-wb-dock-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock {
+  position: relative;
+  z-index: 16;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px 9px;
+  background: var(--st-cp-wb-surface);
+  border-top: 0.5px solid var(--st-cp-wb-hairline);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
+  animation: st-cp-wb-dock-up 0.15s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-replydock {
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.38);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  padding: 0 2px;
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__ctx {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--st-cp-text2);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__who {
+  font-weight: 650;
+  color: var(--st-cp-text2);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__who.is-reply {
+  color: #FF8200;
+}
+
+#st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-replydock__who.is-reply {
+  color: var(--st-cp-accent);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__quote {
+  color: var(--st-cp-text3);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__head-acts {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__clear-target {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 130, 0, 0.12);
+  color: #FF8200;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__clear-target:hover,
+#st-cyber-phone-root .st-cp-wb-replydock__clear-target:focus-visible {
+  background: rgba(255, 130, 0, 0.2);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__close {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--st-cp-fill);
+  color: var(--st-cp-text2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__close:hover,
+#st-cyber-phone-root .st-cp-wb-replydock__close:focus-visible {
+  background: var(--st-cp-fill2);
+  color: var(--st-cp-text);
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock__row {
+  margin-top: 0;
+}
+
+#st-cyber-phone-root .st-cp-wb-replydock .st-cp-input--reply {
+  --cp-inp-bg: var(--st-cp-wb-sub-bg);
+  background: var(--st-cp-wb-sub-bg);
+  min-height: 35px;
+  height: 35px;
+}
+
+@supports selector(:has(*)) {
+  @media (pointer: coarse) {
+    #st-cyber-phone-root .st-cp-weibo:has(input:focus, textarea:focus) .st-cp-wb-tabbar {
+      display: none !important;
+    }
+  }
 }
 
 /* ---------- 底部发博浮层 Sheet ---------- */

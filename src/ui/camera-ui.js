@@ -15,6 +15,15 @@ import {
   NAI_DIRECT_MODELS,
   NAI_DIRECT_SAMPLERS,
   NAI_DIRECT_NOISE_SCHEDULES,
+  MAX_VIBES_PER_PLAN,
+  DEFAULT_VIBE_STRENGTH,
+  DEFAULT_VIBE_INFO_EXTRACTED,
+  naiSupportsVibeTransfer,
+  getNaiVibeModelKey,
+  sanitizePlanVibeItem,
+  importNaiVibeFileToVault,
+  importReferenceImageDataUrlToVault,
+  createPlanVibeFromBaiBai,
   createDefaultCameraConfig,
   createDefaultImagePlan,
   sanitizeCameraConfig,
@@ -141,6 +150,100 @@ function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9, extraClass = '')
 function getModelShortLabel(modelId) {
   const hit = NAI_DIRECT_MODELS.find((m) => m.id === modelId);
   return hit ? hit.shortLabel : String(modelId || 'NAI 4.5 Full');
+}
+
+function readFileAsText(file) {
+  if (file && typeof file.text === 'function') {
+    return file.text();
+  }
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader !== 'function') {
+      reject(new Error('当前浏览器不支持读取文件'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('读取文件内容失败'));
+    reader.readAsText(file);
+  });
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader !== 'function') {
+      reject(new Error('当前浏览器不支持 FileReader'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('读取图片文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function createCenterCropThumbDataUrl(doc, dataUrl, size = 96) {
+  return new Promise((resolve) => {
+    if (!doc || typeof doc.createElement !== 'function' || !dataUrl) {
+      resolve('');
+      return;
+    }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val || '');
+    };
+    const timer = typeof setTimeout === 'function'
+      ? setTimeout(() => finish(''), 4000)
+      : null;
+    const done = (val) => {
+      if (timer) clearTimeout(timer);
+      finish(val);
+    };
+
+    try {
+      const img = doc.createElement('img');
+      img.onload = () => {
+        try {
+          const sw = Number(img.naturalWidth || img.width) || size;
+          const sh = Number(img.naturalHeight || img.height) || size;
+          const side = Math.max(1, Math.min(sw, sh));
+          const sx = Math.max(0, Math.floor((sw - side) / 2));
+          const sy = Math.max(0, Math.floor((sh - side) / 2));
+          const canvas = doc.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+          if (!ctx || typeof ctx.drawImage !== 'function' || typeof canvas.toDataURL !== 'function') {
+            done('');
+            return;
+          }
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          let thumb = '';
+          try {
+            thumb = canvas.toDataURL('image/webp', 0.78);
+          } catch {
+            thumb = '';
+          }
+          if (!thumb || !thumb.startsWith('data:image/webp')) {
+            try {
+              const jpg = canvas.toDataURL('image/jpeg', 0.82);
+              if (jpg && jpg.startsWith('data:image/')) thumb = jpg;
+            } catch {
+              // keep fallback thumb
+            }
+          }
+          done(sanitizeGeneratedImageUrl(thumb, { maxDataLen: 64000 }));
+        } catch {
+          done('');
+        }
+      };
+      img.onerror = () => done('');
+      img.src = dataUrl;
+    } catch {
+      done('');
+    }
+  });
 }
 
 function collectAvatarTargets(vm) {
@@ -448,6 +551,8 @@ export function createCameraSubApp(host = {}) {
     local.planDraft = {
       ...basePlan,
       seed: Number(basePlan?.seed) > 0 ? Math.floor(Number(basePlan.seed)) : 0,
+      vibes: Array.isArray(basePlan?.vibes) ? JSON.parse(JSON.stringify(basePlan.vibes)) : [],
+      normalizeVibeStrength: basePlan?.normalizeVibeStrength !== false,
     };
     rerender();
   }
@@ -458,6 +563,8 @@ export function createCameraSubApp(host = {}) {
     local.lastSheetScrollTop = 0;
     const cloned = JSON.parse(JSON.stringify(plan));
     cloned.seed = Number(plan?.seed) > 0 ? Math.floor(Number(plan.seed)) : 0;
+    cloned.vibes = Array.isArray(plan?.vibes) ? JSON.parse(JSON.stringify(plan.vibes)) : [];
+    cloned.normalizeVibeStrength = plan?.normalizeVibeStrength !== false;
     local.planDraft = cloned;
     rerender();
   }
@@ -1436,6 +1543,18 @@ export function createCameraSubApp(host = {}) {
         top.appendChild(makeEl(doc, 'span', 'st-cp-cam-preset__name', plan.name));
         const badges = makeEl(doc, 'div', 'st-cp-cam-subtools');
         badges.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--chat', getModelShortLabel(plan.model)));
+        const enabledVibes = (Array.isArray(plan.vibes) ? plan.vibes : []).filter((v) => v && v.enabled !== false);
+        if (enabledVibes.length > 0) {
+          const vibeSupported = naiSupportsVibeTransfer(plan.model);
+          badges.appendChild(
+            makeEl(
+              doc,
+              'span',
+              `st-cp-cam-tag ${vibeSupported ? 'st-cp-cam-tag--vibe' : 'st-cp-cam-tag--unreg'}`,
+              vibeSupported ? `Vibe ×${enabledVibes.length}` : `Vibe ×${enabledVibes.length} (V5跳过)`
+            )
+          );
+        }
         if (!epHasKey) {
           badges.appendChild(makeEl(doc, 'span', 'st-cp-cam-tag st-cp-cam-tag--warn', '待填密钥'));
         }
@@ -1751,7 +1870,9 @@ export function createCameraSubApp(host = {}) {
   function buildPlanEditorSheet(doc, cameraConfig, bbiArtists) {
     if (!local.planEditorOpen || !local.planDraft) return null;
     const d = local.planDraft;
+    if (!Array.isArray(d.vibes)) d.vibes = [];
     const bbiArtistList = Array.isArray(bbiArtists?.artistPresets) ? bbiArtists.artistPresets : [];
+    const bbiVibeList = Array.isArray(bbiArtists?.vibes) ? bbiArtists.vibes : [];
     const isV5Medium = d.model === 'nai-diffusion-5-full-medium';
 
     const savePlan = () => {
@@ -1771,14 +1892,23 @@ export function createCameraSubApp(host = {}) {
           };
         }
       }
+      const cleanVibes = (Array.isArray(d.vibes) ? d.vibes : [])
+        .slice(0, MAX_VIBES_PER_PLAN)
+        .map((v, idx) => sanitizePlanVibeItem(v, idx))
+        .filter(Boolean);
+      const savedDraft = {
+        ...d,
+        vibes: cleanVibes,
+        normalizeVibeStrength: d.normalizeVibeStrength !== false,
+      };
       const list = cameraConfig.plans.slice();
       if (local.editingPlanId) {
         const idx = list.findIndex((p) => p.id === local.editingPlanId);
-        if (idx >= 0) list[idx] = { ...d, id: local.editingPlanId, name };
-        else list.push({ ...d, name });
+        if (idx >= 0) list[idx] = { ...savedDraft, id: local.editingPlanId, name };
+        else list.push({ ...savedDraft, name });
       } else {
         list.push({
-          ...d,
+          ...savedDraft,
           id: `cp_plan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
           name,
         });
@@ -2022,44 +2152,7 @@ export function createCameraSubApp(host = {}) {
       body.appendChild(cNegField);
     }
 
-    // Sampling Parameters Section Header
-    body.appendChild(makeEl(doc, 'div', 'st-cp-cam-sec-label', '采样参数'));
-
-    // Sampler & Noise Schedule
-    const sampGrid = makeEl(doc, 'div', 'st-cp-cam-grid2');
-    const sampField = makeEl(doc, 'label', 'st-cp-cam-field');
-    sampField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '采样器 (Sampler)'));
-    const sampSel = doc.createElement('select');
-    sampSel.className = 'st-cp-cam-select';
-    sampSel.disabled = isV5Medium;
-    for (const s of NAI_DIRECT_SAMPLERS) {
-      const o = doc.createElement('option');
-      o.value = s;
-      o.textContent = s;
-      if (s === (isV5Medium ? 'k_euler_ancestral' : d.sampler)) o.selected = true;
-      sampSel.appendChild(o);
-    }
-    sampSel.addEventListener('change', () => { d.sampler = sampSel.value; });
-    sampField.appendChild(sampSel);
-    sampGrid.appendChild(sampField);
-
-    const noiseField = makeEl(doc, 'label', 'st-cp-cam-field');
-    noiseField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '噪声调度 (Noise)'));
-    const noiseSel = doc.createElement('select');
-    noiseSel.className = 'st-cp-cam-select';
-    for (const n of NAI_DIRECT_NOISE_SCHEDULES) {
-      const o = doc.createElement('option');
-      o.value = n;
-      o.textContent = n;
-      if (n === d.noiseSchedule) o.selected = true;
-      noiseSel.appendChild(o);
-    }
-    noiseSel.addEventListener('change', () => { d.noiseSchedule = noiseSel.value; });
-    noiseField.appendChild(noiseSel);
-    sampGrid.appendChild(noiseField);
-    body.appendChild(sampGrid);
-
-    // Ergonomic Stepper Controls for Steps / Scale / Rescale / Seed
+    // Ergonomic Stepper Controls Builder (shared by Vibe Transfer & Sampling Parameters)
     const buildStepperRow = ({
       labelText,
       subText = '',
@@ -2152,6 +2245,383 @@ export function createCameraSubApp(host = {}) {
       row.appendChild(ctrl);
       return row;
     };
+
+    // Vibe Transfer Section (氛围参考)
+    const vibeSec = makeEl(doc, 'div', 'st-cp-cam-vibesec');
+    const vibeHead = makeEl(doc, 'div', 'st-cp-cam-vibesec__head');
+    const vibeTitleWrap = makeEl(doc, 'div', 'st-cp-cam-vibesec__titlewrap');
+    vibeTitleWrap.appendChild(makeEl(doc, 'span', 'st-cp-cam-vibesec__title', '氛围参考 (Vibe Transfer)'));
+    vibeTitleWrap.appendChild(
+      makeEl(doc, 'span', 'st-cp-cam-vibesec__count', `${d.vibes.length}/${MAX_VIBES_PER_PLAN}`)
+    );
+    vibeHead.appendChild(vibeTitleWrap);
+
+    const vibeAtMax = d.vibes.length >= MAX_VIBES_PER_PLAN;
+    const vibeUploadBtn = makeEl(
+      doc,
+      'button',
+      'st-cp-cam-pillbtn st-cp-cam-pillbtn--accent st-cp-cam-vibesec__uploadbtn',
+      '+ 导入 Vibe / 参考图'
+    );
+    vibeUploadBtn.type = 'button';
+    vibeUploadBtn.disabled = Boolean(vibeAtMax || local.importingVibe);
+    vibeUploadBtn.setAttribute('data-cam-action', 'import-plan-vibe');
+
+    const vibeFileInp = doc.createElement('input');
+    vibeFileInp.type = 'file';
+    vibeFileInp.multiple = true;
+    vibeFileInp.accept = '.naiv4vibe,.naiv4vibebundle,application/json,image/png,image/webp,image/jpeg';
+    vibeFileInp.className = 'st-cp-cam-srfile';
+    vibeFileInp.setAttribute('data-cam-input-id', 'plan-vibe-file');
+
+    vibeUploadBtn.addEventListener('click', () => {
+      if (d.vibes.length >= MAX_VIBES_PER_PLAN) {
+        notify(`每个方案最多添加 ${MAX_VIBES_PER_PLAN} 张氛围参考`, 'info');
+        return;
+      }
+      vibeFileInp.click();
+    });
+
+    vibeFileInp.addEventListener('change', async () => {
+      const files = Array.from(vibeFileInp.files || []);
+      vibeFileInp.value = '';
+      if (files.length === 0) return;
+      const targetDraft = d;
+      local.importingVibe = true;
+      let addedVibeCount = 0;
+      let addedImageCount = 0;
+      let lastError = '';
+      try {
+        for (const file of files) {
+          if (local.planDraft !== targetDraft) return;
+          const remain = MAX_VIBES_PER_PLAN - targetDraft.vibes.length;
+          if (remain <= 0) {
+            if (!lastError) lastError = `已达每个方案最多 ${MAX_VIBES_PER_PLAN} 张上限`;
+            break;
+          }
+          const fileName = String(file?.name || '');
+          const lowerName = fileName.toLowerCase();
+          const mime = String(file?.type || '').toLowerCase();
+          const isVibeJson = /\.(naiv4vibe|naiv4vibebundle|json)$/i.test(lowerName) || mime === 'application/json';
+          const isRefImage = mime.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(lowerName);
+
+          if (isVibeJson) {
+            const text = await readFileAsText(file);
+            const res = await importNaiVibeFileToVault(text, fileName);
+            if (local.planDraft !== targetDraft) return;
+            if (res && res.ok && Array.isArray(res.vibes) && res.vibes.length > 0) {
+              const room = MAX_VIBES_PER_PLAN - targetDraft.vibes.length;
+              const picked = res.vibes.slice(0, Math.max(0, room));
+              targetDraft.vibes.push(...picked);
+              addedVibeCount += picked.length;
+            } else {
+              lastError = (res && res.error) || `解析 Vibe 文件「${fileName}」失败`;
+            }
+          } else if (isRefImage) {
+            const dataUrl = await readFileAsDataUrl(file);
+            const thumbUrl = await createCenterCropThumbDataUrl(doc, dataUrl, 96);
+            const res = await importReferenceImageDataUrlToVault({
+              dataUrl,
+              thumbUrl,
+              fileName,
+            });
+            if (local.planDraft !== targetDraft) return;
+            if (res && res.ok && res.vibe) {
+              if (targetDraft.vibes.length < MAX_VIBES_PER_PLAN) {
+                targetDraft.vibes.push(res.vibe);
+                addedImageCount += 1;
+              }
+            } else {
+              lastError = (res && res.error) || `导入参考图「${fileName}」失败`;
+            }
+          } else {
+            lastError = `不支持的文件类型：${fileName || '未知文件'}`;
+          }
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err || '导入氛围参考失败');
+      } finally {
+        local.importingVibe = false;
+      }
+
+      if (local.planDraft !== targetDraft) return;
+      if (addedImageCount > 0 && addedVibeCount === 0) {
+        notify('已添加参考图（首次出图自动编码并永久本地缓存）', 'success');
+      } else if (addedVibeCount > 0 && addedImageCount === 0) {
+        notify(`已导入 ${addedVibeCount} 个 Vibe 氛围参考`, 'success');
+      } else if (addedVibeCount > 0 && addedImageCount > 0) {
+        notify(`已导入 ${addedVibeCount} 个 Vibe 与 ${addedImageCount} 张参考图（首次出图自动编码缓存）`, 'success');
+      } else if (lastError) {
+        notify(lastError, 'error');
+      }
+      rerender();
+    });
+
+    vibeHead.appendChild(vibeUploadBtn);
+    vibeHead.appendChild(vibeFileInp);
+    vibeSec.appendChild(vibeHead);
+
+    // Local BaiBai Vibe quick-reference select
+    if (bbiVibeList.length > 0) {
+      const bbiVibeField = makeEl(doc, 'label', 'st-cp-cam-field');
+      bbiVibeField.appendChild(
+        makeEl(doc, 'span', 'st-cp-cam-field__label', `从本机柏宝绘选择已有 Vibe (${bbiVibeList.length})`)
+      );
+      const bbiVibeSel = doc.createElement('select');
+      bbiVibeSel.className = 'st-cp-cam-select';
+      bbiVibeSel.disabled = vibeAtMax;
+      bbiVibeSel.setAttribute('data-cam-action', 'pick-baibai-vibe');
+      const bbiBlank = doc.createElement('option');
+      bbiBlank.value = '';
+      bbiBlank.textContent = vibeAtMax
+        ? `— 已达 ${MAX_VIBES_PER_PLAN} 张上限 —`
+        : '— 选择本机柏宝绘 Vibe（免重传 · 零额外 Anlas） —';
+      bbiVibeSel.appendChild(bbiBlank);
+      for (const bv of bbiVibeList) {
+        const alreadyInPlan = d.vibes.some(
+          (x) => x && x.sourceType === 'baibai_ref' && x.baibaiVibeId === bv.id
+        );
+        const o = doc.createElement('option');
+        o.value = bv.id;
+        o.textContent = `${bv.group ? `[${bv.group}] ` : ''}${bv.name}${alreadyInPlan ? '（已添加）' : ''}`;
+        bbiVibeSel.appendChild(o);
+      }
+      bbiVibeSel.addEventListener('change', () => {
+        const chosenId = bbiVibeSel.value;
+        bbiVibeSel.value = '';
+        if (!chosenId) return;
+        if (d.vibes.length >= MAX_VIBES_PER_PLAN) {
+          notify(`每个方案最多添加 ${MAX_VIBES_PER_PLAN} 张氛围参考`, 'info');
+          return;
+        }
+        const hit = bbiVibeList.find((x) => x.id === chosenId);
+        if (!hit) return;
+        const created = createPlanVibeFromBaiBai(hit, d.vibes.length);
+        if (created) {
+          d.vibes.push(created);
+          notify(`已引用柏宝绘 Vibe「${created.name}」`, 'success');
+          rerender();
+        }
+      });
+      bbiVibeField.appendChild(bbiVibeSel);
+      vibeSec.appendChild(bbiVibeField);
+    }
+
+    // NAI 5 compatibility notice
+    const planSupportsVibe = naiSupportsVibeTransfer(d.model);
+    if (!planSupportsVibe) {
+      vibeSec.appendChild(
+        makeEl(
+          doc,
+          'div',
+          'st-cp-cam-notice st-cp-cam-notice--amber',
+          '提示：NovelAI 官方目前仅在 NAI 4.5 系列开放 Vibe Transfer；当前选为 NAI 5 时出图会自动跳过氛围参考（配置会保留，切回 NAI 4.5 即可生效）。'
+        )
+      );
+    }
+
+    // Added Vibe cards list
+    if (d.vibes.length === 0) {
+      vibeSec.appendChild(
+        makeEl(
+          doc,
+          'p',
+          'st-cp-cam-hint',
+          '支持导入 .naiv4vibe / .naiv4vibebundle 预编码文件、上传参考图（首次出图自动编码并永久本地缓存），或一键引用柏宝绘已有 Vibe。'
+        )
+      );
+    } else {
+      const vibeListEl = makeEl(doc, 'div', 'st-cp-cam-vibelist');
+      const currentModelKey = getNaiVibeModelKey(d.model);
+
+      d.vibes.forEach((v, vIdx) => {
+        if (!v) return;
+        const isEnabled = v.enabled !== false;
+        const card = makeEl(doc, 'div', `st-cp-cam-vibecard${!isEnabled ? ' is-disabled' : ''}`);
+        card.setAttribute('data-vibe-id', v.id);
+
+        const vTop = makeEl(doc, 'div', 'st-cp-cam-vibecard__top');
+
+        // 40x40 thumbnail
+        const thumbBox = makeEl(doc, 'div', 'st-cp-cam-vibecard__thumb');
+        const safeVibeThumb = v.thumbUrl
+          ? sanitizeGeneratedImageUrl(v.thumbUrl, { maxDataLen: 64000 })
+          : '';
+        if (safeVibeThumb) {
+          const tImg = doc.createElement('img');
+          tImg.className = 'st-cp-cam-vibecard__img';
+          tImg.src = safeVibeThumb;
+          tImg.alt = v.name || 'Vibe';
+          thumbBox.appendChild(tImg);
+        } else {
+          thumbBox.appendChild(createSvgIcon(doc, 'sparkles', 16, 1.9));
+        }
+        vTop.appendChild(thumbBox);
+
+        // Name & source subtitle
+        const vMeta = makeEl(doc, 'div', 'st-cp-cam-vibecard__meta');
+        vMeta.appendChild(makeEl(doc, 'div', 'st-cp-cam-vibecard__name', v.name || `Vibe ${vIdx + 1}`));
+
+        const mks = Array.isArray(v.modelKeys) ? v.modelKeys.filter(Boolean) : [];
+        let sourceSub = '';
+        if (v.sourceType === 'baibai_ref') {
+          sourceSub = mks.length > 0 ? `引用柏宝绘 Vibe · ${mks.join(' / ')}` : '引用柏宝绘 Vibe';
+        } else if (v.sourceType === 'image') {
+          sourceSub = '参考图 · 首次出图自动编码缓存';
+        } else {
+          const mkSuffix = mks.length > 0 ? ` · ${mks.join(' / ')}` : '';
+          const compatHint = (planSupportsVibe && mks.length > 0 && !mks.includes(currentModelKey))
+            ? (v.hasImage ? `（将自动补编 ${currentModelKey}）` : `（缺 ${currentModelKey}）`)
+            : '';
+          sourceSub = `预编码 .naiv4vibe${mkSuffix}${compatHint}`;
+        }
+        const subEl = makeEl(doc, 'div', 'st-cp-cam-vibecard__sub', sourceSub);
+        subEl.title = sourceSub;
+        vMeta.appendChild(subEl);
+        vTop.appendChild(vMeta);
+
+        // Enable toggle + Delete button
+        const vActs = makeEl(doc, 'div', 'st-cp-cam-vibecard__acts');
+        const toggleBtn = makeEl(
+          doc,
+          'button',
+          `st-cp-cam-vibecard__toggle${isEnabled ? ' is-on' : ''}`
+        );
+        toggleBtn.type = 'button';
+        toggleBtn.setAttribute('role', 'switch');
+        toggleBtn.setAttribute('aria-checked', String(isEnabled));
+        toggleBtn.setAttribute('aria-label', isEnabled ? `停用 ${v.name}` : `启用 ${v.name}`);
+        if (isEnabled) {
+          toggleBtn.appendChild(createSvgIcon(doc, 'check', 12, 2.4));
+        }
+        toggleBtn.appendChild(makeEl(doc, 'span', '', isEnabled ? '启用' : '已停'));
+        toggleBtn.addEventListener('click', () => {
+          v.enabled = !isEnabled;
+          rerender();
+        });
+        vActs.appendChild(toggleBtn);
+
+        const delVibeBtn = makeEl(doc, 'button', 'st-cp-cam-vibecard__del');
+        delVibeBtn.type = 'button';
+        delVibeBtn.title = '移除此氛围参考';
+        delVibeBtn.setAttribute('aria-label', `移除 ${v.name}`);
+        delVibeBtn.appendChild(createSvgIcon(doc, 'trash', 13, 2));
+        delVibeBtn.addEventListener('click', () => {
+          d.vibes.splice(vIdx, 1);
+          rerender();
+        });
+        vActs.appendChild(delVibeBtn);
+
+        vTop.appendChild(vActs);
+        card.appendChild(vTop);
+
+        // Strength & Info Extracted Steppers
+        const isPureEncodedNoImage = (v.sourceType === 'naiv4vibe' && !v.hasImage)
+          || (v.sourceType === 'baibai_ref' && !v.hasImage);
+        const infoSubText = (v.sourceType === 'naiv4vibe' && !v.hasImage)
+          ? '预编码文件固定提取度'
+          : (v.hasImage ? '改提取度会重编码一次' : '引用预编码固定提取度');
+
+        const vSteps = makeEl(doc, 'div', 'st-cp-cam-stepgroup st-cp-cam-stepgroup--nested');
+        vSteps.appendChild(
+          buildStepperRow({
+            labelText: '参考强度 (Strength)',
+            subText: '',
+            getVal: () => (Number.isFinite(Number(v.strength)) ? Number(v.strength) : DEFAULT_VIBE_STRENGTH),
+            min: 0.01,
+            max: 1,
+            btnStep: 0.05,
+            inputStep: 0.01,
+            precision: 2,
+            disabled: !isEnabled,
+            inputId: `vibe-str-${v.id}`,
+            onCommit: (nextVal) => { v.strength = nextVal; },
+          })
+        );
+        vSteps.appendChild(
+          buildStepperRow({
+            labelText: '信息提取度 (Info Extracted)',
+            subText: infoSubText,
+            getVal: () => (
+              Number.isFinite(Number(v.infoExtracted)) ? Number(v.infoExtracted) : DEFAULT_VIBE_INFO_EXTRACTED
+            ),
+            min: 0.01,
+            max: 1,
+            btnStep: 0.05,
+            inputStep: 0.01,
+            precision: 2,
+            disabled: Boolean(!isEnabled || isPureEncodedNoImage),
+            inputId: `vibe-info-${v.id}`,
+            onCommit: (nextVal) => { v.infoExtracted = nextVal; },
+          })
+        );
+        card.appendChild(vSteps);
+        vibeListEl.appendChild(card);
+      });
+
+      vibeSec.appendChild(vibeListEl);
+
+      // Normalize Vibe Strengths iOS Switch Row
+      const normOn = d.normalizeVibeStrength !== false;
+      const normRow = makeEl(doc, 'div', 'st-cp-cam-switchrow');
+      const normInfo = makeEl(doc, 'div', 'st-cp-cam-switchrow__info');
+      normInfo.appendChild(makeEl(doc, 'div', 'st-cp-cam-switchrow__title', '多图强度自动归一化 (Normalize Strengths)'));
+      normInfo.appendChild(
+        makeEl(doc, 'div', 'st-cp-cam-switchrow__sub', '多张 Vibe 总强度超过 1 时自动按比例缩放防过曝')
+      );
+      normRow.appendChild(normInfo);
+      const normSw = makeEl(doc, 'button', `st-cp-cam-ios-switch${normOn ? ' is-on' : ''}`);
+      normSw.type = 'button';
+      normSw.setAttribute('role', 'switch');
+      normSw.setAttribute('aria-checked', String(normOn));
+      normSw.setAttribute('data-cam-action', 'toggle-normalize-vibe');
+      normSw.appendChild(makeEl(doc, 'span', 'st-cp-cam-ios-switch__knob'));
+      normSw.addEventListener('click', () => {
+        d.normalizeVibeStrength = !normOn;
+        rerender();
+      });
+      normRow.appendChild(normSw);
+      vibeSec.appendChild(normRow);
+    }
+
+    body.appendChild(vibeSec);
+
+    // Sampling Parameters Section Header
+    body.appendChild(makeEl(doc, 'div', 'st-cp-cam-sec-label', '采样参数'));
+
+    // Sampler & Noise Schedule
+    const sampGrid = makeEl(doc, 'div', 'st-cp-cam-grid2');
+    const sampField = makeEl(doc, 'label', 'st-cp-cam-field');
+    sampField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '采样器 (Sampler)'));
+    const sampSel = doc.createElement('select');
+    sampSel.className = 'st-cp-cam-select';
+    sampSel.disabled = isV5Medium;
+    for (const s of NAI_DIRECT_SAMPLERS) {
+      const o = doc.createElement('option');
+      o.value = s;
+      o.textContent = s;
+      if (s === (isV5Medium ? 'k_euler_ancestral' : d.sampler)) o.selected = true;
+      sampSel.appendChild(o);
+    }
+    sampSel.addEventListener('change', () => { d.sampler = sampSel.value; });
+    sampField.appendChild(sampSel);
+    sampGrid.appendChild(sampField);
+
+    const noiseField = makeEl(doc, 'label', 'st-cp-cam-field');
+    noiseField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '噪声调度 (Noise)'));
+    const noiseSel = doc.createElement('select');
+    noiseSel.className = 'st-cp-cam-select';
+    for (const n of NAI_DIRECT_NOISE_SCHEDULES) {
+      const o = doc.createElement('option');
+      o.value = n;
+      o.textContent = n;
+      if (n === d.noiseSchedule) o.selected = true;
+      noiseSel.appendChild(o);
+    }
+    noiseSel.addEventListener('change', () => { d.noiseSchedule = noiseSel.value; });
+    noiseField.appendChild(noiseSel);
+    sampGrid.appendChild(noiseField);
+    body.appendChild(sampGrid);
 
     const stepGroup = makeEl(doc, 'div', 'st-cp-cam-stepgroup');
     stepGroup.appendChild(

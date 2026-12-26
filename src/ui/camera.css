@@ -521,6 +521,11 @@
   color: var(--cam-accent-ink);
 }
 
+#st-cyber-phone-root .st-cp-cam-pillbtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* ---------- Progress Bar ---------- */
 #st-cyber-phone-root .st-cp-cam-progress {
   width: 100%;
@@ -848,6 +853,11 @@
 #st-cyber-phone-root .st-cp-cam-tag--warn {
   background: var(--cam-accent-soft);
   color: var(--cam-accent-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-tag--vibe {
+  background: var(--cam-purple-soft);
+  color: var(--cam-purple);
 }
 
 /* Action Zone (`微调` + `拍摄` OR 2-tier `微调` + `↻ 重Roll图` / `✍️ 重写词`) */
@@ -1209,8 +1219,16 @@
   color: var(--cam-green-ink);
 }
 
+#st-cyber-phone-root .st-cp-cam-notice--amber {
+  background: var(--cam-accent-soft);
+  color: var(--cam-accent-ink);
+}
+
 #st-cyber-phone-root .st-cp-cam-subtools {
+  flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 5px;
 }
@@ -1258,6 +1276,10 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-preset__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13.5px;
   font-weight: 700;
 }
@@ -1443,6 +1465,210 @@
   border: 1px solid var(--cam-sep);
 }
 
+#st-cyber-phone-root .st-cp-cam-stepgroup--nested {
+  background: var(--cam-card);
+}
+
+#st-cyber-phone-root .st-cp-cam-stepgroup--nested .st-cp-cam-stepperrow {
+  padding: 7px 10px;
+}
+
+#st-cyber-phone-root .st-cp-cam-stepgroup--nested .st-cp-cam-stepper__btn,
+#st-cyber-phone-root .st-cp-cam-stepgroup--nested .st-cp-cam-stepper__val {
+  background: var(--cam-card2);
+}
+
+/* ---------- Vibe Transfer Section in Plan Editor ---------- */
+#st-cyber-phone-root .st-cp-cam-srfile {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--cam-sep);
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec > * {
+  flex-shrink: 0;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec__titlewrap {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec__title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--cam-text2);
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec__count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--cam-purple-soft);
+  color: var(--cam-purple);
+}
+
+#st-cyber-phone-root .st-cp-cam-vibesec__uploadbtn {
+  flex: 0 0 auto;
+  min-height: 29px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibelist {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibelist > * {
+  flex-shrink: 0;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard {
+  flex-shrink: 0;
+  border-radius: 13px;
+  padding: 10px 11px;
+  background: var(--cam-card2);
+  border: 1px solid var(--cam-sep);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: opacity 0.16s ease, border-color 0.16s ease;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard.is-disabled {
+  opacity: 0.56;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__thumb {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 0.5px solid var(--cam-sep);
+  background: var(--cam-card);
+  color: var(--cam-purple);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__meta {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--cam-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__sub {
+  font-size: 11px;
+  color: var(--cam-text3);
+  line-height: 1.32;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__acts {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__toggle {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 0.5px solid var(--cam-sep);
+  background: var(--cam-card);
+  color: var(--cam-text3);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__toggle.is-on {
+  border-color: rgba(52, 199, 89, 0.36);
+  background: var(--cam-green-soft);
+  color: var(--cam-green-ink);
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__del {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 0.5px solid var(--cam-sep);
+  background: var(--cam-card);
+  color: var(--cam-danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+#st-cyber-phone-root .st-cp-cam-vibecard__del:hover {
+  background: var(--cam-danger-soft);
+}
+
 #st-cyber-phone-root .st-cp-cam-stepperrow {
   display: flex;
   align-items: center;
@@ -1603,6 +1829,7 @@
 }
 
 #st-cyber-phone-root .st-cp-cam-switchrow {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1611,6 +1838,14 @@
   border-radius: 12px;
   background: var(--cam-card2);
   border: 1px solid var(--cam-sep);
+}
+
+#st-cyber-phone-root .st-cp-cam-switchrow__info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 #st-cyber-phone-root .st-cp-cam-switchrow__title {

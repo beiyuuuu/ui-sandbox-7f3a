@@ -2051,3 +2051,12 @@
   opacity: 1;
   color: #f4212e;
 }
+
+/* v0.7.11: Hide X bottom tabbar while soft keyboard is focused on touch devices */
+@supports selector(:has(*)) {
+  @media (pointer: coarse) {
+    #st-cyber-phone-root .st-cp-x:has(input:focus, textarea:focus) .st-cp-x-tabbar {
+      display: none !important;
+    }
+  }
+}

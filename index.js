@@ -314,6 +314,8 @@ import {
   reapplyPhotoRecord,
   togglePhotoRecordsFavorite,
   findRerollSpecForTarget,
+  collectOrphanedVibeIds,
+  deleteVibeVaultRecord,
 } from './src/core/image-bridge.js';
 
 const EXTENSION_ID = 'st_cyber_phone';
@@ -2324,6 +2326,9 @@ async function generateLiveFrameForCurrentScene({
   }
 
   if (!usedCachedSpec) {
+    if (getChatKey(getHostContext()) !== startChatKey) {
+      return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+    }
     const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
       baseAppearances: genSpec.baseAppearances,
       characters: genSpec.characters,
@@ -5285,11 +5290,7 @@ function createUICallbacks() {
 
     onClearLiveFrame: ({ roomId = '' } = {}) => {
       const context = getHostContext();
-      if (getChatKey(getHostContext()) !== startChatKey) {
-    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
-  }
-
-  runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+      runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
         roomId: roomId || runtimeState.chatState.apps.live?.activeRoomId || '',
         url: '',
       });
@@ -6293,11 +6294,18 @@ function createUICallbacks() {
     /* ---------------- v0.6.0 相机 · 头像工坊 · 配图显影 · 相册真删 ---------------- */
     onUpdateCameraConfig: (patch = {}) => {
       const context = getHostContext();
+      const prevCameraConfig = runtimeState.prefs.cameraConfig || {};
       const merged = sanitizeCameraConfig({
-        ...(runtimeState.prefs.cameraConfig || {}),
+        ...prevCameraConfig,
         ...(patch && typeof patch === 'object' ? patch : {}),
       });
       runtimeState.prefs = savePrefs(context, { ...runtimeState.prefs, cameraConfig: merged });
+      if (patch && typeof patch === 'object' && Array.isArray(patch.plans)) {
+        const orphanedVibeIds = collectOrphanedVibeIds(prevCameraConfig, merged);
+        for (const vid of orphanedVibeIds) {
+          deleteVibeVaultRecord(vid).catch(() => {});
+        }
+      }
       renderAll();
     },
 
@@ -6582,6 +6590,9 @@ function createUICallbacks() {
           genSpec = parsed;
 
           // Auto-lock newly generated base appearances into chatState.appearances
+          if (getChatKey(getHostContext()) !== chatKey) {
+            return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+          }
           const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
             baseAppearances: parsed.baseAppearances,
             characters: parsed.characters,
@@ -6625,6 +6636,10 @@ function createUICallbacks() {
           return { ok: false, error: '保存显影图片失败' };
         }
 
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+        }
+
         // Write URL back to the target post / message
         if (appId === 'weibo') {
           runtimeState.chatState = setWeiboPostGeneratedImage(runtimeState.chatState, {
@@ -6665,11 +6680,7 @@ function createUICallbacks() {
             url: uploaded.url,
           });
         } else if (appId === 'live') {
-          if (getChatKey(getHostContext()) !== startChatKey) {
-    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
-  }
-
-  runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
+          runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
             roomId: payload.postId || runtimeState.chatState.apps.live?.activeRoomId || '',
             url: uploaded.url,
           });

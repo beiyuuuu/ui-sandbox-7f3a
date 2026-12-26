@@ -688,7 +688,7 @@ export function buildRedditMemorySummary(forumState) {
 
   const lines = [];
   if (joined.length > 0) {
-    lines.push(`- 已加入版块：${joined.slice(0, 6).join('、')}`);
+    lines.push(`- 玩家已加入（Joined）关注版块（${joined.length}）：${joined.slice(0, 30).join('、')}`);
   }
 
   const activeId = String(state.activePostId || '').trim();
@@ -1166,10 +1166,21 @@ export function buildStandaloneRedditPrompt({
     );
   }
 
+  const establishedCommunities = [
+    ...new Set([
+      ...(Array.isArray(state.joinedCommunities) ? state.joinedCommunities : []),
+      ...posts.map((p) => p?.community),
+    ].map((c) => clampString(c, 64, '')).filter(Boolean)),
+  ];
+  const redditCommunityRegistry = establishedCommunities.length > 0
+    ? `【本局已建档 Subreddit 版块唯一名录（共 ${establishedCommunities.length} 个）】：${establishedCommunities.slice(0, 40).join('、')}\n⚠️ 版块复用准则：当新帖属于本局已建档的同一所院校、同一座城市、同一行业或同一圈层社区时，请优先原样复用上方已有的 r/... 版块名，避免同一圈层每轮分裂出多个近义重复版块名；开拓全新话题领域时可正常引入新 r/... 版块。`
+    : '';
+
   const userContent = [
     `核心角色：${charName}；玩家真名：${userName}；玩家当前匿名论坛网名：${userHandle}（论坛网友仅能看见 ${userHandle}，严禁无故掉马）`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前匿名论坛状态摘要：\n${summaryLines}`,
+    redditCommunityRegistry,
     lastBatchRedditBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),

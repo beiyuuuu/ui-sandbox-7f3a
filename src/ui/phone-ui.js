@@ -12742,7 +12742,23 @@ export function createCyberPhoneUI(callbacks) {
     const prevPrefs = vm.prefs;
     const prevAiSig = computeAiStreamSig(vm);
     const prevIdentitySig = computeIdentitySig(vm);
-    const prevPhotosCount = arr(vm.photos?.items).length;
+    const computePhotosSig = (v) => {
+      const list = arr(v?.photos?.items);
+      let s = `${list.length}|${str(v?.prefs?.theme)}`;
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i];
+        if (!it) continue;
+        s += `;${str(it.id)}:${it.favorite ? 1 : 0}:${str(it.thumbUrl || '').length}`;
+      }
+      if (v?.activeScreen === 'photos') {
+        const avs = v?.avatars && typeof v.avatars === 'object' ? Object.entries(v.avatars) : [];
+        s += `|av:${avs.length}`;
+        for (let i = 0; i < avs.length; i += 1) s += `,${avs[i][0]}=${String(avs[i][1] || '').slice(-24)}`;
+        s += `|wb:${arr(v?.weibo?.posts).length}|wx:${arr(v?.wechat?.moments).length}|x:${arr(v?.x?.posts).length}|fb:${arr(v?.facebook?.posts).length}|rd:${arr(v?.forum?.posts).length}|im:${arr(v?.imessage?.contacts).length}`;
+      }
+      return s;
+    };
+    const prevPhotosSig = computePhotosSig(vm);
     const prevImContact = vm.imessage.activeContact;
     const prevImMsgCount = prevImContact
       ? ((vm.imessage.contacts.find((c) => c.name === prevImContact) || {}).messages || []).length
@@ -12805,8 +12821,8 @@ export function createCyberPhoneUI(callbacks) {
       avatarEntries.some(([key, url]) => prevPrefs.customAvatars[key] !== url) ||
       Object.keys(prevChatAvatars).length !== chatAvatarEntries.length ||
       chatAvatarEntries.some(([key, url]) => prevChatAvatars[key] !== url);
-    const photosChanged = prevPhotosCount !== arr(vm.photos?.items).length;
-    const mediaScreensActive = vm.activeScreen === 'camera' || vm.activeScreen === 'photos' || Boolean(ui.mediaLightbox);
+    const photosChanged = prevPhotosSig !== computePhotosSig(vm);
+    const mediaScreensActive = vm.activeScreen === 'camera' || Boolean(ui.mediaLightbox);
     const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
     const nextLiveFrameSig = `${str(vm.live?.frameUrl)}|${arr(vm.live?.rooms).map((r) => `${str(r?.id)}:${str(r?.frameUrl)}`).join(',')}`;
     const liveFrameChanged = prevLiveImgGen !== vm.liveImageGenEnabled ||

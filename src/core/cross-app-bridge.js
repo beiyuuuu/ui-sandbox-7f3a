@@ -577,19 +577,19 @@ export function buildCrossAppContextForSocialApp(
       addPersonSeed(item.contact.name, item.contact.aliases);
     }
   }
-  for (const c of imContacts.slice(0, 5)) {
+  for (const c of imContacts.slice(0, 12)) {
     if (!c) continue;
     if (c.isGroup && Array.isArray(c.members)) {
-      for (const gm of c.members.slice(0, 4)) addPersonSeed(gm);
+      for (const gm of c.members.slice(0, 8)) addPersonSeed(gm);
     } else {
       addPersonSeed(c.name, c.aliases);
     }
   }
-  for (const d of dirItems.slice(0, 6)) if (d) addPersonSeed(d.name, d.aliases);
-  for (const w of wbMainContacts.slice(0, 6)) if (w && (w.relation === 'mutual' || w.relation === 'following')) addPersonSeed(w.name);
+  for (const d of dirItems.slice(0, 24)) if (d) addPersonSeed(d.name, d.aliases);
+  for (const w of wbMainContacts.slice(0, 24)) if (w && (w.relation === 'mutual' || w.relation === 'following')) addPersonSeed(w.name);
 
   const rosterLines = [];
-  for (const p of personSeeds.slice(0, 7)) {
+  for (const p of personSeeds.slice(0, 24)) {
     const matcher = buildTargetMatcher([p.name, ...p.aliases], []);
     const badges = [];
     const dirHit = dirItems.find((d) => d && matcher(d.name));
@@ -651,7 +651,55 @@ export function buildCrossAppContextForSocialApp(
     if (fbRecent.length > 0) crossFeedLines.push(`- Facebook 近期公开动态：${fbRecent.join('；')}`);
   }
 
-  if (imBridgeLines.length === 0 && rosterLines.length === 0 && crossFeedLines.length === 0) {
+  // Collect already-registered organization / company / studio / institution official accounts across Weibo, X, and Facebook
+  const orgSeeds = [];
+  const seenOrgKeys = new Set();
+  const addOrgSeed = (name) => {
+    const clean = cleanOneLine(name, 28);
+    if (!clean) return;
+    const k = compactKey(clean.replace(/(?:的)?(?:官方微博|官方账号|官方帐号|官方主页|官方推特|官微|官博)$/i, ''));
+    if (!k || k.length < 2 || seenOrgKeys.has(k) || seenPersonKeys.has(normKey(clean))) return;
+    seenOrgKeys.add(k);
+    orgSeeds.push(clean);
+  };
+  for (const w of wbMainContacts) {
+    if (w && (w.verifyType === 'blue_v' || isOrgOrFanName(w.name))) addOrgSeed(w.name);
+  }
+  for (const wp of Array.isArray(apps.weibo?.posts) ? apps.weibo.posts : []) {
+    if (wp && !wp.isPlayerPost && (wp.verifyType === 'blue_v' || isOrgOrFanName(wp.authorName))) addOrgSeed(wp.authorName);
+  }
+  for (const xp of xProfiles) {
+    if (xp && (xp.verified === 'gold' || isOrgOrFanName(xp.name))) addOrgSeed(xp.name);
+  }
+  for (const fp of fbPeople) {
+    if (fp && fp.id !== fbViewerId && isOrgOrFanName(fp.name)) addOrgSeed(fp.name);
+  }
+  const orgLines = [];
+  for (const orgName of orgSeeds.slice(0, 16)) {
+    const matcher = buildTargetMatcher([orgName], []);
+    const bits = [];
+    const wbOrg = wbMainContacts.find((w) => w && matcher(w.name, w.handle))
+      || (Array.isArray(apps.weibo?.posts) ? apps.weibo.posts.find((p) => p && !p.isPlayerPost && matcher(p.authorName, p.authorHandle)) : null);
+    if (wbOrg) {
+      const wn = cleanOneLine(wbOrg.name || wbOrg.authorName, 20);
+      const wh = cleanOneLine(wbOrg.handle || wbOrg.authorHandle || '', 20);
+      const rel = wbOrg.relation === 'mutual' ? '·与玩家大号互关' : wbOrg.relation === 'following' ? '·玩家大号已关注' : '';
+      bits.push(`微博「${wn}」${wh ? `(${wh})` : ''}${rel}`);
+    }
+    const xOrg = xProfiles.find((x) => x && matcher(x.name, x.handle));
+    if (xOrg) {
+      bits.push(`X「${cleanOneLine(xOrg.name, 20)}」(${cleanOneLine(xOrg.handle, 20)})${xOrg.following ? '·已关注' : ''}`);
+    }
+    const fbOrg = fbPeople.find((f) => f && f.id !== fbViewerId && matcher(f.name, f.id));
+    if (fbOrg) {
+      bits.push(`FB公共主页「${cleanOneLine(fbOrg.name, 20)}」`);
+    }
+    if (bits.length > 0) {
+      orgLines.push(`- ${orgName}：${bits.join(' ｜ ')}`);
+    }
+  }
+
+  if (imBridgeLines.length === 0 && rosterLines.length === 0 && orgLines.length === 0 && crossFeedLines.length === 0) {
     return '';
   }
 
@@ -667,8 +715,12 @@ export function buildCrossAppContextForSocialApp(
         : '⚠️ 私聊防天眼与当事人接梗铁律：① 上述 iMessage 私聊【仅玩家本人与对应的那位私聊对象本人】知晓内情！当玩家 @艾特 TA、回复 TA 或发动态暗指刚才聊过的事时，【该私聊对象本人】发帖、点赞或评论回复必须自然承接刚在 iMessage 聊过的话题与约定，绝不可失忆！② 未参与该段私聊的其他熟人与路人网友【严禁开天眼偷看私聊原话】，旁人只能针对公开帖面与 @艾特 字面看热闹或猜测！'
     );
   }
+
   if (rosterLines.length > 0) {
-    out.push(`${secNo++}. 熟人跨平台账号与互关对照（提及或登场时请复用一致的账号身份与亲疏关系）：`, ...rosterLines);
+    out.push(`${secNo++}. 熟人跨平台账号与互关对照（提及或登场时必须原名复用既有账号与亲疏关系，严禁另起新号）：`, ...rosterLines);
+  }
+  if (orgLines.length > 0) {
+    out.push(`${secNo++}. 已建档企业 / 机构 / 工作室跨平台对照（同一机构再次发声须原样复用既有的显示大名与 @handle，严禁同主体另起第二个名字）：`, ...orgLines);
   }
   if (crossFeedLines.length > 0) {
     out.push(`${secNo++}. 手机其他平台公开动态速览：`, ...crossFeedLines);

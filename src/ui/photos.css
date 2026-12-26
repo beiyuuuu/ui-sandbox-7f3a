@@ -7,8 +7,9 @@
 #st-cyber-phone-root[data-cp-theme="day"] .st-cp-ph {
   --ph-bg-grid: #ffffff;
   --ph-bg-grouped: #f2f2f7;
-  --ph-glass: rgba(255, 255, 255, 0.8);
-  --ph-glass-strong: rgba(249, 249, 252, 0.92);
+  --ph-glass: rgba(255, 255, 255, 0.88);
+  --ph-glass-strong: rgba(249, 249, 252, 0.95);
+  --ph-dayhead-bg: rgba(255, 255, 255, 0.96);
   --ph-card: #ffffff;
   --ph-card2: #f2f2f7;
   --ph-text: #000000;
@@ -31,8 +32,9 @@
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-ph {
   --ph-bg-grid: #000000;
   --ph-bg-grouped: #000000;
-  --ph-glass: rgba(22, 22, 24, 0.78);
-  --ph-glass-strong: rgba(28, 28, 30, 0.94);
+  --ph-glass: rgba(22, 22, 24, 0.88);
+  --ph-glass-strong: rgba(28, 28, 30, 0.96);
+  --ph-dayhead-bg: rgba(0, 0, 0, 0.94);
   --ph-card: #1c1c1e;
   --ph-card2: #2c2c2e;
   --ph-text: #ffffff;
@@ -72,6 +74,19 @@
   background: var(--ph-bg-grouped);
 }
 
+#st-cyber-phone-root .st-cp-ph-slot {
+  display: contents;
+}
+
+#st-cyber-phone-root .st-cp-ph.is-viewer-open .st-cp-ph-nav,
+#st-cyber-phone-root .st-cp-ph.is-viewer-open .st-cp-ph-scroll,
+#st-cyber-phone-root .st-cp-ph.is-viewer-open .st-cp-ph-floatscope,
+#st-cyber-phone-root .st-cp-ph.is-viewer-open .st-cp-ph-tabbar,
+#st-cyber-phone-root .st-cp-ph.is-viewer-open .st-cp-ph-selbar {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* ---------- Top Translucent Frosted Bar ---------- */
 #st-cyber-phone-root .st-cp-ph-file-input {
   display: none !important;
@@ -88,8 +103,8 @@
   min-height: 46px;
   padding: 4px 10px;
   background: var(--ph-glass);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 0.5px solid var(--ph-sep);
 }
 
@@ -261,6 +276,8 @@
 /* ---------- Edge-to-Edge Apple Photos Hairline Grid ---------- */
 #st-cyber-phone-root .st-cp-ph-daygroup {
   margin-bottom: 14px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
 }
 
 #st-cyber-phone-root .st-cp-ph-dayhead {
@@ -271,9 +288,7 @@
   align-items: baseline;
   justify-content: space-between;
   padding: 8px 14px 6px;
-  background: var(--ph-glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--ph-dayhead-bg);
 }
 
 #st-cyber-phone-root .st-cp-ph-dayhead__title {
@@ -294,15 +309,36 @@
   width: 100%;
 }
 
+#st-cyber-phone-root .st-cp-ph-grid--chunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
+}
+
+#st-cyber-phone-root .st-cp-ph-grid--chunk + .st-cp-ph-grid--chunk {
+  margin-top: 2px;
+}
+
 #st-cyber-phone-root .st-cp-ph-grid--c4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1.5px;
+}
+
+#st-cyber-phone-root .st-cp-ph-grid--c4.st-cp-ph-grid--chunk {
+  contain-intrinsic-size: auto 560px;
+}
+
+#st-cyber-phone-root .st-cp-ph-grid--c4.st-cp-ph-grid--chunk + .st-cp-ph-grid--c4.st-cp-ph-grid--chunk {
+  margin-top: 1.5px;
 }
 
 #st-cyber-phone-root .st-cp-ph-grid.is-natural {
   align-items: center;
   padding: 0 4px;
   gap: 4px;
+}
+
+#st-cyber-phone-root .st-cp-ph-grid.is-natural.st-cp-ph-grid--chunk + .st-cp-ph-grid.is-natural.st-cp-ph-grid--chunk {
+  margin-top: 4px;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile {
@@ -315,12 +351,14 @@
   background: var(--ph-card2);
   cursor: pointer;
   display: block;
+  contain: layout paint;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile.is-natural {
   aspect-ratio: auto;
   min-height: 76px;
   border-radius: 4px;
+  contain: layout;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile__img {
@@ -328,7 +366,6 @@
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 0.18s ease, filter 0.15s ease;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile.is-natural .st-cp-ph-tile__img {
@@ -338,7 +375,7 @@
 }
 
 #st-cyber-phone-root .st-cp-ph-tile:active .st-cp-ph-tile__img {
-  filter: brightness(0.9);
+  opacity: 0.85;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile.is-selected::after {
@@ -356,12 +393,22 @@
 
 #st-cyber-phone-root .st-cp-ph-tile__fav {
   position: absolute;
-  left: 5px;
-  bottom: 5px;
+  left: 4px;
+  bottom: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.34);
   color: #ffffff;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
+}
+
+#st-cyber-phone-root .st-cp-ph.is-select-mode .st-cp-ph-tile__fav,
+#st-cyber-phone-root .st-cp-ph.is-select-mode .st-cp-ph-tile__unused-dot {
+  display: none;
 }
 
 #st-cyber-phone-root .st-cp-ph-tile__unused-dot {
@@ -508,8 +555,8 @@
   padding: 3px;
   border-radius: 999px;
   background: var(--ph-glass-strong);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 0.5px solid var(--ph-sep);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
 }
@@ -633,11 +680,16 @@
 
 #st-cyber-phone-root .st-cp-ph-albcard__badge {
   position: absolute;
-  left: 8px;
-  bottom: 8px;
+  left: 7px;
+  bottom: 7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.36);
   color: #ffffff;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5));
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 #st-cyber-phone-root .st-cp-ph-albcard__name {
@@ -822,8 +874,8 @@
   z-index: 12;
   min-height: 50px;
   background: var(--ph-glass);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-top: 0.5px solid var(--ph-sep);
 }
 
@@ -920,8 +972,8 @@
   min-width: 204px;
   border-radius: 13px;
   background: var(--ph-glass-strong);
-  backdrop-filter: blur(24px) saturate(185%);
-  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 0.5px solid var(--ph-sep);
   box-shadow: var(--ph-shadow);
   overflow: hidden;
@@ -1041,10 +1093,10 @@
   min-height: 48px;
   padding: 4px 10px;
   background: var(--ph-glass);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 0.5px solid var(--ph-sep);
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition: opacity 0.18s ease;
 }
 
 #st-cyber-phone-root .st-cp-ph-viewer.is-immersive .st-cp-ph-viewer__top,
@@ -1204,10 +1256,10 @@
   bottom: 0;
   z-index: 5;
   background: var(--ph-glass);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-top: 0.5px solid var(--ph-sep);
-  transition: opacity 0.2s ease;
+  transition: opacity 0.18s ease;
 }
 
 /* Filmstrip Scrubber */

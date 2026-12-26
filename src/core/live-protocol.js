@@ -118,6 +118,21 @@ function cleanMultiline(value, maxLen = 2000, fallback = '') {
   return cleaned ? cleaned.slice(0, maxLen) : fallback;
 }
 
+const LIVE_REDUNDANT_ORG_TAIL_RE =
+  /^(.{2,}(?:集团|公司|企业|重工|科技|传媒|影业|娱乐|工作室|大学|学院|博物院|大剧院|剧院|交响乐团|电视台|日报|晚报|战队|俱乐部|协会|中心))(?:的)?(?:官方直播间|官方直播号|官方直播账号|官方账号|官方帐号|官方频道|官微|官博)$/i;
+const LIVE_REDUNDANT_EN_ORG_TAIL_RE =
+  /^(.{2,}\b(?:Group|Corp|Studio|Studios|University|Museum|Gaming|Esports|Media|News|Pictures|Entertainment))\s+(?:Official\s+(?:Live|Stream|Channel|Account)|Official\s+Account)$/i;
+
+function cleanLiveHostDisplayName(rawName, fallback = '') {
+  const clean = cleanText(rawName, 48, fallback);
+  if (!clean) return fallback;
+  const m1 = clean.match(LIVE_REDUNDANT_ORG_TAIL_RE);
+  if (m1 && m1[1]) return m1[1].trim();
+  const m2 = clean.match(LIVE_REDUNDANT_EN_ORG_TAIL_RE);
+  if (m2 && m2[1]) return m2[1].trim();
+  return clean;
+}
+
 function firstChar(text) {
   const clean = cleanText(text, 48, '');
   if (!clean) return '';
@@ -351,9 +366,8 @@ function normalizeCoverTone(value, fallbackSeed = '') {
 
 function normalizeRoomItem(raw, idx = 0, fallbackHost = '') {
   if (!isPlainObject(raw)) return null;
-  const hostName = cleanText(
+  const hostName = cleanLiveHostDisplayName(
     raw.hostName ?? raw.streamerName ?? raw.host ?? raw.streamer,
-    48,
     fallbackHost
   );
   const title = cleanText(raw.title, 80, DEFAULT_TITLE) || DEFAULT_TITLE;
@@ -1965,10 +1979,23 @@ export function buildStandaloneLiveLobbyPrompt({
           .join('\n')
       : '';
 
+  const knownHosts = [];
+  const seenHostKeys = new Set();
+  for (const r of state.rooms) {
+    const hn = cleanLiveHostDisplayName(r?.hostName, '');
+    const hk = hn.toLowerCase();
+    if (!hn || seenHostKeys.has(hk)) continue;
+    seenHostKeys.add(hk);
+    knownHosts.push(`${hn}${r.hostTag ? `(${r.hostTag})` : ''}`);
+  }
+  const liveHostRegistryBlock = knownHosts.length > 0
+    ? `【本局已建档常驻主播 / 频道名录（共 ${knownHosts.length} 个）】：${knownHosts.slice(0, 24).join('、')}\n⚠️ 频道命名复用准则：若上述熟人主播或机构/赛事/工作室频道再次开播，请【原样复用既有主播名】并换全新直播标题与新场面，严禁同一主播/机构另起第二个近似名字或拼接“官方直播账号/官方账号”后缀。`
+    : '';
+
   const systemLines = [
     '你是「赛博小手机 · TikTok LIVE 发现大厅」后台实时直播频道策划与生成引擎。',
     '只输出一个合法的 <live-lobby>...</live-lobby> 数据块，不要输出任何额外解释、开场白或 Markdown 代码块围栏。',
-    `请结合当前世界观与近期剧情上下文（核心角色：「${mainChar}」，玩家：「${player}」），生成 6–8 个风格鲜明、极具画面感与窥视欲的直播间卡片。`,
+    `请结合当前世界观与近期剧情上下文（核心角色：「${mainChar}」，玩家：「${player}」），生成 6–8 个风格鲜明、极具画面感与窥视欲的直播间卡片（若熟人或既有机构/品牌/赛事频道再次开播请复用一致的主播名；机构/媒体/品牌/工作室频道直接使用干净简称如「星海大剧院」「Apex Esports」「林深工作室」，严禁拼接“官方直播账号/官方账号”等生硬尾缀）。`,
   ];
 
   if (includeBuiltinFormat) {
@@ -2002,6 +2029,7 @@ export function buildStandaloneLiveLobbyPrompt({
   const userContent = [
     `核心角色：${mainChar}；正在刷直播的玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
+    liveHostRegistryBlock,
     existingRoomsSummary
       ? `【上一轮刚刷出过的大厅直播间 · 防撞车黑名单（严禁原样复读相同标题、相同主播选题或雷同机位道具，本轮必须换全新频道选题或推进新场面！）】\n${existingRoomsSummary}`
       : '',

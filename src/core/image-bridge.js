@@ -121,26 +121,93 @@ function normalizePromptCompare(text) {
  *   - `data:image/(png|jpeg|jpg|webp|gif);base64,...`
  * Explicitly rejects `javascript:`, `data:image/svg`, quotes, parentheses, angle brackets.
  */
+const SANITIZED_DATA_URL_CACHE = new Map();
+const MAX_SANITIZED_DATA_URL_CACHE = 64;
+const PURE_BASE64_BODY_RE = /^[A-Za-z0-9+/=]+$/;
+const WS_BASE64_BODY_RE = /^[A-Za-z0-9+/=\s]+$/;
+const DATA_IMAGE_HEADER_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64$/i;
+
+function rememberSanitizedDataUrl(rawKey, normalizedVal) {
+  if (SANITIZED_DATA_URL_CACHE.has(rawKey)) {
+    SANITIZED_DATA_URL_CACHE.delete(rawKey);
+  } else if (SANITIZED_DATA_URL_CACHE.size >= MAX_SANITIZED_DATA_URL_CACHE) {
+    const oldestKey = SANITIZED_DATA_URL_CACHE.keys().next().value;
+    if (oldestKey !== undefined) SANITIZED_DATA_URL_CACHE.delete(oldestKey);
+  }
+  SANITIZED_DATA_URL_CACHE.set(rawKey, normalizedVal);
+}
+
 export function sanitizeGeneratedImageUrl(url, { maxDataLen = 4000000 } = {}) {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
-  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) {
-    // Base64 data URLs never contain these chars either; reject immediately
-    return '';
+
+  // Fast Path 1: Local SillyTavern /user/images/... disk paths (99% of persisted photos)
+  if (
+    trimmed.length <= 1024
+    && (trimmed.startsWith('/user/images/') || trimmed.startsWith('user/images/'))
+  ) {
+    if (trimmed.includes('..') || !SAFE_LOCAL_USER_IMAGE_RE.test(trimmed)) return '';
+    return trimmed;
   }
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+
+  // Only lowercase a tiny 32-char prefix instead of allocating a multi-MB copy on 30MB data URLs
+  const headLower = trimmed.slice(0, 32).toLowerCase();
+  if (
+    headLower.startsWith('javascript:')
+    || headLower.startsWith('vbscript:')
+    || headLower.startsWith('data:image/svg')
+  ) {
     return '';
   }
 
+  // Fast Path 2: Base64 data:image/* with early length check, zero-copy fast path & LRU cache
+  if (headLower.startsWith('data:image/')) {
+    if (trimmed.length > maxDataLen + 64) return '';
+    if (trimmed.length >= 256 && SANITIZED_DATA_URL_CACHE.has(trimmed)) {
+      const cached = SANITIZED_DATA_URL_CACHE.get(trimmed);
+      SANITIZED_DATA_URL_CACHE.delete(trimmed);
+      SANITIZED_DATA_URL_CACHE.set(trimmed, cached);
+      return cached.length <= maxDataLen ? cached : '';
+    }
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 18 || commaIdx > 40) return '';
+    const header = trimmed.slice(0, commaIdx);
+    const hMatch = DATA_IMAGE_HEADER_RE.exec(header);
+    if (!hMatch) return '';
+    const rawFmt = hMatch[1];
+    const lowerFmt = rawFmt.toLowerCase();
+    const body = trimmed.slice(commaIdx + 1);
+    if (!body) return '';
+
+    let normalized = '';
+    if (PURE_BASE64_BODY_RE.test(body)) {
+      normalized = (rawFmt === lowerFmt && header.startsWith('data:image/') && header.endsWith(';base64'))
+        ? trimmed
+        : `data:image/${lowerFmt};base64,${body}`;
+    } else if (WS_BASE64_BODY_RE.test(body)) {
+      const cleanB64 = body.replace(/\s+/g, '');
+      if (!cleanB64) return '';
+      normalized = `data:image/${lowerFmt};base64,${cleanB64}`;
+    } else {
+      return '';
+    }
+
+    if (trimmed.length >= 256) {
+      rememberSanitizedDataUrl(trimmed, normalized);
+    }
+    return normalized.length <= maxDataLen ? normalized : '';
+  }
+
+  // Fast Path 3: HTTP(S) URLs
+  if (trimmed.length > 2048 || /[\x00-\x1f"'<>()\\]/.test(trimmed)) {
+    return '';
+  }
   if (SAFE_LOCAL_USER_IMAGE_RE.test(trimmed)) {
     if (trimmed.includes('..') || trimmed.length > 1024) return '';
     return trimmed;
   }
-
   if (SAFE_HTTP_IMAGE_RE.test(trimmed)) {
-    if (trimmed.length > 2048) return '';
     try {
       const parsed = new URL(trimmed);
       if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
@@ -150,13 +217,6 @@ export function sanitizeGeneratedImageUrl(url, { maxDataLen = 4000000 } = {}) {
     } catch {
       return '';
     }
-  }
-
-  const dataMatch = trimmed.match(SAFE_DATA_IMAGE_RE);
-  if (dataMatch) {
-    const cleanB64 = dataMatch[2].replace(/\s+/g, '');
-    const normalized = `data:image/${dataMatch[1].toLowerCase()};base64,${cleanB64}`;
-    return normalized.length <= maxDataLen ? normalized : '';
   }
 
   return '';
@@ -2865,6 +2925,141 @@ export async function compressGeneratedImageDataUrl(
  * Persists a generated image via SillyTavern / TauriTavern `POST /api/images/upload`.
  * Smoothly falls back to compressed DataURL in offline preview environments.
  */
+/**
+ * Generates a lightweight WebP (fallback JPEG) thumbnail data URL (`maxEdge` default 320px)
+ * for Photos grid tiles, album covers, and filmstrip scrubbers so multi-MB lossless PNGs
+ * do not decode full megapixel RGBA textures inside 110px cells.
+ * Never mutates or replaces the lossless original image used for viewing and clean-PNG export.
+ */
+export async function generatePhotoThumbnailDataUrl(
+  sourceUrl,
+  {
+    maxEdge = 320,
+    quality = 0.8,
+    timeoutMs = 4500,
+    documentImpl = globalThis.document,
+    ImageCtor = globalThis.Image,
+  } = {}
+) {
+  const emptyRes = { ok: false, dataUrl: '', base64: '', format: 'webp', byteSize: 0, width: 0, height: 0 };
+  const safeSrc = toDisplayImageUrl(sourceUrl);
+  if (!safeSrc) return emptyRes;
+  if (
+    !documentImpl
+    || typeof documentImpl.createElement !== 'function'
+    || typeof ImageCtor !== 'function'
+  ) {
+    return emptyRes;
+  }
+
+  const clampedEdge = Math.max(96, Math.min(640, Math.round(Number(maxEdge) || 320)));
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(val);
+    };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => finish(emptyRes), timeoutMs);
+    }
+
+    let img;
+    try {
+      img = new ImageCtor();
+    } catch {
+      finish(emptyRes);
+      return;
+    }
+
+    if (/^https?:\/\//i.test(safeSrc)) {
+      try { img.crossOrigin = 'anonymous'; } catch { /* ignore */ }
+    }
+
+    img.onload = () => {
+      try {
+        const w = Number(img.naturalWidth || img.width) || 0;
+        const h = Number(img.naturalHeight || img.height) || 0;
+        if (w <= 0 || h <= 0) {
+          finish(emptyRes);
+          return;
+        }
+        const scale = Math.min(1, clampedEdge / Math.max(w, h, 1));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = documentImpl.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext?.('2d');
+        if (!ctx || typeof ctx.drawImage !== 'function') {
+          finish(emptyRes);
+          return;
+        }
+        try {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'medium';
+        } catch { /* ignore */ }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        let encoded = '';
+        try {
+          const webp = canvas.toDataURL('image/webp', quality);
+          if (typeof webp === 'string' && webp.startsWith('data:image/webp;base64,')) {
+            encoded = webp;
+          }
+        } catch { /* fallback below */ }
+        if (!encoded) {
+          try {
+            const jpg = canvas.toDataURL('image/jpeg', Math.min(0.92, quality + 0.03));
+            if (typeof jpg === 'string' && /^data:image\/jpe?g;base64,/i.test(jpg)) {
+              encoded = jpg;
+            }
+          } catch {
+            encoded = '';
+          }
+        }
+        const parts = parseDataUrlParts(encoded);
+        if (!parts || !parts.base64) {
+          finish(emptyRes);
+          return;
+        }
+        finish({
+          ok: true,
+          ...parts,
+          width: targetW,
+          height: targetH,
+        });
+      } catch {
+        finish(emptyRes);
+      }
+    };
+    img.onerror = () => finish(emptyRes);
+    try {
+      img.src = safeSrc;
+    } catch {
+      finish(emptyRes);
+    }
+  });
+}
+
+function extractRawBase64Fast(input) {
+  const s = String(input || '').trim();
+  if (!s) return '';
+  let body = s;
+  if (/^data:image\//i.test(s.slice(0, 16))) {
+    const commaIdx = s.indexOf(',');
+    body = commaIdx >= 0 ? s.slice(commaIdx + 1) : '';
+  }
+  return /\s/.test(body) ? body.replace(/\s+/g, '') : body;
+}
+
 export async function uploadCyberPhoneImage({
   context = null,
   base64 = '',
@@ -2874,7 +3069,7 @@ export async function uploadCyberPhoneImage({
   fetchImpl = globalThis.fetch,
 } = {}) {
   const safeFmt = /^(webp|png|jpg|jpeg|gif)$/i.test(format) ? format.toLowerCase().replace('jpeg', 'jpg') : 'png';
-  const rawBase64 = String(base64 || '').replace(/^data:image\/[^;]+;base64,/i, '').replace(/\s+/g, '');
+  const rawBase64 = extractRawBase64Fast(base64);
   const rand6 = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   const filename = `${String(filenamePrefix || 'cp').replace(/[^A-Za-z0-9_-]/g, '')}_${Date.now()}_${rand6}`;
   const fallbackDataUrl = sanitizeGeneratedImageUrl(
@@ -4046,10 +4241,37 @@ export function createFreshPhotosState() {
   };
 }
 
+const PHOTO_ITEM_NORM_CACHE = new WeakMap();
+
 export function normalizePhotoItem(raw, fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
+  const cached = PHOTO_ITEM_NORM_CACHE.get(raw);
+  if (
+    cached
+    && cached.id === raw.id
+    && cached.url === raw.url
+    && cached.thumbUrl === raw.thumbUrl
+    && cached.thumbDiskPath === raw.thumbDiskPath
+    && cached.diskPath === raw.diskPath
+    && cached.favorite === raw.favorite
+    && cached.title === raw.title
+    && cached.caption === raw.caption
+    && cached.prompt === raw.prompt
+    && cached.negative === raw.negative
+    && cached.byteSize === raw.byteSize
+  ) {
+    return cached.value;
+  }
+
   const url = toDisplayImageUrl(raw.url || '');
   if (!url) return null;
+  // Thumbnails allow disk/http URLs or compact inline thumbnails (<= 160KB base64) without bloating state
+  const rawThumb = typeof raw.thumbUrl === 'string' ? raw.thumbUrl.trim() : '';
+  const thumbUrl = rawThumb
+    ? toDisplayImageUrl(sanitizeGeneratedImageUrl(rawThumb, { maxDataLen: 180000 }))
+    : '';
+  const thumbDiskPath = normalizeDiskImagePath(raw.thumbDiskPath || '');
+
   const id = clampString(raw.id, 80, '') || `ph_${Date.now().toString(36)}_${fallbackIdx}`;
   const kind = VALID_PHOTO_KINDS.has(raw.kind) ? raw.kind : 'social';
   const characters = Array.isArray(raw.characters)
@@ -4066,10 +4288,12 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
   const seed = (rawSeed !== null && rawSeed !== undefined && rawSeed !== '' && Number.isFinite(Number(rawSeed)))
     ? Number(rawSeed)
     : null;
-  return {
+  const normalized = {
     id,
     url,
     diskPath: normalizeDiskImagePath(raw.diskPath || ''),
+    thumbUrl,
+    thumbDiskPath,
     originChatKey: clampString(raw.originChatKey, 160, ''),
     kind,
     sourceApp: clampString(raw.sourceApp, 40, ''),
@@ -4098,6 +4322,37 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
       ? Math.round(Number(raw.createdAt))
       : Date.now(),
   };
+
+  PHOTO_ITEM_NORM_CACHE.set(raw, {
+    id: raw.id,
+    url: raw.url,
+    thumbUrl: raw.thumbUrl,
+    thumbDiskPath: raw.thumbDiskPath,
+    diskPath: raw.diskPath,
+    favorite: raw.favorite,
+    title: raw.title,
+    caption: raw.caption,
+    prompt: raw.prompt,
+    negative: raw.negative,
+    byteSize: raw.byteSize,
+    value: normalized,
+  });
+  PHOTO_ITEM_NORM_CACHE.set(normalized, {
+    id: normalized.id,
+    url: normalized.url,
+    thumbUrl: normalized.thumbUrl,
+    thumbDiskPath: normalized.thumbDiskPath,
+    diskPath: normalized.diskPath,
+    favorite: normalized.favorite,
+    title: normalized.title,
+    caption: normalized.caption,
+    prompt: normalized.prompt,
+    negative: normalized.negative,
+    byteSize: normalized.byteSize,
+    value: normalized,
+  });
+
+  return normalized;
 }
 
 export function normalizePhotosState(raw) {
@@ -4200,14 +4455,29 @@ export function collectReferencedImageUrls(chatState) {
  * Appends a newly generated photo record into `chatState.apps.photos.items` (newest first, never auto-deletes re-rolls).
  */
 export function appendPhotoRecord(chatState, record) {
-  const next = JSON.parse(JSON.stringify(chatState || {}));
-  if (!isPlainObject(next.apps)) next.apps = {};
-  const photos = normalizePhotosState(next.apps.photos);
+  const srcState = isPlainObject(chatState) ? chatState : {};
+  const srcApps = isPlainObject(srcState.apps) ? srcState.apps : {};
+  const photos = normalizePhotosState(srcApps.photos);
   const clean = normalizePhotoItem(record, photos.items.length);
-  if (!clean) return { state: next, item: null };
-  photos.items = [clean, ...photos.items].slice(0, MAX_PHOTOS_PER_CHAT);
-  next.apps.photos = photos;
-  return { state: next, item: clean };
+  if (!clean) {
+    return {
+      state: { ...srcState, apps: { ...srcApps, photos } },
+      item: null,
+    };
+  }
+  const nextPhotos = {
+    items: [clean, ...photos.items].slice(0, MAX_PHOTOS_PER_CHAT),
+  };
+  return {
+    state: {
+      ...srcState,
+      apps: {
+        ...srcApps,
+        photos: nextPhotos,
+      },
+    },
+    item: clean,
+  };
 }
 
 /**
@@ -4297,18 +4567,26 @@ export function removePhotoRecords(chatState, photoIds = [], { currentChatKey = 
     }
   }
 
-  const keptDiskPaths = new Set(keptItems.map((it) => normalizeDiskImagePath(it.diskPath)).filter(Boolean));
+  const keptDiskPaths = new Set();
+  for (const it of keptItems) {
+    const dp = normalizeDiskImagePath(it.diskPath);
+    const tdp = normalizeDiskImagePath(it.thumbDiskPath);
+    if (dp) keptDiskPaths.add(dp);
+    if (tdp) keptDiskPaths.add(tdp);
+  }
   const diskPathsToDeleteLocal = [];
   const diskPathsInherited = [];
   const seenDisk = new Set();
 
   for (const item of removedItems) {
-    const dp = normalizeDiskImagePath(item.diskPath);
-    if (!dp || keptDiskPaths.has(dp) || seenDisk.has(dp)) continue;
-    seenDisk.add(dp);
     const isNative = !item.originChatKey || !currentChatKey || item.originChatKey === currentChatKey;
-    if (isNative) diskPathsToDeleteLocal.push(dp);
-    else diskPathsInherited.push(dp);
+    for (const rawCandidate of [item.diskPath, item.thumbDiskPath]) {
+      const dp = normalizeDiskImagePath(rawCandidate);
+      if (!dp || keptDiskPaths.has(dp) || seenDisk.has(dp)) continue;
+      seenDisk.add(dp);
+      if (isNative) diskPathsToDeleteLocal.push(dp);
+      else diskPathsInherited.push(dp);
+    }
   }
 
   return {
@@ -4421,27 +4699,36 @@ export function reapplyPhotoRecord(chatState, photoId) {
  */
 export function togglePhotoRecordsFavorite(chatState, photoIds = [], forceFavorite = undefined) {
   const idSet = new Set((Array.isArray(photoIds) ? photoIds : [photoIds]).map((x) => String(x || '')).filter(Boolean));
-  const next = JSON.parse(JSON.stringify(chatState || {}));
-  if (!isPlainObject(next.apps)) next.apps = {};
-  const photos = normalizePhotosState(next.apps.photos);
+  const srcState = isPlainObject(chatState) ? chatState : {};
+  const srcApps = isPlainObject(srcState.apps) ? srcState.apps : {};
+  const photos = normalizePhotosState(srcApps.photos);
   if (idSet.size === 0) {
-    return { state: next, changedCount: 0, favorite: false };
+    return { state: { ...srcState, apps: { ...srcApps, photos } }, changedCount: 0, favorite: false };
   }
   const matched = photos.items.filter((it) => idSet.has(it.id));
   if (matched.length === 0) {
-    return { state: next, changedCount: 0, favorite: false };
+    return { state: { ...srcState, apps: { ...srcApps, photos } }, changedCount: 0, favorite: false };
   }
   const targetVal = typeof forceFavorite === 'boolean'
     ? forceFavorite
     : !matched.every((it) => it.favorite === true);
   let changedCount = 0;
-  photos.items = photos.items.map((it) => {
+  const nextItems = photos.items.map((it) => {
     if (!idSet.has(it.id)) return it;
     if (Boolean(it.favorite) !== targetVal) changedCount += 1;
     return { ...it, favorite: targetVal };
   });
-  next.apps.photos = photos;
-  return { state: next, changedCount, favorite: targetVal };
+  return {
+    state: {
+      ...srcState,
+      apps: {
+        ...srcApps,
+        photos: { items: nextItems },
+      },
+    },
+    changedCount,
+    favorite: targetVal,
+  };
 }
 
 function escapeRegexLiteral(text) {

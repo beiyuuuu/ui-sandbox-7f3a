@@ -94,6 +94,35 @@ function stableShortHash(input) {
   return (hash >>> 0).toString(36);
 }
 
+const REDUNDANT_CN_ORG_NOUN_TAIL_RE =
+  /^(.{2,}(?:集团|公司|企业|控股|重工|科技|实业|传媒|影业|娱乐|资本|银行|证券|基金|工作室|事务所|律所|实验室|研究院|研究所|大学|学院|中学|附中|医院|博物院|博物馆|美术馆|大剧院|剧院|交响乐团|电视台|日报|晚报|周刊|早报|战队|俱乐部|协会|学会|委员会|基金会|中心|局|署|院))(?:的)?(?:官方微博|官方账号|官方帐号|官方号|官方蓝V|官微|官博)$/i;
+
+const REDUNDANT_EN_ORG_TAIL_RE =
+  /^(.{3,}\b(?:Group|Corp|Corporation|Inc\.?|Ltd\.?|Holdings|Capital|Bank|Studio|Studios|University|College|Hospital|Museum|Institute|Association|Foundation|Labs?|Gaming|Esports|Media|News|Times|Post|Motors|Airlines|Pictures|Entertainment|Robotics|Tech|Systems))\s+(?:Official\s+(?:Weibo|Account|Page|Blog)|Weibo\s+Official|Official\s+Account)$/i;
+
+const GENERIC_OFFICIAL_SUFFIX_RE =
+  /(?:的)?(?:官方微博|官方账号|官方帐号|官方号|官方蓝V|官微|官博|\s+official\s+(?:weibo|account|page)|\s+weibo\s+official)$/i;
+
+export function cleanWeiboAccountDisplayName(rawName) {
+  const clean = clampString(rawName, 48, '');
+  if (!clean) return '';
+  const cnMatch = clean.match(REDUNDANT_CN_ORG_NOUN_TAIL_RE);
+  if (cnMatch && cnMatch[1]) return cnMatch[1].trim();
+  const enMatch = clean.match(REDUNDANT_EN_ORG_TAIL_RE);
+  if (enMatch && enMatch[1]) return enMatch[1].trim();
+  return clean;
+}
+
+export function canonicalWeiboEntityStem(rawName) {
+  const base = cleanWeiboAccountDisplayName(rawName)
+    .replace(/^@+/, '')
+    .trim();
+  if (!base) return '';
+  const stripped = base.replace(GENERIC_OFFICIAL_SUFFIX_RE, '').trim();
+  const candidate = stripped.length >= 2 ? stripped : base;
+  return candidate.toLowerCase().replace(/[\s_.\-·•()（）【】[\]]/g, '');
+}
+
 function normalizeTopicTag(tag) {
   const clean = clampString(tag, 80, '');
   if (!clean) return '';
@@ -281,7 +310,7 @@ function normalizeComment(raw, fallbackIndex = 0) {
   if (!isPlainObject(raw)) return null;
   const content = clampString(raw.content ?? raw.text, 600, '');
   if (!content) return null;
-  const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '吃瓜路人');
+  const authorName = cleanWeiboAccountDisplayName(raw.authorName ?? raw.author ?? raw.name) || '吃瓜路人';
   const badgeText = clampString(raw.badgeText ?? raw.badge ?? '', 24, '');
   const likes = clampInt(raw.likes, 0, 999999999, 0);
   const likedByMe = Boolean(raw.likedByMe);
@@ -303,7 +332,7 @@ function normalizePost(raw, fallbackIndex = 0) {
   if (!isPlainObject(raw)) return null;
   const content = clampString(raw.content ?? raw.text, 1200, '');
   if (!content) return null;
-  const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '微博观察员');
+  const authorName = cleanWeiboAccountDisplayName(raw.authorName ?? raw.author ?? raw.name) || '微博观察员';
   const rawHandle = clampString(raw.authorHandle ?? raw.handle, 48, '');
   const authorHandle = rawHandle
     ? (rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`)
@@ -374,7 +403,7 @@ function normalizeContacts(rawList) {
   for (let i = 0; i < rawList.length && result.length < 80; i += 1) {
     const item = rawList[i];
     if (!isPlainObject(item)) continue;
-    const name = clampString(item.name ?? item.authorName ?? item.screenName, 48, '');
+    const name = cleanWeiboAccountDisplayName(item.name ?? item.authorName ?? item.screenName);
     if (!name) continue;
     const rawHandle = clampString(item.handle ?? item.authorHandle, 48, '');
     const handle = rawHandle
@@ -1437,6 +1466,101 @@ function collectPendingWeiboActivities(posts, weiboState = null, userName = '玩
   return items.slice(0, 6);
 }
 
+export function buildWeiboAccountRegistryBlock(weiboState, userName = '玩家') {
+  const weibo = isPlainObject(weiboState) ? weiboState : {};
+  const mainContacts = Array.isArray(weibo.contacts?.main) ? weibo.contacts.main : [];
+  const altContacts = Array.isArray(weibo.contacts?.alt) ? weibo.contacts.alt : [];
+  const posts = Array.isArray(weibo.posts) ? weibo.posts : [];
+
+  const vLabelMap = { gold_v: '金V', blue_v: '蓝V', red_v: '红V', marketing: '资讯号' };
+  const fmtContactChip = (c) => {
+    const h = c.handle && c.handle.toLowerCase() !== `@${String(c.name || '').replace(/\s+/g, '').toLowerCase()}`
+      ? `(${c.handle})`
+      : '';
+    const vTag = vLabelMap[c.verifyType] || '';
+    const badge = clampString(c.badgeText || '', 18, '');
+    const meta = [vTag, badge].filter(Boolean).join(':');
+    return `${c.name}${h}${meta ? `[${meta}]` : ''}`;
+  };
+
+  const lines = [];
+  const seenStems = new Set();
+  const markSeen = (name) => {
+    const stem = canonicalWeiboEntityStem(name);
+    if (stem) seenStems.add(stem);
+  };
+  markSeen(userName);
+  if (weibo.accounts?.main?.handle) markSeen(weibo.accounts.main.handle);
+  if (weibo.accounts?.alt?.handle) markSeen(weibo.accounts.alt.handle);
+
+  const mainMutual = [];
+  const mainFollowing = [];
+  const mainFollower = [];
+  for (const c of mainContacts) {
+    if (!c || !c.name) continue;
+    markSeen(c.name);
+    const chip = fmtContactChip(c);
+    if (c.relation === 'mutual') mainMutual.push(chip);
+    else if (c.relation === 'following') mainFollowing.push(chip);
+    else if (c.relation === 'follower') mainFollower.push(chip);
+  }
+
+  if (mainMutual.length > 0 || mainFollowing.length > 0 || mainFollower.length > 0) {
+    lines.push('1. 玩家公开大号（main）当前完整关注与互关状态：');
+    if (mainMutual.length > 0) lines.push(`   - ⇄ 互相关注（${mainMutual.length}）：${mainMutual.slice(0, 60).join('、')}`);
+    if (mainFollowing.length > 0) lines.push(`   - → 大号单向关注（${mainFollowing.length}）：${mainFollowing.slice(0, 50).join('、')}`);
+    if (mainFollower.length > 0) lines.push(`   - ← 单向关注大号的粉丝/下属（${mainFollower.length}）：${mainFollower.slice(0, 40).join('、')}`);
+  }
+
+  const altFollowed = [];
+  for (const c of altContacts) {
+    if (!c || !c.name || (c.relation !== 'mutual' && c.relation !== 'following')) continue;
+    markSeen(c.name);
+    altFollowed.push(`${fmtContactChip(c)}(${c.relation === 'mutual' ? '小号互关' : '小号单关'})`);
+  }
+  if (altFollowed.length > 0) {
+    lines.push(`2. 玩家匿名小号（alt）关注列表：${altFollowed.slice(0, 40).join('、')}`);
+  }
+
+  // Extract historical post authors (especially blue_v / gold_v / red_v / recurring bloggers) not already in contacts
+  const extraVerifiedOrgs = [];
+  const extraOtherAuthors = [];
+  for (const p of posts) {
+    if (!p || p.isPlayerPost || !p.authorName) continue;
+    const stem = canonicalWeiboEntityStem(p.authorName);
+    if (!stem || seenStems.has(stem)) continue;
+    seenStems.add(stem);
+    const vTag = vLabelMap[p.verifyType] || '';
+    const badge = clampString(p.badgeText || '', 18, '');
+    const h = p.authorHandle && p.authorHandle.toLowerCase() !== `@${String(p.authorName || '').replace(/\s+/g, '').toLowerCase()}`
+      ? `(${p.authorHandle})`
+      : '';
+    const meta = [vTag, badge].filter(Boolean).join(':');
+    const chip = `${p.authorName}${h}${meta ? `[${meta}]` : ''}`;
+    if (p.verifyType === 'blue_v' || p.verifyType === 'gold_v' || p.verifyType === 'red_v') {
+      extraVerifiedOrgs.push(chip);
+    } else {
+      extraOtherAuthors.push(chip);
+    }
+  }
+  const extraCombined = [...extraVerifiedOrgs.slice(0, 25), ...extraOtherAuthors.slice(0, 15)];
+  if (extraCombined.length > 0) {
+    lines.push(`${lines.length > 0 ? (altFollowed.length > 0 ? '3' : '2') : '1'}. 本局历史微博已建档其他账号（曾发过博但未列入上方关注表）：${extraCombined.join('、')}`);
+  }
+
+  if (lines.length === 0) {
+    return '【微博机构蓝V大名自然感提示】：企业、集团、工作室、高校、媒体或公共机构的官方蓝V（blue_v），微博显示昵称请贴合现实习惯自然取名（多数直接使用简洁品牌/机构本名或通称，如「寰宇重工」「清华大学」「林深工作室」「江城发布」，由 blue_v 蓝标与认证头衔说明身份，避免千篇一律在每个大名后面机械套“XX官方微博 / XX官方账号”模板；英文/拼音 @账号 ID 按各主体习惯自由拟定即可）。';
+  }
+
+  return [
+    '【本局已建档微博账号唯一名录 & 关注关系全貌（防重名分身最高铁律）】',
+    ...lines,
+    '⚠️ 账号复用与蓝V原生命名铁律：',
+    '① 凡上方名录中已存在的人物、企业、工作室或公共机构，再次发博、被艾特或下场评论时，必须【100% 逐字复用其既有微博昵称与 @账号】，严禁给同一人或同一家机构换名字、加减后缀或另编第二个新账号！',
+    '② 机构蓝V显示昵称拒绝千篇一律模板化：新登场的企业、集团、工作室、院校、媒体或公共机构蓝V（blue_v），微博显示大名优先使用自然简洁的品牌/机构本名或通称（靠 blue_v 蓝标与认证头衔承载官方身份，避免每个机构大名末尾都机械拼接“官方微博 / 官方账号”）；@账号 ID 按现实习惯自由取名，不做硬性格式限制。',
+  ].join('\n');
+}
+
 export function buildStandaloneSquarePrompt({
   charName = '角色',
   userName = '玩家',
@@ -1495,7 +1619,7 @@ export function buildStandaloneSquarePrompt({
       'summary|一句简短舆论风向速报',
       'post|p1|博主昵称|marketing|圈层博主|刚刚|120,340,1800|#具体热搜词条# 微博正文内容（直接写自然口语与引号）',
       'comment|p1|网友昵称|路人|230|热评内容',
-      'comment|p1|官方或博主昵称|官方蓝V|142|回复 @网友昵称：官博控评、博主翻牌或网友楼中楼互怼',
+      'comment|p1|远山重工|官方蓝V|142|回复 @网友昵称：蓝V小编控评、博主翻牌或网友楼中楼互怼（机构蓝V直接写简洁品牌/机构本名，勿加“官方微博/官方账号”尾缀）',
       'comment|已有帖子id|网友昵称|网友|88|追加到已有帖子下的回复',
       'contact|人物或机构名|@账号|认证|认证头衔|贴合社会体量的粉丝数(如120或85万或5200万或1.1亿)|mutual或following或follower|main或alt|关系备注|人物简介（同步人脉或新关注对象登场时输出）',
       '</weibo>',
@@ -1655,7 +1779,7 @@ export function buildStandaloneSquarePrompt({
   } else {
     taskLines.push(
       '【本次触发：玩家刷新微博广场】',
-      `请结合上下文与当前微博状态，输出 8–10 行鲜活的 hot 热搜词条、一行 summary 风向速报，以及 5–7 条新鲜多元的 post 动态（每条紧跟 3–4 行活人感强烈的 comment 热评；除角色/熟人与圈层博主外，极力推荐穿插 1 条贴合世界观的【官方蓝V（blue_v）企业/公司/事务所/战队/院校/机构官微】一本正经发商务喜报、公关通稿或加班营业，搭配评论区打工人吐槽、网友排队追问老板八卦与官微小编卑微控评的反差戏码——注意官微小编回复或楼中楼互怼也必须单独成行写 comment|对应postId|官博昵称|官方蓝V|赞数|回复 @某人：内容，切勿省略 comment|postId| 前缀！）。`
+      `请结合上下文与当前微博状态，输出 8–10 行鲜活的 hot 热搜词条、一行 summary 风向速报，以及 5–7 条新鲜多元的 post 动态（每条紧跟 3–4 行活人感强烈的 comment 热评；除角色/熟人与圈层博主外，可自然穿插 1 条贴合世界观的【官方蓝V（blue_v）企业/集团/事务所/战队/院校/公共机构账号】（若上方已建档名录已有相关机构号必须原名复用；新登场机构显示大名贴合现实习惯直接用简洁品牌或机构本名，避免千篇一律在每个大名末尾尬拼“官方微博/官方账号”！）一本正经发项目通稿或工作动态，搭配评论区员工吐槽、网友追问八卦与蓝V小编控评的反差互动——蓝V或楼中楼回复同样必须独立成行写 comment|对应postId|机构或回复人昵称|官方蓝V|赞数|回复 @某人：内容！）。`
     );
   }
 
@@ -1695,10 +1819,12 @@ export function buildStandaloneSquarePrompt({
     );
   }
 
+  const accountRegistryBlock = buildWeiboAccountRegistryBlock(weiboState, userName);
   const userContent = [
     `核心角色：${charName}；玩家：${userName}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前微博状态摘要：\n${summaryLines}`,
+    accountRegistryBlock,
     existingPostHints,
     recentSnippet ? `近期线下剧情片段：\n${recentSnippet}` : '',
     taskLines.join('\n'),

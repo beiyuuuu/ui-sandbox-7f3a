@@ -303,6 +303,7 @@ import {
   probeImageBackendStatus,
   generateImageViaBridge,
   compressGeneratedImageDataUrl,
+  generatePhotoThumbnailDataUrl,
   uploadCyberPhoneImage,
   deleteCyberPhoneImage,
   extractEmbeddedPngMetadata,
@@ -336,6 +337,49 @@ function cancelPendingLiveLikeSave() {
     clearTimeout(liveLikeSaveTimer);
     liveLikeSaveTimer = null;
   }
+}
+
+async function buildUploadedThumbnailFields({
+  context = null,
+  sourceDataUrl = '',
+  sourceByteSize = 0,
+  allowOfflineInline = false,
+} = {}) {
+  if (!sourceDataUrl) return { thumbUrl: '', thumbDiskPath: '' };
+  try {
+    const thumb = await generatePhotoThumbnailDataUrl(sourceDataUrl, {
+      maxEdge: 320,
+      quality: 0.8,
+    });
+    if (!thumb || !thumb.ok || !thumb.base64) {
+      return { thumbUrl: '', thumbDiskPath: '' };
+    }
+    if (sourceByteSize > 0 && thumb.byteSize >= sourceByteSize * 0.82) {
+      return { thumbUrl: '', thumbDiskPath: '' };
+    }
+    const upThumb = await uploadCyberPhoneImage({
+      context,
+      base64: thumb.base64,
+      format: thumb.format || 'webp',
+      dataUrl: thumb.dataUrl,
+      filenamePrefix: 'cp_th',
+    });
+    if (upThumb.ok && upThumb.url && !upThumb.offlineFallback) {
+      return {
+        thumbUrl: upThumb.url,
+        thumbDiskPath: upThumb.diskPath || '',
+      };
+    }
+    if (allowOfflineInline && thumb.dataUrl && thumb.dataUrl.length <= 48000) {
+      return {
+        thumbUrl: thumb.dataUrl,
+        thumbDiskPath: '',
+      };
+    }
+  } catch {
+    // Non-fatal: Photos falls back smoothly to runtime lazy thumbnail or original URL
+  }
+  return { thumbUrl: '', thumbDiskPath: '' };
 }
 
 function scheduleLiveLikeSave() {
@@ -2378,6 +2422,19 @@ async function generateLiveFrameForCurrentScene({
     return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
   }
 
+  const liveThumbFields = (camCfg.compressionMode === 'original_png' || (compressed.byteSize || 0) > 72 * 1024)
+    ? await buildUploadedThumbnailFields({
+        context,
+        sourceDataUrl: compressed.dataUrl || imgRes.dataUrl,
+        sourceByteSize: compressed.byteSize || 0,
+        allowOfflineInline: Boolean(uploaded.offlineFallback),
+      })
+    : { thumbUrl: '', thumbDiskPath: '' };
+
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+  }
+
   runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
     roomId: targetRoomId,
     sceneId: latestSceneId,
@@ -2387,6 +2444,8 @@ async function generateLiveFrameForCurrentScene({
   const appended = appendPhotoRecord(runtimeState.chatState, {
     url: uploaded.url,
     diskPath: uploaded.diskPath,
+    thumbUrl: liveThumbFields.thumbUrl,
+    thumbDiskPath: liveThumbFields.thumbDiskPath,
     originChatKey: getChatKey(context),
     kind: 'social',
     sourceApp: 'live',
@@ -6688,10 +6747,24 @@ function createUICallbacks() {
           });
         }
 
+        const mediaThumbFields = (camCfg.compressionMode === 'original_png' || (compressed.byteSize || 0) > 72 * 1024)
+          ? await buildUploadedThumbnailFields({
+              context,
+              sourceDataUrl: compressed.dataUrl || imgRes.dataUrl,
+              sourceByteSize: compressed.byteSize || 0,
+              allowOfflineInline: Boolean(uploaded.offlineFallback),
+            })
+          : { thumbUrl: '', thumbDiskPath: '' };
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+        }
+
         // Always append to current chat Photos (never auto-delete previous re-rolls)
         const appended = appendPhotoRecord(runtimeState.chatState, {
           url: uploaded.url,
           diskPath: uploaded.diskPath,
+          thumbUrl: mediaThumbFields.thumbUrl,
+          thumbDiskPath: mediaThumbFields.thumbDiskPath,
           originChatKey: chatKey,
           kind: appId === 'imessage' ? 'imessage' : 'social',
           sourceApp: appId,
@@ -6838,15 +6911,29 @@ function createUICallbacks() {
           .trim()
           .slice(0, 80) || '本地导入图片';
 
-        const b64Part = safeDataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
+        const commaIdx = safeDataUrl.indexOf(',');
+        const b64Len = commaIdx >= 0 ? (safeDataUrl.length - commaIdx - 1) : safeDataUrl.length;
         const rawByteSize = Number(file.byteSize);
         const byteSize = Number.isFinite(rawByteSize) && rawByteSize > 0
           ? Math.round(rawByteSize)
-          : Math.round(b64Part.length * 0.75);
+          : Math.round(b64Len * 0.75);
+
+        // Generate lightweight 320px WebP thumbnail alongside the untouched lossless original
+        const uploadThumbFields = await buildUploadedThumbnailFields({
+          context,
+          sourceDataUrl: safeDataUrl,
+          sourceByteSize: byteSize,
+          allowOfflineInline: Boolean(uploaded.offlineFallback),
+        });
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, importedIds: [], error: '已切换聊天角色卡，已中止导入' };
+        }
 
         const appended = appendPhotoRecord(runtimeState.chatState, {
           url: uploaded.url,
           diskPath: uploaded.diskPath,
+          thumbUrl: uploadThumbFields.thumbUrl,
+          thumbDiskPath: uploadThumbFields.thumbDiskPath,
           originChatKey: chatKey,
           kind: 'upload',
           sourceApp: 'upload',
@@ -7029,10 +7116,26 @@ async function generateSingleAvatarFlow({
       return { ok: false, error: '头像保存失败' };
     }
 
+    const avThumbFields = (camCfg.compressionMode === 'original_png' || (compressed.byteSize || 0) > 72 * 1024)
+      ? await buildUploadedThumbnailFields({
+          context,
+          sourceDataUrl: compressed.dataUrl || imgRes.dataUrl,
+          sourceByteSize: compressed.byteSize || 0,
+          allowOfflineInline: Boolean(uploaded.offlineFallback),
+        })
+      : { thumbUrl: '', thumbDiskPath: '' };
+
+    if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
+    if (getChatKey(getHostContext()) !== chatKey) {
+      return { ok: false, error: '已切换聊天角色卡，放弃写入旧头像' };
+    }
+
     runtimeState.chatState = setChatAvatar(runtimeState.chatState, { key: targetKey, url: uploaded.url });
     const appended = appendPhotoRecord(runtimeState.chatState, {
       url: uploaded.url,
       diskPath: uploaded.diskPath,
+      thumbUrl: avThumbFields.thumbUrl,
+      thumbDiskPath: avThumbFields.thumbDiskPath,
       originChatKey: chatKey,
       kind: 'avatar',
       sourceApp: 'camera',

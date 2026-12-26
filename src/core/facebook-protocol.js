@@ -111,8 +111,33 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+const FB_REDUNDANT_CN_ORG_RE =
+  /^(.{2,}(?:集团|公司|企业|控股|重工|科技|实业|传媒|影业|娱乐|资本|银行|证券|基金|工作室|事务所|律所|实验室|研究院|研究所|大学|学院|中学|附中|医院|博物院|博物馆|美术馆|大剧院|剧院|电视台|日报|晚报|周刊|战队|俱乐部|协会|学会|委员会|基金会|中心))(?:的)?(?:官方主页|官方Facebook|官方FB|官方账号|官方帐号|官方微博|官方号|官微|官博)$/i;
+const FB_REDUNDANT_EN_ORG_RE =
+  /^(.{2,}\b(?:Group|Corp|Corporation|Inc\.?|Ltd\.?|Holdings|Capital|Bank|Studio|Studios|University|College|Hospital|Museum|Institute|Association|Foundation|Labs?|Gaming|Esports|Media|News|Times|Post|Motors|Airlines|Pictures|Entertainment|Robotics|Tech|Systems))\s+(?:Official\s+(?:Facebook|FB|Page|Account)|Facebook\s+Page|Official\s+Page|Official\s+Account)$/i;
+const FB_GENERIC_OFFICIAL_TAIL_RE =
+  /(?:(?:的)?(?:官方主页|官方Facebook|官方FB|官方账号|官方帐号|官方微博|官方号|官微|官博)|\s+official\s+(?:facebook|fb|page|account))$/i;
+
+function cleanFacebookDisplayName(rawName) {
+  const s = clean(rawName, 220);
+  if (!s) return '';
+  const m1 = s.match(FB_REDUNDANT_CN_ORG_RE);
+  if (m1 && m1[1]) return m1[1].trim();
+  const m2 = s.match(FB_REDUNDANT_EN_ORG_RE);
+  if (m2 && m2[1]) return m2[1].trim();
+  return s;
+}
+
+function canonicalFacebookStem(rawName) {
+  const base = cleanFacebookDisplayName(rawName).normalize('NFKC').trim();
+  if (!base) return '';
+  const stripped = base.replace(FB_GENERIC_OFFICIAL_TAIL_RE, '').trim();
+  const candidate = stripped.length >= 2 ? stripped : base;
+  return candidate.toLowerCase().replace(/[\s_.\-·•()（）【】[\]]/g, '');
+}
+
 function nameKey(name) {
-  return String(name ?? '').normalize('NFKC').trim().toLowerCase();
+  return cleanFacebookDisplayName(name).normalize('NFKC').trim().toLowerCase();
 }
 
 function clean(value, limit = 160) {
@@ -163,7 +188,7 @@ export function safeFacebookUrl(value, { allowDataImage = true, maxDataLength = 
 function createPersonRecord(id, name, extra = {}) {
   return {
     id,
-    name,
+    name: cleanFacebookDisplayName(name) || name,
     bio: '',
     avatar: '',
     cover: '',
@@ -236,7 +261,7 @@ function normalizeCommentNode(raw, index, depth = 0) {
 function normalizePersonNode(raw, index, isViewer = false, fallbackName = 'Facebook User') {
   const item = isPlainObject(raw) ? raw : {};
   const id = isViewer ? (clean(item.id, 120) || 'viewer') : (clean(item.id, 120) || `person_${index}`);
-  const name = clean(item.name, 220) || fallbackName;
+  const name = cleanFacebookDisplayName(item.name) || fallbackName;
   const friend = FRIENDS.includes(item.friend)
     ? item.friend
     : item.relationship === 'friends'
@@ -510,11 +535,25 @@ function allPeople(state) {
 
 export function findFacebookPerson(state, ref) {
   if (!state || !state.viewer) return null;
-  const key = nameKey(ref);
-  if (!key) return null;
-  if (key === 'viewer') return state.viewer;
+  const rawStr = String(ref ?? '').trim();
+  if (!rawStr) return null;
+  if (rawStr.toLowerCase() === 'viewer') return state.viewer;
   const list = allPeople(state);
-  return list.find((owner) => owner.id === ref) || list.find((owner) => nameKey(owner.name) === key) || null;
+  const byId = list.find((owner) => owner.id === rawStr);
+  if (byId) return byId;
+  const key = nameKey(rawStr);
+  if (key) {
+    const byExact = list.find((owner) => nameKey(owner.name) === key);
+    if (byExact) return byExact;
+  }
+  if (FB_GENERIC_OFFICIAL_TAIL_RE.test(rawStr) || list.some((o) => FB_GENERIC_OFFICIAL_TAIL_RE.test(o.name))) {
+    const stem = canonicalFacebookStem(rawStr);
+    if (stem && stem.length >= 2) {
+      const byStem = list.find((owner) => owner !== state.viewer && canonicalFacebookStem(owner.name) === stem);
+      if (byStem) return byStem;
+    }
+  }
+  return null;
 }
 
 export function findFacebookPost(state, postId) {
@@ -1439,6 +1478,7 @@ function applyProfileInternal(state, fields, update, target, initializeFriend = 
       }
     }
     if (key === 'name') {
+      value = cleanFacebookDisplayName(value) || value;
       if (!value || /\n/.test(value)) {
         if (strict) fail('Profile name must be on one line.');
         value = value.replace(/[\r\n]+/g, ' ').trim();
@@ -2642,10 +2682,16 @@ function buildFacebookMemorySummary(fbState) {
       ? `- 玩家本人主页（viewer）：${state.viewer.name}${viewerMeta ? `（${viewerMeta}）` : ''}`
       : `- 玩家本人主页（viewer）：${state.viewer.name}（尚未初始化职业/城市/学校/简介）`
   );
-  const friends = state.people.filter((p) => p.friend === 'friends').map((p) => p.name);
+  const fmtFbPerson = (p) => `${p.name}${p.work ? `(${clean(p.work, 22)})` : ''}`;
+  const friends = state.people.filter((p) => p.friend === 'friends').map(fmtFbPerson);
   const incoming = state.people.filter((p) => p.friend === 'incoming').map((p) => p.name);
-  if (friends.length) lines.push(`- Facebook 好友（${friends.length}）：${friends.slice(0, 40).join('、')}`);
+  const outgoing = state.people.filter((p) => p.friend === 'outgoing').map((p) => p.name);
+  const publicPages = state.people.filter((p) => p.friend === 'none').map(fmtFbPerson);
+  if (friends.length) lines.push(`- 已加双向好友（${friends.length}）：${friends.slice(0, 50).join('、')}`);
   if (incoming.length) lines.push(`- 待处理好友申请：${incoming.slice(0, 20).join('、')}`);
+  if (outgoing.length) lines.push(`- 已发出待对方验证的好友申请：${outgoing.slice(0, 20).join('、')}`);
+  if (publicPages.length) lines.push(`- 已建档公共机构主页与未加好友人物（${publicPages.length}）：${publicPages.slice(0, 35).join('、')}`);
+  lines.push('- 主页唯一命名约束：凡上方已建档的人物与机构再次发帖/评论/发快拍时，必须 100% 原样复用既有姓名或机构本名（公共企业/院校/机构的【主页显示大名 name】直接用正式简称如 Apex Global、远山集团，勿在大名后生硬拼接“官方主页 / 官方账号 / Official Facebook Page”后缀，防止同一主体分裂成两个主页）！');
   if (state.unreadCount > 0) lines.push(`- 未读通知：${state.unreadCount} 条`);
 
   const visiblePosts = state.feedIds

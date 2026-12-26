@@ -502,9 +502,55 @@ function normalizeHandleKey(handle) {
   return String(handle || '').trim().replace(/^@+/, '').toLowerCase();
 }
 
+const STORAGE_REDUNDANT_CN_ORG_RE =
+  /^(.{2,}(?:集团|公司|企业|控股|重工|科技|实业|传媒|影业|娱乐|资本|银行|证券|基金|工作室|事务所|律所|实验室|研究院|研究所|大学|学院|中学|附中|医院|博物院|博物馆|美术馆|大剧院|剧院|交响乐团|电视台|日报|晚报|周刊|早报|战队|俱乐部|协会|学会|委员会|基金会|中心|局|署|院))(?:的)?(?:官方微博|官方账号|官方帐号|官方号|官方蓝V|官微|官博)$/i;
+const STORAGE_REDUNDANT_EN_ORG_RE =
+  /^(.{3,}\b(?:Group|Corp|Corporation|Inc\.?|Ltd\.?|Holdings|Capital|Bank|Studio|Studios|University|College|Hospital|Museum|Institute|Association|Foundation|Labs?|Gaming|Esports|Media|News|Times|Post|Motors|Airlines|Pictures|Entertainment|Robotics|Tech|Systems))\s+(?:Official\s+(?:Weibo|Account|Page|Blog)|Weibo\s+Official|Official\s+Account)$/i;
+const STORAGE_GENERIC_OFFICIAL_TAIL_RE =
+  /(?:的)?(?:官方微博|官方账号|官方帐号|官方号|官方蓝V|官微|官博|\s+official\s+(?:weibo|account|page)|\s+weibo\s+official)$/i;
+
+function cleanCanonicalWeiboName(rawName) {
+  const clean = clampString(rawName, 48, '');
+  if (!clean) return '';
+  const m1 = clean.match(STORAGE_REDUNDANT_CN_ORG_RE);
+  if (m1 && m1[1]) return m1[1].trim();
+  const m2 = clean.match(STORAGE_REDUNDANT_EN_ORG_RE);
+  if (m2 && m2[1]) return m2[1].trim();
+  return clean;
+}
+
+function weiboAccountStemKey(rawName) {
+  const base = cleanCanonicalWeiboName(rawName).replace(/^@+/, '').trim();
+  if (!base) return '';
+  const stripped = base.replace(STORAGE_GENERIC_OFFICIAL_TAIL_RE, '').trim();
+  const candidate = stripped.length >= 2 ? stripped : base;
+  return candidate.toLowerCase().replace(/[\s_.\-·•()（）【】[\]]/g, '');
+}
+
+function isSameWeiboAccountEntity(aName, aHandle, bName, bHandle) {
+  const na = cleanCanonicalWeiboName(aName);
+  const nb = cleanCanonicalWeiboName(bName);
+  if (na && nb && na.toLowerCase() === nb.toLowerCase()) return true;
+  const ha = normalizeHandleKey(aHandle);
+  const hb = normalizeHandleKey(bHandle);
+  if (ha && hb && ha === hb) return true;
+  // Reconcile org boilerplate variations like "华为" vs "华为官方微博"
+  const rawA = String(aName || '').trim();
+  const rawB = String(bName || '').trim();
+  if (
+    STORAGE_GENERIC_OFFICIAL_TAIL_RE.test(rawA)
+    || STORAGE_GENERIC_OFFICIAL_TAIL_RE.test(rawB)
+  ) {
+    const sa = weiboAccountStemKey(rawA);
+    const sb = weiboAccountStemKey(rawB);
+    if (sa && sb && sa.length >= 2 && sa === sb) return true;
+  }
+  return false;
+}
+
 function normalizeContactRecord(raw, fallbackIndex = 0) {
   if (!isPlainObject(raw)) return null;
-  const name = clampString(raw.name ?? raw.authorName ?? raw.handle, 48, '');
+  const name = cleanCanonicalWeiboName(raw.name ?? raw.authorName ?? raw.handle);
   if (!name) return null;
   const rawHandle = clampString(raw.handle ?? raw.authorHandle, 48, '');
   const defaultNameHandle = `@${name.replace(/\s+/g, '')}`;
@@ -1492,6 +1538,28 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
     }
   };
 
+  const resolveCanonicalWeiboAuthor = (authorName, authorHandle) => {
+    const cleaned = cleanCanonicalWeiboName(authorName) || authorName;
+    if (!cleaned) return { name: authorName, handle: authorHandle };
+    for (const modeKey of ['main', 'alt']) {
+      const hit = (weibo.contacts[modeKey] || []).find((c) =>
+        c && isSameWeiboAccountEntity(c.name, c.handle, cleaned, authorHandle)
+      );
+      if (hit) {
+        hit.name = cleanCanonicalWeiboName(hit.name) || hit.name;
+        return { name: hit.name, handle: hit.handle || authorHandle };
+      }
+    }
+    const postHit = weibo.posts.find(
+      (p) => p && !p.isPlayerPost && isSameWeiboAccountEntity(p.authorName, p.authorHandle, cleaned, authorHandle)
+    );
+    if (postHit) {
+      const canonName = cleanCanonicalWeiboName(postHit.authorName) || postHit.authorName;
+      return { name: canonName, handle: postHit.authorHandle || authorHandle };
+    }
+    return { name: cleaned, handle: authorHandle };
+  };
+
   // 4. Prepend unique new posts (and merge incremental comments onto already-existing posts)
   if (Array.isArray(parsedData.newPosts) && parsedData.newPosts.length > 0) {
     const postsById = new Map(weibo.posts.map((p) => [p.id, p]));
@@ -1500,6 +1568,18 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
 
     for (const post of parsedData.newPosts) {
       if (!post || !post.id) continue;
+      if (!post.isPlayerPost && post.authorName) {
+        const resolved = resolveCanonicalWeiboAuthor(post.authorName, post.authorHandle);
+        post.authorName = resolved.name;
+        if (resolved.handle) post.authorHandle = resolved.handle;
+        if (Array.isArray(post.comments)) {
+          for (const cm of post.comments) {
+            if (cm && !cm.isPlayerReply && cm.authorName) {
+              cm.authorName = resolveCanonicalWeiboAuthor(cm.authorName, '').name;
+            }
+          }
+        }
+      }
       const sig = post.content ? `${post.authorName}::${post.content}` : '';
       const existing = postsById.get(post.id) || (sig ? postsBySig.get(sig) : null);
       if (existing) {
@@ -1536,10 +1616,8 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
         };
         for (const fp of freshPosts) {
           if (!fp || fp.isPlayerPost || !fp.authorName) continue;
-          const already = cList.find(
-            (c) =>
-              c.name === fp.authorName ||
-              (fp.authorHandle && normalizeHandleKey(c.handle) === normalizeHandleKey(fp.authorHandle))
+          const already = cList.find((c) =>
+            c && isSameWeiboAccountEntity(c.name, c.handle, fp.authorName, fp.authorHandle)
           );
           if (!already) {
             const inferredRel =
@@ -1574,6 +1652,9 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
   if (Array.isArray(parsedData.newComments) && parsedData.newComments.length > 0) {
     for (const comment of parsedData.newComments) {
       if (!comment || !comment.content) continue;
+      if (!comment.isPlayerReply && comment.authorName) {
+        comment.authorName = resolveCanonicalWeiboAuthor(comment.authorName, '').name;
+      }
       let targetPost = weibo.posts.find((p) => p.id === comment.postId);
       if (!targetPost && (comment.postId === 'latest' || options.fallbackToLatestPost) && weibo.posts.length > 0) {
         targetPost = weibo.posts[0];
@@ -1596,10 +1677,22 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
 
       const list = weibo.contacts[targetMode];
       const existing = list.find(
-        (c) => c.id === normalized.id || c.name === normalized.name || (normalized.handle && normalizeHandleKey(c.handle) === normalizeHandleKey(normalized.handle))
+        (c) =>
+          c && (
+            c.id === normalized.id
+            || isSameWeiboAccountEntity(c.name, c.handle, normalized.name, normalized.handle)
+          )
       );
 
       if (existing) {
+        const cleanedExistingName = cleanCanonicalWeiboName(existing.name);
+        if (cleanedExistingName && cleanedExistingName !== existing.name) {
+          const oldName = existing.name;
+          existing.name = cleanedExistingName;
+          for (const pst of weibo.posts) {
+            if (pst && !pst.isPlayerPost && pst.authorName === oldName) pst.authorName = cleanedExistingName;
+          }
+        }
         // Auto-complete blank fields and upgrade placeholder `@中文名` handles without clobbering custom edits or manual follows
         const defaultExistingHandle = `@${existing.name.replace(/\s+/g, '')}`;
         const existingIsPlaceholder =

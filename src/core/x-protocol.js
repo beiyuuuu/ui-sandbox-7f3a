@@ -586,7 +586,7 @@ function normalizePrivAccount(raw) {
 
 function normalizeProfileRow(raw, idx) {
   if (!isPlainObject(raw)) return null;
-  const name = cleanText(raw.name, 60, '') || cleanText(raw.handle, 60, '').replace(/^@+/, '');
+  const name = cleanXAccountName(raw.name) || cleanText(raw.handle, 60, '').replace(/^@+/, '');
   const handle = normalizeXHandle(raw.handle, name);
   if (!name && !handle) return null;
   const displayName = name || handle.replace(/^@/, '');
@@ -1268,15 +1268,58 @@ export function extractXPayload(rawText) {
   };
 }
 
-function findProfileByHandleOrName(profiles, handle, name = '') {
+const X_REDUNDANT_CN_ORG_RE =
+  /^(.{2,}(?:集团|公司|企业|控股|重工|科技|实业|传媒|影业|娱乐|资本|银行|证券|基金|工作室|事务所|律所|实验室|研究院|研究所|大学|学院|中学|附中|医院|博物院|博物馆|美术馆|大剧院|剧院|电视台|日报|晚报|周刊|战队|俱乐部|协会|学会|委员会|基金会|中心))(?:的)?(?:官方推特|官方X账号|官方X|官方账号|官方帐号|官方微博|官方号|官微|官博)$/i;
+const X_REDUNDANT_EN_ORG_RE =
+  /^(.{2,}\b(?:Group|Corp|Corporation|Inc\.?|Ltd\.?|Holdings|Capital|Bank|Studio|Studios|University|College|Hospital|Museum|Institute|Association|Foundation|Labs?|Gaming|Esports|Media|News|Times|Post|Motors|Airlines|Pictures|Entertainment|Robotics|Tech|Systems))\s+(?:Official\s+(?:X|Twitter|Account|Page)|Official\s+Account)$/i;
+const X_GENERIC_OFFICIAL_TAIL_RE =
+  /(?:(?:的)?(?:官方推特|官方X账号|官方X|官方账号|官方帐号|官方微博|官方号|官微|官博)|\s+official\s+(?:x|twitter|account|page))$/i;
+
+function cleanXAccountName(rawName) {
+  const clean = cleanText(rawName, 60, '');
+  if (!clean) return '';
+  const m1 = clean.match(X_REDUNDANT_CN_ORG_RE);
+  if (m1 && m1[1]) return m1[1].trim();
+  const m2 = clean.match(X_REDUNDANT_EN_ORG_RE);
+  if (m2 && m2[1]) return m2[1].trim();
+  return clean;
+}
+
+function canonicalXEntityStem(rawName) {
+  const base = cleanXAccountName(rawName).replace(/^@+/, '').trim();
+  if (!base) return '';
+  const stripped = base.replace(X_GENERIC_OFFICIAL_TAIL_RE, '').trim();
+  const candidate = stripped.length >= 2 ? stripped : base;
+  return candidate.toLowerCase().replace(/[\s_.\-·•()（）【】[\]]/g, '');
+}
+
+function findProfileByHandleOrName(profiles, handle, name = '', expectedProtected = undefined) {
   const hKey = handle ? handleKey(handle) : '';
   if (hKey) {
     const byHandle = profiles.find((p) => handleKey(p.handle) === hKey);
     if (byHandle) return byHandle;
   }
-  const cleanName = cleanText(name, 60, '').toLowerCase();
-  if (cleanName) {
-    return profiles.find((p) => p.name.toLowerCase() === cleanName) || null;
+  const cleaned = cleanXAccountName(name);
+  const cleanLower = cleaned.toLowerCase();
+  if (cleanLower) {
+    const exactByName = profiles.find(
+      (p) =>
+        p.name.toLowerCase() === cleanLower
+        && (expectedProtected === undefined || Boolean(p.protected) === Boolean(expectedProtected))
+    );
+    if (exactByName) return exactByName;
+
+    if (X_GENERIC_OFFICIAL_TAIL_RE.test(String(name || '')) || profiles.some((p) => X_GENERIC_OFFICIAL_TAIL_RE.test(p.name))) {
+      const stem = canonicalXEntityStem(name);
+      if (stem && stem.length >= 2) {
+        const byStem = profiles.find(
+          (p) =>
+            canonicalXEntityStem(p.name) === stem
+            && (expectedProtected === undefined || Boolean(p.protected) === Boolean(expectedProtected))
+        );
+        if (byStem) return byStem;
+      }
+    }
   }
   return null;
 }
@@ -1547,11 +1590,12 @@ export function applyXPayload(
         continue;
       }
 
-      const name = cleanText(fields.name, 60, '') || cleanText(fields.handle, 60, '').replace(/^@+/, '');
+      const name = cleanXAccountName(fields.name) || cleanText(fields.handle, 60, '').replace(/^@+/, '');
       const handle = normalizeXHandle(fields.handle, name);
       if (!name && !handle) continue;
 
-      let existing = findProfileByHandleOrName(next.profiles, handle, name);
+      const incomingProtHint = parseOptionalBoolean(fields.protected);
+      let existing = findProfileByHandleOrName(next.profiles, handle, name, incomingProtHint);
       const wasPending = existing ? existing.pendingFollowRequest : false;
       const prevHandle = existing ? existing.handle : '';
       if (!existing) {
@@ -1639,18 +1683,25 @@ export function applyXPayload(
 
     if (kind === 'post') {
       const viewerMode = isViewerAccountMatch(next.accounts, fields.handle, fields.name);
+      const postProtHint =
+        parseOptionalBoolean(fields.protected) ?? (forceProtectedPosts ? true : undefined);
       const linkedProfile = !viewerMode
-        ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name)
+        ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name, postProtHint)
         : null;
 
       const authorName =
-        cleanText(fields.name, 60, '') ||
         (viewerMode ? next.accounts[viewerMode].name : linkedProfile?.name) ||
+        cleanXAccountName(fields.name) ||
         cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
         'X User';
+      const linkedHasRealHandle =
+        Boolean(linkedProfile?.handle)
+        && !/^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(linkedProfile.handle);
       const authorHandle =
+        (viewerMode ? next.accounts[viewerMode].handle : '') ||
+        (linkedHasRealHandle ? linkedProfile.handle : '') ||
         (fields.handle ? normalizeXHandle(fields.handle, authorName) : '') ||
-        (viewerMode ? next.accounts[viewerMode].handle : linkedProfile?.handle) ||
+        linkedProfile?.handle ||
         normalizeXHandle('', authorName);
       const verified = fields.verified
         ? normalizeVerified(fields.verified, 'none')
@@ -1771,13 +1822,18 @@ export function applyXPayload(
 
     if (kind === 'notif') {
       const notifKind = normalizeNotifKind(fields.kind, 'mention');
-      const linked = findProfileByHandleOrName(next.profiles, fields.handle, fields.name);
+      const notifProtHint = parseOptionalBoolean(fields.protected);
+      const linked = findProfileByHandleOrName(next.profiles, fields.handle, fields.name, notifProtHint);
       const actorName =
-        cleanText(fields.name, 60, '') ||
         linked?.name ||
+        cleanXAccountName(fields.name) ||
         cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
         'X User';
+      const linkedHasRealHandle =
+        Boolean(linked?.handle)
+        && !/^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(linked.handle);
       const actorHandle =
+        (linkedHasRealHandle ? linked.handle : '') ||
         (fields.handle ? normalizeXHandle(fields.handle, actorName) : '') ||
         linked?.handle ||
         normalizeXHandle('', actorName);
@@ -1905,17 +1961,23 @@ export function applyXPayload(
     if (!targetPost) continue;
 
     const viewerMode = isViewerAccountMatch(next.accounts, fields.handle, fields.name);
+    const replyProtHint = parseOptionalBoolean(fields.protected);
     const linked = !viewerMode
-      ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name)
+      ? findProfileByHandleOrName(next.profiles, fields.handle, fields.name, replyProtHint)
       : null;
     const authorName =
-      cleanText(fields.name, 60, '') ||
       (viewerMode ? next.accounts[viewerMode].name : linked?.name) ||
+      cleanXAccountName(fields.name) ||
       cleanText(fields.handle, 60, '').replace(/^@+/, '') ||
       'X User';
+    const linkedHasRealHandle =
+      Boolean(linked?.handle)
+      && !/^@(?:x_[a-z0-9]{4,10}|(?:x_)?user_[a-z0-9]+)$/i.test(linked.handle);
     const authorHandle =
+      (viewerMode ? next.accounts[viewerMode].handle : '') ||
+      (linkedHasRealHandle ? linked.handle : '') ||
       (fields.handle ? normalizeXHandle(fields.handle, authorName) : '') ||
-      (viewerMode ? next.accounts[viewerMode].handle : linked?.handle) ||
+      linked?.handle ||
       normalizeXHandle('', authorName);
     const verified = fields.verified
       ? normalizeVerified(fields.verified, 'none')
@@ -2464,6 +2526,23 @@ export function buildXMemorySummary(xState) {
     lines.push(`- 当前 X 世趋榜（Trending）：${topTrends}`);
   }
 
+  const mutualProfs = state.profiles.filter((p) => p.following && p.followsViewer);
+  const oneWayFollowing = state.profiles.filter((p) => p.following && !p.followsViewer);
+  const oneWayFollowers = state.profiles.filter((p) => !p.following && p.followsViewer);
+  const relBits = [];
+  if (mutualProfs.length > 0) {
+    relBits.push(`⇄互关(${mutualProfs.slice(0, 16).map((p) => `${p.name}${p.handle}${p.protected ? '🔒' : ''}`).join('、')})`);
+  }
+  if (oneWayFollowing.length > 0) {
+    relBits.push(`→已关注(${oneWayFollowing.slice(0, 14).map((p) => `${p.name}${p.handle}`).join('、')})`);
+  }
+  if (oneWayFollowers.length > 0) {
+    relBits.push(`←关注我(${oneWayFollowers.slice(0, 10).map((p) => `${p.name}${p.handle}`).join('、')})`);
+  }
+  if (relBits.length > 0) {
+    lines.push(`- 当前关注与互关关系：${relBits.join('；')}`);
+  }
+
   const pendingReqs = state.profiles.filter((p) => p.pendingFollowRequest);
   if (pendingReqs.length > 0) {
     lines.push(
@@ -2822,10 +2901,55 @@ export function buildStandaloneXPrompt({
     '【双语输出铁律】：每一条 [post|...] 与 [reply|...] 的 text=（以及内联 quote_text= 和 note=）都必须采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文漏掉 ⟡...⟡！'
   );
 
+  const seenXHandles = new Set(
+    [state.accounts.main.handle, state.accounts.priv.handle].map((h) => handleKey(h)).filter(Boolean)
+  );
+  const fmtXChip = (p) => {
+    const vTag = p.verified === 'gold' ? '金标' : p.verified === 'blue' ? '蓝标' : '';
+    const lTag = p.protected ? '🔒锁推' : '';
+    const badge = [vTag, lTag].filter(Boolean).join('·');
+    return `${p.name}(${p.handle})${badge ? `[${badge}]` : ''}`;
+  };
+  const regMutual = [];
+  const regFollowing = [];
+  const regFollowers = [];
+  const regOthers = [];
+  for (const p of state.profiles) {
+    if (!p || (!p.name && !p.handle)) continue;
+    const hk = handleKey(p.handle);
+    if (hk && seenXHandles.has(hk)) continue;
+    if (hk) seenXHandles.add(hk);
+    const chip = fmtXChip(p);
+    if (p.following && p.followsViewer) regMutual.push(chip);
+    else if (p.following) regFollowing.push(chip);
+    else if (p.followsViewer) regFollowers.push(chip);
+    else regOthers.push(chip);
+  }
+  for (const pst of state.posts) {
+    if (!pst || pst.isPlayerPost || !pst.authorHandle) continue;
+    const hk = handleKey(pst.authorHandle);
+    if (!hk || seenXHandles.has(hk)) continue;
+    seenXHandles.add(hk);
+    regOthers.push(fmtXChip({ name: pst.authorName, handle: pst.authorHandle, verified: pst.verified, protected: pst.protected }));
+  }
+  const xRegistryLines = [];
+  if (regMutual.length > 0) xRegistryLines.push(`- ⇄ 双向互关（${regMutual.length}）：${regMutual.slice(0, 45).join('、')}`);
+  if (regFollowing.length > 0) xRegistryLines.push(`- → 玩家单向关注（${regFollowing.length}）：${regFollowing.slice(0, 40).join('、')}`);
+  if (regFollowers.length > 0) xRegistryLines.push(`- ← 单向关注玩家（${regFollowers.length}）：${regFollowers.slice(0, 30).join('、')}`);
+  if (regOthers.length > 0) xRegistryLines.push(`- 🌐 本局已建档其他公开/锁推账号（${regOthers.length}）：${regOthers.slice(0, 35).join('、')}`);
+  const xAccountRegistryBlock = [
+    '【本局已建档 X 账号唯一名录 & 命名铁律（严禁同主体另编新 @handle 分身！）】',
+    ...(xRegistryLines.length > 0 ? xRegistryLines : ['- 当前暂未收录其他建档账号。']),
+    '⚠️ 唯一账号复用与机构金标原生命名铁律：',
+    '① 凡上方名录中已存在的人物公开号、🔒锁推小号或企业/机构金标号，后续发推、串推、引用或回复必须【100% 原样复用既有 name 与 @handle】，严禁给同一公开主体重起新网名或另编第二个 @handle！',
+    '② 机构金标显示大名自然简洁：企业、集团、媒体、院校或工作室金标号（verified=gold）的显示大名（name=）贴合现实习惯直接用简洁的品牌/机构名称（如 Apex Robotics、Reuters、远山资本，避免在大名后生硬拼接“官方账号 / 官方推特 / Official X Account”）；handle=@... 按各主体风格自然拟定即可，不做额外后缀要求。',
+  ].join('\n');
+
   const userContent = [
     `核心角色：${host}；玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前 X (Twitter) 状态摘要：\n${summaryLines}`,
+    xAccountRegistryBlock,
     lastBatchXBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),

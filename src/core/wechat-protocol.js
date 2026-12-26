@@ -1538,10 +1538,30 @@ export function buildStandaloneWeChatPrompt({
         ].join('\n')
       : '';
 
+  const knownWxNames = [];
+  const seenWx = new Set([String(player || '').trim().toLowerCase(), '我']);
+  const pushWxName = (n) => {
+    const c = cleanText(n, 32, '');
+    const k = c.toLowerCase();
+    if (!c || seenWx.has(k)) return;
+    seenWx.add(k);
+    knownWxNames.push(c);
+  };
+  for (const m of state.moments) {
+    if (!m) continue;
+    if (!m.isMine) pushWxName(m.authorName);
+    for (const lk of Array.isArray(m.likes) ? m.likes : []) pushWxName(lk);
+    for (const cm of Array.isArray(m.comments) ? m.comments : []) pushWxName(cm?.author);
+  }
+  const wxRosterBlock = knownWxNames.length > 0
+    ? `【本局朋友圈已登场熟人固定名字名录（共 ${knownWxNames.length} 人）】：${knownWxNames.slice(0, 55).join('、')}\n⚠️ 称谓一致性铁律：上述熟人或上方【通讯录熟人池】中的人物再次发朋友圈、点赞或评论时，必须 100% 逐字复用其既有名字（优先与通讯录「姓名=」完全对齐），严禁同一人一会儿写全名、一会儿改写头衔外号导致头像与会话跳转移位！`
+    : '';
+
   const userContent = [
     `核心角色：${host}；玩家：${player}`,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     `当前微信朋友圈状态摘要：\n${summaryLines}`,
+    wxRosterBlock,
     lastBatchWeChatBlacklist,
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
     taskLines.filter(Boolean).join('\n'),

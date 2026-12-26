@@ -1,12 +1,17 @@
 /**
- * 赛博小手机 (Cyber Phone) · Dock「相册 (Photos)」子应用（Apple iOS Photos 拟真版）
+ * 赛博小手机 (Cyber Phone) · Dock「相册 (Photos)」子应用（Apple iOS Photos 拟真版 · v0.7.14 极速分层架构）
  *
  * 核心体验（仿 Apple iOS 照片 App）：
  *   - 底部毛玻璃双栏导航：「图库 (Library)」无边距沉浸照片墙 + 「相簿 (Albums)」双列封面画册与更多项目
- *   - 图库悬浮「按日 / 全部照片」胶囊切换、右上角「选择」与「•••」视图菜单（3/4列缩放、正方形/原比例切换、一键清理备选）
- *   - 全屏沉浸看图器：单击画布隐藏/呼出顶底栏、左右滑动/方向键/胶片缩略图条切图、底部四图标工具栏（复制分享 / ♥收藏 / ⓘ信息 / 🗑删除）
- *   - Apple EXIF 风格「ⓘ 照片信息」上拉抽屉：展示 AI 引擎、画师串、格式体积、Seed、引用归属位置、角色分栏与 Prompt 一键复制
- *   - iOS 底部操作表（Action Sheet）防误删确认，完整保留本聊天物理真删磁盘与父分支继承保护开关
+ *   - 图库悬浮「按日 / 全部照片」胶囊切换、右上角「+ 导入 / 选择 / •••」视图菜单（3/4列缩放、正方形/原比例切换、一键清理备选）
+ *   - 全屏沉浸看图器：单击画布隐藏/呼出顶底栏、左右滑动/方向键/滑动窗口胶片条切图、底部四图标工具栏（导出复制 / ♥收藏 / ⓘ信息 / 🗑删除）
+ *   - Apple EXIF 风格「ⓘ 照片信息」上拉抽屉：展示 AI 引擎、画师串、格式体积、Seed、引用归属位置、角色分栏、正负面 Prompt 一键复制与无元数据净图导出
+ *   - iOS 底部操作表（Action Sheet）防误删确认，完整保留本聊天物理真删磁盘（含缩略图联动清理）与父分支继承保护开关
+ *
+ * v0.7.14 性能架构升级：
+ *   1. 原图 / 320px 轻量缩略图双轨分离 + 历史无缩略图大图后台双并发空闲懒生成内存 Blob 缩略图（大图预览与净图导出 100% 读无损原图）
+ *   2. 持久化分层 DOM 槽位：打开看图器、左右切图、单击隐藏顶底栏、展开 ⓘ EXIF 抽屉、••• 菜单及多选逐张勾选均原地局部更新，零底层照片墙重建
+ *   3. 看图器底部胶片条滑动窗口虚拟化（围绕当前照片最多 31 张轻量缩略图）+ 网格分块 content-visibility + 异步纹理解码（decoding="async"）
  *
  * 安全规范：100% 纯 DOM API 构建（零 HTML 字符串注入），所有图片 URL 经白名单校验。
  */
@@ -132,6 +137,11 @@ const SOURCE_APP_LABELS = {
 const MAX_LOCAL_PHOTO_UPLOAD_BATCH = 12;
 const MAX_PHOTO_DATA_URL_LEN = 30000000;
 const LOCAL_PHOTO_ACCEPT = 'image/png,image/webp,image/jpeg,image/gif,.png,.webp,.jpg,.jpeg';
+const FILMSTRIP_HALF_WINDOW = 15; // Max 31 items rendered in filmstrip scrubber at any time
+const GRID_VIRTUAL_CHUNK_ROWS = 6; // 18 tiles (3-col) or 24 tiles (4-col) per content-visibility chunk
+const MAX_RUNTIME_THUMB_CACHE = 300;
+const MAX_CONCURRENT_THUMB_JOBS = 2;
+const LARGE_PHOTO_THUMB_THRESHOLD_BYTES = 90 * 1024;
 
 function safePhotoUrl(rawUrl) {
   return sanitizeGeneratedImageUrl(rawUrl, { maxDataLen: MAX_PHOTO_DATA_URL_LEN });
@@ -187,6 +197,27 @@ function makeEl(doc, tag, className = '', text = undefined) {
   if (className) el.className = className;
   if (text !== undefined && text !== null) el.textContent = String(text);
   return el;
+}
+
+function hasClass(el, cls) {
+  if (!el || !cls) return false;
+  if (el.classList && typeof el.classList.contains === 'function') {
+    return el.classList.contains(cls);
+  }
+  return String(el.className || '').split(/\s+/).includes(cls);
+}
+
+function toggleClass(el, cls, force) {
+  if (!el || !cls) return;
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle(cls, Boolean(force));
+    return;
+  }
+  const tokens = String(el.className || '').split(/\s+/).filter(Boolean);
+  const idx = tokens.indexOf(cls);
+  if (force && idx === -1) tokens.push(cls);
+  else if (!force && idx !== -1) tokens.splice(idx, 1);
+  el.className = tokens.join(' ');
 }
 
 function createSvgIcon(doc, name, size = 16, strokeWidth = 1.9, extraClass = '') {
@@ -273,11 +304,84 @@ function humanizeUsageLabels(rawUsages) {
   return out;
 }
 
+function computeFastUsageStamp(chatState) {
+  if (!chatState || typeof chatState !== 'object') return 'empty';
+  const parts = [];
+  const av = chatState.avatars;
+  if (av && typeof av === 'object') {
+    const keys = Object.keys(av);
+    parts.push(`av:${keys.length}`);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      parts.push(`${k}=${String(av[k] || '').slice(-28)}`);
+    }
+  }
+  const apps = chatState.apps || {};
+  const wb = Array.isArray(apps.weibo?.posts) ? apps.weibo.posts : [];
+  parts.push(`wb:${wb.length}`);
+  for (let i = 0; i < wb.length; i += 1) {
+    const gi = wb[i]?.generatedImages;
+    if (gi && typeof gi === 'object') {
+      const vals = Object.values(gi);
+      if (vals.length) parts.push(`w${i}:${vals.map((v) => String(v || '').slice(-20)).join(',')}`);
+    }
+  }
+  const wx = Array.isArray(apps.wechat?.moments) ? apps.wechat.moments : [];
+  parts.push(`wx:${wx.length}`);
+  for (let i = 0; i < wx.length; i += 1) {
+    const imgs = wx[i]?.images;
+    if (Array.isArray(imgs) && imgs.length) {
+      parts.push(`m${i}:${imgs.map((x) => String(x?.url || '').slice(-20)).join(',')}`);
+    }
+  }
+  const xp = Array.isArray(apps.x?.posts) ? apps.x.posts : [];
+  parts.push(`x:${xp.length}`);
+  for (let i = 0; i < xp.length; i += 1) {
+    const med = xp[i]?.media;
+    if (Array.isArray(med) && med.length) {
+      parts.push(`x${i}:${med.map((x) => String(x?.url || '').slice(-20)).join(',')}`);
+    }
+  }
+  const fb = Array.isArray(apps.facebook?.posts) ? apps.facebook.posts : [];
+  parts.push(`fb:${fb.length}`);
+  for (let i = 0; i < fb.length; i += 1) {
+    const p = fb[i];
+    if (Array.isArray(p?.images) && p.images.length) {
+      parts.push(`f${i}:${p.images.map((x) => String(x?.url || '').slice(-20)).join(',')}`);
+    }
+    if (Array.isArray(p?.comments) && p.comments.length) {
+      for (let j = 0; j < p.comments.length; j += 1) {
+        if (p.comments[j]?.imageUrl) parts.push(`fc${i}_${j}:${String(p.comments[j].imageUrl).slice(-20)}`);
+      }
+    }
+  }
+  const rd = Array.isArray(apps.forum?.posts) ? apps.forum.posts : [];
+  parts.push(`rd:${rd.length}`);
+  for (let i = 0; i < rd.length; i += 1) {
+    const gm = rd[i]?.generatedMedia;
+    if (gm && typeof gm === 'object') {
+      const vals = Object.values(gm);
+      if (vals.length) parts.push(`r${i}:${vals.map((v) => String(v || '').slice(-20)).join(',')}`);
+    }
+  }
+  const im = Array.isArray(apps.imessage?.contacts) ? apps.imessage.contacts : [];
+  parts.push(`im:${im.length}`);
+  for (let i = 0; i < im.length; i += 1) {
+    const msgs = im[i]?.messages;
+    if (Array.isArray(msgs)) {
+      for (let j = 0; j < msgs.length; j += 1) {
+        if (msgs[j]?.imageUrl) parts.push(`im${i}_${j}:${String(msgs[j].imageUrl).slice(-20)}`);
+      }
+    }
+  }
+  return parts.join('|');
+}
+
 export function createPhotosSubApp(host = {}) {
   const local = {
     mainTab: 'library', // 'library' | 'albums'
     libraryScope: 'all', // 'all' | 'days'
-    openAlbumId: '', // '' | 'recents' | 'favorites' | 'avatar' | 'social' | 'imessage' | 'unreferenced' | 'inherited'
+    openAlbumId: '', // '' | 'recents' | 'favorites' | 'avatar' | 'social' | 'imessage' | 'upload' | 'unreferenced' | 'inherited'
     gridCols: 3, // 3 | 4
     squareCrop: true, // true (1:1 Apple square grid) | false (natural aspect preview)
     moreMenuOpen: false,
@@ -294,23 +398,63 @@ export function createPhotosSubApp(host = {}) {
     batchExportingClean: false,
     uploading: false,
     resetScrollOnNextPaint: false,
-    // iOS Action Sheet confirmation: null | { photoIds: string[], title: string, hasInheritedInBatch: boolean }
+    // iOS Action Sheet confirmation: null | { photoIds: string[], title: string, buttonText: string, hasInheritedInBatch: boolean }
     confirmDelete: null,
     // Local optimistic overrides for favorite toggles before host state round-trip
     optimisticFavs: new Map(),
     lastChatKey: '',
     prevDetailId: '',
     lastScrollTop: 0,
+    _activeViewerIds: null,
+    _currentGridIds: [],
   };
 
   let rootEl = null;
+  let rootDoc = null;
+  let slots = null;
   let lastVm = null;
   let lastCb = null;
   let filePickerEl = null;
   let filePickerDoc = null;
 
+  // Persistent DOM caches & dirty-check signatures for zero-rebuild interactions
+  const tileRecords = new Map(); // photoId -> { tile, img, favEl, dotEl, checkEl, item }
+  let lastScrollerSig = '';
+  let lastNavSig = '';
+  let lastPopMenuSig = '';
+  let lastScopeSig = '';
+  let lastBottomSig = '';
+  let lastActionSheetSig = '';
+  let lastComputedModel = null;
+
+  // Memoized state normalization & usage scan
+  let memoRefCache = {
+    usageStamp: '',
+    urlSet: new Set(),
+    usageMap: new Map(),
+  };
+  let memoPhotosCache = {
+    rawItemsSig: '',
+    items: [],
+  };
+
+  // Persistent in-place Viewer DOM state
+  let viewerDom = null;
+
+  // Runtime lazy in-memory Blob thumbnail cache for legacy large lossless PNGs without persisted thumbUrl
+  const runtimeThumbMap = new Map(); // displayUrl -> { url: string, isObjectUrl: boolean }
+  const runtimeThumbFailed = new Set();
+  const runtimeThumbPending = new Set();
+  const runtimeThumbQueue = [];
+  let activeThumbJobs = 0;
+  let tileIntersectionObserver = null;
+
   function getDoc() {
     return (typeof host.getDoc === 'function' ? host.getDoc() : null) || globalThis.document;
+  }
+
+  function getWin() {
+    return (typeof host.getWin === 'function' ? host.getWin() : null) || getDoc()?.defaultView || globalThis;
   }
 
   function notify(text, kind = 'info') {
@@ -329,6 +473,262 @@ export function createPhotosSubApp(host = {}) {
     return fn(payload);
   }
 
+  /* ------------------------------------------------------------------------ *
+   * Runtime Lazy Thumbnail Backfill (for Legacy Lossless PNGs without thumbUrl)
+   * ------------------------------------------------------------------------ */
+  function resolveBestThumbUrl(item) {
+    if (!item) return '';
+    if (item.thumbDisplayUrl) return item.thumbDisplayUrl;
+    const hit = runtimeThumbMap.get(item.displayUrl);
+    if (hit && hit.url) return hit.url;
+    return item.displayUrl || '';
+  }
+
+  /**
+   * Returns a safe `<img>` src for grid tiles, album covers, and filmstrip items:
+   * allows in-session `blob:` URLs minted exclusively by `runtimeThumbMap` while keeping
+   * strict `safePhotoUrl()` allowlist sanitization for all persisted / external URLs.
+   */
+  function resolveSafeThumbUrl(item) {
+    if (!item) return '';
+    if (item.thumbDisplayUrl) return safePhotoUrl(item.thumbDisplayUrl);
+    const hit = runtimeThumbMap.get(item.displayUrl);
+    if (hit && hit.url) {
+      if (hit.isObjectUrl && /^blob:/i.test(hit.url)) return hit.url;
+      const safeHit = safePhotoUrl(hit.url);
+      if (safeHit) return safeHit;
+    }
+    return safePhotoUrl(item.displayUrl || '');
+  }
+
+  function rememberRuntimeThumb(origUrl, thumbUrl, isObjectUrl) {
+    if (!origUrl || !thumbUrl) return;
+    if (runtimeThumbMap.has(origUrl)) {
+      const prev = runtimeThumbMap.get(origUrl);
+      if (prev?.isObjectUrl && prev.url !== thumbUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(prev.url); } catch { /* ignore */ }
+      }
+      runtimeThumbMap.delete(origUrl);
+    } else if (runtimeThumbMap.size >= MAX_RUNTIME_THUMB_CACHE) {
+      const oldestKey = runtimeThumbMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldEntry = runtimeThumbMap.get(oldestKey);
+        if (oldEntry?.isObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(oldEntry.url); } catch { /* ignore */ }
+        }
+        runtimeThumbMap.delete(oldestKey);
+      }
+    }
+    runtimeThumbMap.set(origUrl, { url: thumbUrl, isObjectUrl: Boolean(isObjectUrl) });
+  }
+
+  function shouldLazyBackfillThumb(item) {
+    if (!item || item.thumbDisplayUrl || !item.displayUrl) return false;
+    if (runtimeThumbMap.has(item.displayUrl) || runtimeThumbFailed.has(item.displayUrl)) return false;
+    if (runtimeThumbPending.has(item.displayUrl)) return false;
+    const fmt = String(item.format || '').toLowerCase();
+    const bytes = Number(item.byteSize) || 0;
+    return Boolean(
+      item.isUploaded
+      || fmt === 'png'
+      || bytes > LARGE_PHOTO_THUMB_THRESHOLD_BYTES
+      || item.displayUrl.length > 100000
+    );
+  }
+
+  function createBrowserRuntimeThumb(origUrl) {
+    return new Promise((resolve) => {
+      const doc = getDoc();
+      const win = getWin();
+      const ImgCtor = win?.Image || globalThis.Image;
+      if (!doc || typeof doc.createElement !== 'function' || typeof ImgCtor !== 'function') {
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+      const timer = setTimeout(() => done(null), 4000);
+      let img;
+      try {
+        img = new ImgCtor();
+      } catch {
+        clearTimeout(timer);
+        done(null);
+        return;
+      }
+      if (/^https?:\/\//i.test(origUrl)) {
+        try { img.crossOrigin = 'anonymous'; } catch { /* ignore */ }
+      }
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const w = Number(img.naturalWidth || img.width) || 0;
+          const h = Number(img.naturalHeight || img.height) || 0;
+          if (w <= 360 && h <= 360 && !origUrl.startsWith('data:')) {
+            // Already small enough on disk; mark so we don't re-attempt
+            runtimeThumbFailed.add(origUrl);
+            done(null);
+            return;
+          }
+          const maxEdge = 320;
+          const scale = Math.min(1, maxEdge / Math.max(w || maxEdge, h || maxEdge, 1));
+          const tw = Math.max(1, Math.round((w || maxEdge) * scale));
+          const th = Math.max(1, Math.round((h || maxEdge) * scale));
+          const canvas = doc.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext?.('2d');
+          if (!ctx || typeof ctx.drawImage !== 'function') {
+            done(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, tw, th);
+          if (
+            typeof canvas.toBlob === 'function'
+            && typeof URL !== 'undefined'
+            && typeof URL.createObjectURL === 'function'
+          ) {
+            canvas.toBlob((blob) => {
+              if (blob && blob.size > 0) {
+                try {
+                  done({ url: URL.createObjectURL(blob), isObjectUrl: true });
+                  return;
+                } catch { /* fallback below */ }
+              }
+              try {
+                const dUrl = canvas.toDataURL('image/webp', 0.78);
+                if (typeof dUrl === 'string' && dUrl.startsWith('data:image/')) {
+                  done({ url: dUrl, isObjectUrl: false });
+                  return;
+                }
+              } catch { /* ignore */ }
+              done(null);
+            }, 'image/webp', 0.78);
+            return;
+          }
+          const dUrl = canvas.toDataURL('image/webp', 0.78);
+          if (typeof dUrl === 'string' && dUrl.startsWith('data:image/')) {
+            done({ url: dUrl, isObjectUrl: false });
+            return;
+          }
+          done(null);
+        } catch {
+          done(null);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        done(null);
+      };
+      try {
+        img.src = origUrl;
+      } catch {
+        clearTimeout(timer);
+        done(null);
+      }
+    });
+  }
+
+  function applyRuntimeThumbToLiveDom(origUrl, thumbUrl) {
+    for (const rec of tileRecords.values()) {
+      if (rec.item?.displayUrl === origUrl && !rec.item?.thumbDisplayUrl && rec.img) {
+        rec.img.src = thumbUrl;
+      }
+    }
+    if (viewerDom?.filmstripMap) {
+      for (const fEntry of viewerDom.filmstripMap.values()) {
+        if (fEntry.origUrl === origUrl && fEntry.img) {
+          fEntry.img.src = thumbUrl;
+        }
+      }
+    }
+  }
+
+  function pumpRuntimeThumbQueue() {
+    while (activeThumbJobs < MAX_CONCURRENT_THUMB_JOBS && runtimeThumbQueue.length > 0) {
+      const origUrl = runtimeThumbQueue.shift();
+      if (!origUrl || runtimeThumbMap.has(origUrl) || runtimeThumbFailed.has(origUrl)) {
+        runtimeThumbPending.delete(origUrl);
+        continue;
+      }
+      activeThumbJobs += 1;
+      const win = getWin();
+      const schedule = typeof win?.requestIdleCallback === 'function'
+        ? (fn) => win.requestIdleCallback(fn, { timeout: 180 })
+        : (fn) => setTimeout(fn, 18);
+      schedule(() => {
+        createBrowserRuntimeThumb(origUrl)
+          .then((res) => {
+            if (res && res.url) {
+              rememberRuntimeThumb(origUrl, res.url, res.isObjectUrl);
+              applyRuntimeThumbToLiveDom(origUrl, res.url);
+            } else {
+              runtimeThumbFailed.add(origUrl);
+            }
+          })
+          .finally(() => {
+            runtimeThumbPending.delete(origUrl);
+            activeThumbJobs = Math.max(0, activeThumbJobs - 1);
+            if (runtimeThumbQueue.length > 0) pumpRuntimeThumbQueue();
+          });
+      });
+    }
+  }
+
+  function enqueueRuntimeThumbForUrl(origUrl) {
+    if (!origUrl || runtimeThumbPending.has(origUrl) || runtimeThumbMap.has(origUrl) || runtimeThumbFailed.has(origUrl)) {
+      return;
+    }
+    runtimeThumbPending.add(origUrl);
+    runtimeThumbQueue.push(origUrl);
+    pumpRuntimeThumbQueue();
+  }
+
+  function disconnectTileObserver() {
+    if (tileIntersectionObserver) {
+      try { tileIntersectionObserver.disconnect(); } catch { /* ignore */ }
+      tileIntersectionObserver = null;
+    }
+  }
+
+  function ensureTileObserver() {
+    if (tileIntersectionObserver) return tileIntersectionObserver;
+    const win = getWin();
+    const IOCtor = win?.IntersectionObserver;
+    if (typeof IOCtor !== 'function' || !slots?.scroller) return null;
+    try {
+      tileIntersectionObserver = new IOCtor(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const el = entry.target;
+            try { tileIntersectionObserver?.unobserve(el); } catch { /* ignore */ }
+            const pid = el?.getAttribute?.('data-photo-id');
+            const rec = pid ? tileRecords.get(pid) : null;
+            if (rec?.item && shouldLazyBackfillThumb(rec.item)) {
+              enqueueRuntimeThumbForUrl(rec.item.displayUrl);
+            }
+          }
+        },
+        {
+          root: slots.scroller,
+          rootMargin: '260px 0px',
+          threshold: 0.01,
+        }
+      );
+    } catch {
+      tileIntersectionObserver = null;
+    }
+    return tileIntersectionObserver;
+  }
+
+  /* ------------------------------------------------------------------------ *
+   * Clipboard, Clean Export, Local Upload & State Actions
+   * ------------------------------------------------------------------------ */
   async function copyText(text, label = 'Prompt') {
     const clean = String(text || '').trim();
     if (!clean) return;
@@ -395,6 +795,7 @@ export function createPhotosSubApp(host = {}) {
   }
 
   async function performSingleCleanExportDownload(doc, detail, fileNameBase) {
+    // CRITICAL: Always export from untouched original URL (`displayUrl` / `url`), NEVER `thumbUrl`!
     const res = await exportCleanImageWithoutMetadata({
       imageUrl: detail.displayUrl || detail.url || '',
       fileNameBase: fileNameBase || detail.title || 'cyberphone_photo',
@@ -652,18 +1053,43 @@ export function createPhotosSubApp(host = {}) {
     return true;
   }
 
+  function syncSingleTileFavoriteDecoration(doc, id, isFavorite) {
+    const rec = tileRecords.get(id);
+    if (!rec || !rec.tile) return;
+    if (rec.item) rec.item.isFavorite = Boolean(isFavorite);
+    if (isFavorite) {
+      if (!rec.favEl) {
+        const favGlyph = makeEl(doc, 'span', 'st-cp-ph-tile__fav');
+        favGlyph.appendChild(createSvgIcon(doc, 'heartFill', 11, 1.8));
+        if (rec.checkEl && rec.checkEl.parentNode === rec.tile) {
+          rec.tile.removeChild(rec.checkEl);
+          rec.tile.appendChild(favGlyph);
+          rec.tile.appendChild(rec.checkEl);
+        } else {
+          rec.tile.appendChild(favGlyph);
+        }
+        rec.favEl = favGlyph;
+      }
+    } else if (rec.favEl) {
+      rec.favEl.remove();
+      rec.favEl = null;
+    }
+  }
+
   function toggleFavoriteIds(ids) {
     const cleanIds = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x || '')).filter(Boolean);
     if (!cleanIds.length) return;
     const chatState = lastVm?.chatState || {};
-    const items = normalizePhotosState(chatState.apps?.photos).items;
+    const items = getMemoizedPhotosItems(chatState.apps?.photos);
     const matched = items.filter((it) => cleanIds.includes(it.id));
     const currentAllFav = matched.length > 0 && matched.every((it) => (
       local.optimisticFavs.has(it.id) ? local.optimisticFavs.get(it.id) : Boolean(it.favorite)
     ));
     const nextFav = !currentAllFav;
+    const doc = getDoc();
     for (const id of cleanIds) {
       local.optimisticFavs.set(id, nextFav);
+      if (doc) syncSingleTileFavoriteDecoration(doc, id, nextFav);
     }
     const prevVm = lastVm;
     emit('onToggleFavoritePhoto', { photoIds: cleanIds, favorite: nextFav });
@@ -676,7 +1102,8 @@ export function createPhotosSubApp(host = {}) {
     const ids = (Array.isArray(photoIds) ? photoIds : [photoIds]).filter(Boolean);
     if (ids.length === 0) return;
     const idSet = new Set(ids);
-    const targets = enrichedList.filter((it) => idSet.has(it.id));
+    const sourceList = Array.isArray(enrichedList) ? enrichedList : (lastComputedModel?.enriched || []);
+    const targets = sourceList.filter((it) => idSet.has(it.id));
     const hasInheritedInBatch = targets.some((it) => it.isInherited);
     local.confirmDelete = {
       photoIds: ids,
@@ -772,8 +1199,165 @@ export function createPhotosSubApp(host = {}) {
     ];
   }
 
-  function buildPhotoTile(doc, item, visibleList) {
-    const isSelected = local.selectedIds.has(item.id);
+  /* ------------------------------------------------------------------------ *
+   * Memoized Data Model Computation
+   * ------------------------------------------------------------------------ */
+  function getMemoizedPhotosItems(rawPhotos) {
+    const rawItems = Array.isArray(rawPhotos?.items) ? rawPhotos.items : [];
+    const parts = [String(rawItems.length)];
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const r = rawItems[i];
+      if (!r || typeof r !== 'object') {
+        parts.push('null');
+        continue;
+      }
+      parts.push(
+        `${r.id || ''}:${r.favorite ? 1 : 0}:${String(r.url || '').slice(-24)}:${String(r.thumbUrl || '').slice(-20)}:${r.title || ''}:${r.byteSize || 0}`
+      );
+    }
+    const sig = parts.join('|');
+    if (sig === memoPhotosCache.rawItemsSig) {
+      return memoPhotosCache.items;
+    }
+    const items = normalizePhotosState(rawPhotos).items;
+    memoPhotosCache = { rawItemsSig: sig, items };
+    return items;
+  }
+
+  function getMemoizedReferencedUrls(chatState) {
+    const stamp = computeFastUsageStamp(chatState);
+    if (stamp === memoRefCache.usageStamp) {
+      return memoRefCache;
+    }
+    const { urlSet, usageMap } = collectReferencedImageUrls(chatState);
+    memoRefCache = { usageStamp: stamp, urlSet, usageMap };
+    return memoRefCache;
+  }
+
+  function computePhotosViewModel(vm) {
+    const chatState = vm?.chatState || {};
+    const chatKey = String(vm?.chatKey || '');
+    const allItems = getMemoizedPhotosItems(chatState.apps?.photos);
+    const { urlSet, usageMap } = getMemoizedReferencedUrls(chatState);
+
+    for (const item of allItems) {
+      if (local.optimisticFavs.has(item.id) && Boolean(item.favorite) === local.optimisticFavs.get(item.id)) {
+        local.optimisticFavs.delete(item.id);
+      }
+    }
+
+    const enriched = new Array(allItems.length);
+    const byId = new Map();
+    let totalBytes = 0;
+    const unreferencedItems = [];
+    const uploadedItems = [];
+    const inheritedItems = [];
+
+    for (let i = 0; i < allItems.length; i += 1) {
+      const item = allItems[i];
+      // item.url and item.thumbUrl are already normalized via toDisplayImageUrl in normalizePhotoItem
+      const displayUrl = item.url;
+      const thumbDisplayUrl = item.thumbUrl || '';
+      const isActive = Boolean(displayUrl && urlSet.has(displayUrl));
+      const isUploaded = item.sourceApp === 'upload' || item.kind === 'upload';
+      const isInherited = Boolean(item.originChatKey && chatKey && item.originChatKey !== chatKey);
+      const isFavorite = local.optimisticFavs.has(item.id)
+        ? Boolean(local.optimisticFavs.get(item.id))
+        : Boolean(item.favorite);
+      const usageLabels = humanizeUsageLabels(displayUrl ? usageMap.get(displayUrl) : []);
+      const enrichedItem = {
+        ...item,
+        displayUrl,
+        thumbDisplayUrl,
+        isActive,
+        isUploaded,
+        isInherited,
+        isFavorite,
+        usageLabels,
+      };
+      enriched[i] = enrichedItem;
+      byId.set(enrichedItem.id, enrichedItem);
+      totalBytes += Number(enrichedItem.byteSize) || 0;
+      if (!isActive && !isUploaded) unreferencedItems.push(enrichedItem);
+      if (isUploaded) uploadedItems.push(enrichedItem);
+      if (isInherited) inheritedItems.push(enrichedItem);
+    }
+
+    const albums = getAlbumDescriptors(enriched, unreferencedItems, inheritedItems);
+    return {
+      chatKey,
+      enriched,
+      byId,
+      totalBytes,
+      unreferencedItems,
+      uploadedItems,
+      inheritedItems,
+      albums,
+    };
+  }
+
+  /* ------------------------------------------------------------------------ *
+   * In-Place Selection & Tile Builders (Zero `<img>` Rebuild on Tap!)
+   * ------------------------------------------------------------------------ */
+  function syncTileSelectionDecoration(doc, rec) {
+    if (!rec || !rec.tile) return;
+    const isSelected = local.selectMode && local.selectedIds.has(rec.item.id);
+    toggleClass(rec.tile, 'is-selected', isSelected);
+    if (local.selectMode) {
+      if (!rec.checkEl) {
+        rec.checkEl = makeEl(doc, 'span', 'st-cp-ph-check');
+        rec.tile.appendChild(rec.checkEl);
+      }
+      const wasChecked = hasClass(rec.checkEl, 'is-checked');
+      if (isSelected !== wasChecked) {
+        toggleClass(rec.checkEl, 'is-checked', isSelected);
+        rec.checkEl.replaceChildren();
+        if (isSelected) {
+          rec.checkEl.appendChild(createSvgIcon(doc, 'check', 12, 2.6));
+        }
+      }
+    } else if (rec.checkEl) {
+      rec.checkEl.remove();
+      rec.checkEl = null;
+    }
+  }
+
+  function syncAllTilesSelectionState(doc) {
+    for (const rec of tileRecords.values()) {
+      syncTileSelectionDecoration(doc, rec);
+    }
+  }
+
+  function handleTileClick(photoId) {
+    if (local.moreMenuOpen) {
+      local.moreMenuOpen = false;
+      syncPopMenuLayer(getDoc(), lastComputedModel);
+      syncNavLayer(getDoc(), lastComputedModel);
+    }
+    if (local.selectMode) {
+      if (local.selectedIds.has(photoId)) local.selectedIds.delete(photoId);
+      else local.selectedIds.add(photoId);
+      const doc = getDoc();
+      const rec = tileRecords.get(photoId);
+      if (doc && rec) {
+        syncTileSelectionDecoration(doc, rec);
+        syncBottomBarLayer(doc, lastComputedModel);
+        return;
+      }
+      rerender();
+      return;
+    }
+    local.detailId = photoId;
+    local.pendingOpenDetailId = '';
+    local.chromeHidden = false;
+    local.infoOpen = false;
+    local.shareMenuOpen = false;
+    local._activeViewerIds = local._currentGridIds.slice();
+    rerender();
+  }
+
+  function buildPhotoTile(doc, item, observer) {
+    const isSelected = local.selectMode && local.selectedIds.has(item.id);
     const tile = makeEl(
       doc,
       'button',
@@ -782,59 +1366,77 @@ export function createPhotosSubApp(host = {}) {
     tile.type = 'button';
     tile.setAttribute('data-photo-id', item.id);
     tile.setAttribute('aria-label', item.title || item.caption || '查看照片');
-    tile.addEventListener('click', () => {
-      if (local.moreMenuOpen) {
-        local.moreMenuOpen = false;
-      }
-      if (local.selectMode) {
-        if (local.selectedIds.has(item.id)) local.selectedIds.delete(item.id);
-        else local.selectedIds.add(item.id);
-        rerender();
-      } else {
-        local.detailId = item.id;
-        local.pendingOpenDetailId = '';
-        local.chromeHidden = false;
-        local.infoOpen = false;
-        local.shareMenuOpen = false;
-        local._activeViewerIds = visibleList.map((x) => x.id);
-        rerender();
-      }
-    });
+    tile.addEventListener('click', () => handleTileClick(item.id));
 
-    const safeUrl = safePhotoUrl(item.displayUrl);
-    if (safeUrl) {
-      const img = doc.createElement('img');
+    let img = null;
+    const thumbSrc = resolveSafeThumbUrl(item);
+    if (thumbSrc) {
+      img = doc.createElement('img');
       img.className = 'st-cp-ph-tile__img';
-      img.src = safeUrl;
+      img.src = thumbSrc;
       img.alt = item.title || item.caption || '相册照片';
       img.loading = 'lazy';
+      img.decoding = 'async';
+      img.setAttribute('decoding', 'async');
       tile.appendChild(img);
     }
 
-    // Minimalist Apple corner glyphs (no bulky text stickers covering thumbnails)
-    if (item.isFavorite && !local.selectMode) {
-      const favGlyph = makeEl(doc, 'span', 'st-cp-ph-tile__fav');
-      favGlyph.appendChild(createSvgIcon(doc, 'heartFill', 12, 1.8));
-      tile.appendChild(favGlyph);
+    let favEl = null;
+    if (item.isFavorite) {
+      favEl = makeEl(doc, 'span', 'st-cp-ph-tile__fav');
+      favEl.appendChild(createSvgIcon(doc, 'heartFill', 11, 1.8));
+      tile.appendChild(favEl);
     }
 
-    if (!item.isActive && !item.isUploaded && !local.selectMode) {
-      const dot = makeEl(doc, 'span', 'st-cp-ph-tile__unused-dot');
-      dot.title = '未引用历史备选图';
-      tile.appendChild(dot);
+    let dotEl = null;
+    if (!item.isActive && !item.isUploaded) {
+      dotEl = makeEl(doc, 'span', 'st-cp-ph-tile__unused-dot');
+      dotEl.title = '未引用历史备选图';
+      tile.appendChild(dotEl);
     }
 
+    let checkEl = null;
     if (local.selectMode) {
-      const checkCircle = makeEl(doc, 'span', `st-cp-ph-check${isSelected ? ' is-checked' : ''}`);
-      if (isSelected) checkCircle.appendChild(createSvgIcon(doc, 'check', 12, 2.6));
-      tile.appendChild(checkCircle);
+      checkEl = makeEl(doc, 'span', `st-cp-ph-check${isSelected ? ' is-checked' : ''}`);
+      if (isSelected) checkEl.appendChild(createSvgIcon(doc, 'check', 12, 2.6));
+      tile.appendChild(checkEl);
+    }
+
+    const rec = { tile, img, favEl, dotEl, checkEl, item };
+    tileRecords.set(item.id, rec);
+
+    if (observer && shouldLazyBackfillThumb(item)) {
+      try { observer.observe(tile); } catch { /* ignore */ }
     }
 
     return tile;
   }
 
+  function appendChunkedPhotoGrids(doc, parent, itemsList, baseGridCls, observer) {
+    const chunkSize = local.gridCols * GRID_VIRTUAL_CHUNK_ROWS;
+    if (itemsList.length <= chunkSize) {
+      const grid = makeEl(doc, 'div', baseGridCls);
+      for (let i = 0; i < itemsList.length; i += 1) {
+        grid.appendChild(buildPhotoTile(doc, itemsList[i], observer));
+      }
+      parent.appendChild(grid);
+      return;
+    }
+    const chunkCls = `${baseGridCls} st-cp-ph-grid--chunk`;
+    for (let offset = 0; offset < itemsList.length; offset += chunkSize) {
+      const grid = makeEl(doc, 'div', chunkCls);
+      const end = Math.min(itemsList.length, offset + chunkSize);
+      for (let i = offset; i < end; i += 1) {
+        grid.appendChild(buildPhotoTile(doc, itemsList[i], observer));
+      }
+      parent.appendChild(grid);
+    }
+  }
+
   function renderPhotoGridContent(doc, itemsToRender, { groupedByDay = false, emptyTitle = '暂无照片', emptyDesc = '' } = {}) {
     const frag = doc.createDocumentFragment();
+    local._currentGridIds = itemsToRender.map((x) => x.id);
+
     if (itemsToRender.length === 0) {
       const empty = makeEl(doc, 'div', 'st-cp-ph-empty');
       const iconRing = makeEl(doc, 'div', 'st-cp-ph-empty__ring');
@@ -868,6 +1470,7 @@ export function createPhotosSubApp(host = {}) {
       return frag;
     }
 
+    const observer = ensureTileObserver();
     const gridCls = `st-cp-ph-grid st-cp-ph-grid--c${local.gridCols}${!local.squareCrop ? ' is-natural' : ''}`;
 
     if (groupedByDay) {
@@ -889,19 +1492,11 @@ export function createPhotosSubApp(host = {}) {
         head.appendChild(makeEl(doc, 'span', 'st-cp-ph-dayhead__title', b.label));
         head.appendChild(makeEl(doc, 'span', 'st-cp-ph-dayhead__count', `${b.list.length} 张`));
         sec.appendChild(head);
-        const grid = makeEl(doc, 'div', gridCls);
-        for (const item of b.list) {
-          grid.appendChild(buildPhotoTile(doc, item, itemsToRender));
-        }
-        sec.appendChild(grid);
+        appendChunkedPhotoGrids(doc, sec, b.list, gridCls, observer);
         frag.appendChild(sec);
       }
     } else {
-      const grid = makeEl(doc, 'div', gridCls);
-      for (const item of itemsToRender) {
-        grid.appendChild(buildPhotoTile(doc, item, itemsToRender));
-      }
-      frag.appendChild(grid);
+      appendChunkedPhotoGrids(doc, frag, itemsToRender, gridCls, observer);
     }
 
     const totalBytes = itemsToRender.reduce((s, it) => s + (Number(it.byteSize) || 0), 0);
@@ -916,13 +1511,14 @@ export function createPhotosSubApp(host = {}) {
   }
 
   function buildAlbumsHome(doc, albums, enriched, unreferencedItems, inheritedItems, totalBytes) {
+    local._currentGridIds = [];
     const wrap = makeEl(doc, 'div', 'st-cp-ph-albums');
 
     const heroHead = makeEl(doc, 'div', 'st-cp-ph-largehead');
     heroHead.appendChild(makeEl(doc, 'h2', 'st-cp-ph-largetitle', '相簿'));
     wrap.appendChild(heroHead);
 
-    // 1. 我的相簿 (2-column Apple cover cards)
+    // 1. 我的相簿 (2-column Apple cover cards, strictly reading lightweight thumbUrl first)
     const mySec = makeEl(doc, 'section', 'st-cp-ph-albsec');
     const myHead = makeEl(doc, 'div', 'st-cp-ph-albsec__head');
     myHead.appendChild(makeEl(doc, 'span', 'st-cp-ph-albsec__title', '我的相簿'));
@@ -937,6 +1533,7 @@ export function createPhotosSubApp(host = {}) {
         local.openAlbumId = alb.id;
         local.selectMode = false;
         local.selectedIds.clear();
+        local.resetScrollOnNextPaint = true;
         local.lastScrollTop = 0;
         rerender();
       });
@@ -947,26 +1544,33 @@ export function createPhotosSubApp(host = {}) {
         for (let i = 0; i < 4; i += 1) {
           const cell = makeEl(doc, 'div', 'st-cp-ph-albcard__cell');
           const hit = alb.items[i];
-          const u = hit ? safePhotoUrl(hit.displayUrl) : '';
+          const u = hit ? resolveSafeThumbUrl(hit) : '';
           if (u) {
             const img = doc.createElement('img');
             img.src = u;
             img.alt = hit.title || '头像';
             img.loading = 'lazy';
+            img.decoding = 'async';
+            img.setAttribute('decoding', 'async');
             cell.appendChild(img);
+            if (shouldLazyBackfillThumb(hit)) enqueueRuntimeThumbForUrl(hit.displayUrl);
           }
           collage.appendChild(cell);
         }
         cover.appendChild(collage);
       } else if (alb.items.length > 0) {
-        const u = safePhotoUrl(alb.items[0].displayUrl);
+        const firstHit = alb.items[0];
+        const u = resolveSafeThumbUrl(firstHit);
         if (u) {
           const img = doc.createElement('img');
           img.className = 'st-cp-ph-albcard__img';
           img.src = u;
           img.alt = alb.title;
           img.loading = 'lazy';
+          img.decoding = 'async';
+          img.setAttribute('decoding', 'async');
           cover.appendChild(img);
+          if (shouldLazyBackfillThumb(firstHit)) enqueueRuntimeThumbForUrl(firstHit.displayUrl);
         }
       } else {
         const ph = makeEl(doc, 'div', 'st-cp-ph-albcard__placeholder');
@@ -976,7 +1580,7 @@ export function createPhotosSubApp(host = {}) {
 
       if (alb.badgeIcon) {
         const badge = makeEl(doc, 'span', 'st-cp-ph-albcard__badge');
-        badge.appendChild(createSvgIcon(doc, alb.badgeIcon, 12, 1.8));
+        badge.appendChild(createSvgIcon(doc, alb.badgeIcon, 11, 1.8));
         cover.appendChild(badge);
       }
 
@@ -1013,6 +1617,7 @@ export function createPhotosSubApp(host = {}) {
     unrefMain.appendChild(unrefRight);
     unrefMain.addEventListener('click', () => {
       local.openAlbumId = 'unreferenced';
+      local.resetScrollOnNextPaint = true;
       local.lastScrollTop = 0;
       rerender();
     });
@@ -1051,6 +1656,7 @@ export function createPhotosSubApp(host = {}) {
     inhMain.appendChild(inhRight);
     inhMain.addEventListener('click', () => {
       local.openAlbumId = 'inherited';
+      local.resetScrollOnNextPaint = true;
       local.lastScrollTop = 0;
       rerender();
     });
@@ -1109,21 +1715,291 @@ export function createPhotosSubApp(host = {}) {
     return wrap;
   }
 
-  function buildSinglePhotoViewer(doc, detail, viewerList, enriched) {
-    const viewer = makeEl(
-      doc,
-      'div',
-      `st-cp-ph-viewer${local.chromeHidden ? ' is-immersive' : ''}`
+  /* ------------------------------------------------------------------------ *
+   * In-Place Persistent Viewer & Windowed Filmstrip Scrubber
+   * ------------------------------------------------------------------------ */
+  function buildShareMenuDom(doc, detail, srcLabel) {
+    const shareMenu = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--share');
+
+    const cleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+    cleanBtn.type = 'button';
+    cleanBtn.setAttribute('data-ph-action', 'export-clean-image');
+    const cleanTextWrap = makeEl(doc, 'span', 'st-cp-ph-popmenu__textwrap');
+    cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出无元数据净图'));
+    cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '清除 NAI 提示词与隐写信息'));
+    cleanBtn.appendChild(cleanTextWrap);
+    cleanBtn.appendChild(createSvgIcon(doc, 'shield', 16, 2));
+    cleanBtn.addEventListener('click', () => {
+      local.shareMenuOpen = false;
+      rerender();
+      exportCleanPhoto(detail, srcLabel);
+    });
+    shareMenu.appendChild(cleanBtn);
+
+    const origBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+    origBtn.type = 'button';
+    origBtn.setAttribute('data-ph-action', 'export-original-image');
+    origBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出原图（保留原始文件）'));
+    origBtn.appendChild(createSvgIcon(doc, 'download', 15, 2));
+    origBtn.addEventListener('click', () => {
+      local.shareMenuOpen = false;
+      rerender();
+      exportOriginalPhoto(detail, srcLabel);
+    });
+    shareMenu.appendChild(origBtn);
+
+    const negPromptText = String(detail.negative || detail.rawNegative || '').trim();
+    const canReapplyFromMenu = !detail.isActive && !detail.isUploaded;
+    if (detail.prompt || detail.nl || negPromptText || canReapplyFromMenu) {
+      shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+    }
+
+    if (detail.prompt) {
+      const b1 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+      b1.type = 'button';
+      b1.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制正向生图 Tag'));
+      b1.appendChild(createSvgIcon(doc, 'copy', 14, 2));
+      b1.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        copyText(detail.prompt, '正向 Prompt');
+        rerender();
+      });
+      shareMenu.appendChild(b1);
+    }
+    if (detail.nl) {
+      const b2 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+      b2.type = 'button';
+      b2.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制自然语言 NL'));
+      b2.appendChild(createSvgIcon(doc, 'copy', 14, 2));
+      b2.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        copyText(detail.nl, '自然语言描述');
+        rerender();
+      });
+      shareMenu.appendChild(b2);
+    }
+    if (negPromptText) {
+      const bNeg = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+      bNeg.type = 'button';
+      bNeg.setAttribute('data-ph-action', 'copy-negative-prompt');
+      bNeg.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制负面生图词'));
+      bNeg.appendChild(createSvgIcon(doc, 'copy', 14, 2));
+      bNeg.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        copyText(negPromptText, '负面 Prompt');
+        rerender();
+      });
+      shareMenu.appendChild(bNeg);
+    }
+    if (canReapplyFromMenu) {
+      const b3 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
+      b3.type = 'button';
+      b3.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '重新应用到原头像 / 动态位置'));
+      b3.appendChild(createSvgIcon(doc, 'check', 14, 2.2));
+      b3.addEventListener('click', () => {
+        local.shareMenuOpen = false;
+        emit('onReapplyPhoto', { photoId: detail.id });
+        rerender();
+      });
+      shareMenu.appendChild(b3);
+    }
+    return shareMenu;
+  }
+
+  function buildInfoSheetDom(doc, detail, srcLabel, timeStr) {
+    const backdrop = makeEl(doc, 'div', 'st-cp-ph-sheet-mask');
+    backdrop.addEventListener('click', () => {
+      local.infoOpen = false;
+      rerender();
+    });
+
+    const sheet = makeEl(doc, 'div', 'st-cp-ph-infosheet');
+    sheet.addEventListener('click', (e) => e.stopPropagation());
+    sheet.appendChild(makeEl(doc, 'div', 'st-cp-ph-infosheet__grabber'));
+
+    const sHead = makeEl(doc, 'div', 'st-cp-ph-infosheet__head');
+    sHead.appendChild(makeEl(doc, 'span', 'st-cp-ph-infosheet__heading', '照片信息'));
+    const sDone = makeEl(doc, 'button', 'st-cp-ph-infosheet__done', '完成');
+    sDone.type = 'button';
+    sDone.addEventListener('click', () => {
+      local.infoOpen = false;
+      rerender();
+    });
+    sHead.appendChild(sDone);
+    sheet.appendChild(sHead);
+
+    const sBody = makeEl(doc, 'div', 'st-cp-ph-infosheet__body');
+
+    if (detail.caption) {
+      const capBox = makeEl(doc, 'div', 'st-cp-ph-exif-caption', detail.caption);
+      sBody.appendChild(capBox);
+    }
+
+    const exif = makeEl(doc, 'div', 'st-cp-ph-exif');
+    const exifHead = makeEl(doc, 'div', 'st-cp-ph-exif__top');
+    const lensLeft = makeEl(doc, 'div', 'st-cp-ph-exif__lens');
+    const cameraHeading = detail.isUploaded
+      ? (detail.backend ? `本地导入 · ${detail.backend}` : '本地导入原图')
+      : (detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio');
+    lensLeft.appendChild(makeEl(doc, 'div', 'st-cp-ph-exif__camera', cameraHeading));
+    lensLeft.appendChild(
+      makeEl(
+        doc,
+        'div',
+        'st-cp-ph-exif__sub',
+        detail.artistName ? `画师串 — ${detail.artistName}` : `${srcLabel}${detail.title ? ` · ${detail.title}` : ''}`
+      )
     );
+    exifHead.appendChild(lensLeft);
+    exifHead.appendChild(
+      makeEl(doc, 'span', 'st-cp-ph-exif__fmt', (detail.format || (detail.isUploaded ? 'png' : 'webp')).toUpperCase())
+    );
+    exif.appendChild(exifHead);
+
+    const specStrip = makeEl(doc, 'div', 'st-cp-ph-exif__specs');
+    const specs = [
+      SIZE_LABELS[detail.size] || (detail.isUploaded ? '原始画幅' : '1:1 正方形'),
+      detail.byteSize > 0 ? formatBytesMB(detail.byteSize) : '',
+      detail.seed !== null && detail.seed !== undefined ? `Seed ${detail.seed}` : '',
+      timeStr || '',
+    ].filter(Boolean);
+    for (const sp of specs) {
+      specStrip.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__specitem', sp));
+    }
+    exif.appendChild(specStrip);
+
+    const usageFoot = makeEl(doc, 'div', 'st-cp-ph-exif__usage');
+    if (detail.isUploaded) {
+      usageFoot.appendChild(
+        makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持无元数据净图导出')
+      );
+    } else if (detail.isActive) {
+      const whereText = detail.usageLabels.length > 0 ? detail.usageLabels.join('、') : srcLabel;
+      usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill is-active', `当前使用于：${whereText}`));
+    } else {
+      usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill is-unused', '未引用历史备选'));
+    }
+    if (detail.isInherited) {
+      usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill', '父分支继承'));
+    }
+    exif.appendChild(usageFoot);
+    sBody.appendChild(exif);
+
+    if (Array.isArray(detail.characters) && detail.characters.length > 0) {
+      const charBox = makeEl(doc, 'div', 'st-cp-ph-promptcard');
+      const chHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
+      chHead.appendChild(makeEl(doc, 'span', '', `角色分栏 (${detail.characters.length})`));
+      charBox.appendChild(chHead);
+      for (const ch of detail.characters) {
+        if (!ch.name && !ch.tag && !ch.nl) continue;
+        const line = makeEl(
+          doc,
+          'div',
+          'st-cp-ph-promptcard__nl',
+          `${ch.name ? `${ch.name}：` : ''}${ch.tag || ch.nl}`
+        );
+        charBox.appendChild(line);
+      }
+      sBody.appendChild(charBox);
+    }
+
+    if (detail.prompt || detail.nl) {
+      const pCard = makeEl(doc, 'div', 'st-cp-ph-promptcard');
+      const pHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
+      pHead.appendChild(makeEl(doc, 'span', '', '生图 Prompt 词串'));
+      const copyBtn = makeEl(doc, 'button', 'st-cp-ph-copybtn');
+      copyBtn.type = 'button';
+      copyBtn.appendChild(createSvgIcon(doc, 'copy', 12, 2));
+      copyBtn.appendChild(makeEl(doc, 'span', '', '复制'));
+      copyBtn.addEventListener('click', () => copyText(detail.prompt || detail.nl, 'Prompt'));
+      pHead.appendChild(copyBtn);
+      pCard.appendChild(pHead);
+      if (detail.prompt) {
+        pCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__code', detail.prompt));
+      }
+      if (detail.nl) {
+        pCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `NL: ${detail.nl}`));
+      }
+      sBody.appendChild(pCard);
+    }
+
+    const fullNegText = String(detail.negative || detail.rawNegative || '').trim();
+    const rawNegText = String(detail.rawNegative || '').trim();
+    if (fullNegText) {
+      const nCard = makeEl(doc, 'div', 'st-cp-ph-promptcard');
+      const nHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
+      nHead.appendChild(makeEl(doc, 'span', '', '负面提示词 (Negative)'));
+      const copyNegBtn = makeEl(doc, 'button', 'st-cp-ph-copybtn');
+      copyNegBtn.type = 'button';
+      copyNegBtn.setAttribute('data-ph-action', 'copy-info-negative');
+      copyNegBtn.appendChild(createSvgIcon(doc, 'copy', 12, 2));
+      copyNegBtn.appendChild(makeEl(doc, 'span', '', '复制'));
+      copyNegBtn.addEventListener('click', () => copyText(fullNegText, '负面 Prompt'));
+      nHead.appendChild(copyNegBtn);
+      nCard.appendChild(nHead);
+      nCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__code', fullNegText));
+      if (rawNegText && rawNegText !== fullNegText) {
+        nCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `场景补充负面: ${rawNegText}`));
+      }
+      sBody.appendChild(nCard);
+    }
+
+    sheet.appendChild(sBody);
+
+    if (detail.isUploaded) {
+      const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
+      const cleanRowBtn = makeEl(
+        doc,
+        'button',
+        'st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn'
+      );
+      cleanRowBtn.type = 'button';
+      cleanRowBtn.disabled = Boolean(local.exportingClean);
+      cleanRowBtn.setAttribute('data-ph-action', 'info-export-clean');
+      cleanRowBtn.appendChild(createSvgIcon(doc, 'shield', 15, 2.1));
+      cleanRowBtn.appendChild(
+        makeEl(
+          doc,
+          'span',
+          '',
+          local.exportingClean ? '导出中…' : '导出无元数据净图（清除 NAI 提示词与隐写）'
+        )
+      );
+      cleanRowBtn.addEventListener('click', () => {
+        exportCleanPhoto(detail, srcLabel);
+      });
+      sFoot.appendChild(cleanRowBtn);
+      sheet.appendChild(sFoot);
+    } else if (!detail.isActive) {
+      const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
+      const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
+      reapplyRowBtn.type = 'button';
+      reapplyRowBtn.addEventListener('click', () => {
+        local.infoOpen = false;
+        emit('onReapplyPhoto', { photoId: detail.id });
+        rerender();
+      });
+      sFoot.appendChild(reapplyRowBtn);
+      sheet.appendChild(sFoot);
+    }
+
+    backdrop.appendChild(sheet);
+    return backdrop;
+  }
+
+  function ensureViewerSkeleton(doc) {
+    if (viewerDom && viewerDom.doc === doc) return viewerDom;
+
+    const viewer = makeEl(doc, 'div', 'st-cp-ph-viewer');
     viewer.setAttribute('role', 'dialog');
     viewer.setAttribute('aria-label', '照片预览');
     viewer.tabIndex = -1;
 
-    const currentIndex = Math.max(0, viewerList.findIndex((x) => x.id === detail.id));
     const goOffset = (delta) => {
-      const nextIdx = currentIndex + delta;
-      if (nextIdx < 0 || nextIdx >= viewerList.length) return;
-      local.detailId = viewerList[nextIdx].id;
+      if (!viewerDom || !Array.isArray(viewerDom.viewerList)) return;
+      const nextIdx = viewerDom.currentIndex + delta;
+      if (nextIdx < 0 || nextIdx >= viewerDom.viewerList.length) return;
+      local.detailId = viewerDom.viewerList[nextIdx].id;
       local.shareMenuOpen = false;
       rerender();
     };
@@ -1169,58 +2045,18 @@ export function createPhotosSubApp(host = {}) {
     });
     vTop.appendChild(vBack);
 
-    const srcLabel = SOURCE_APP_LABELS[detail.sourceApp]
-      || detail.sourceApp
-      || (detail.kind === 'avatar' ? '头像工坊' : (detail.isUploaded ? '本地导入' : '照片'));
     const vMeta = makeEl(doc, 'div', 'st-cp-ph-viewer__headmeta');
-    vMeta.appendChild(
-      makeEl(
-        doc,
-        'div',
-        'st-cp-ph-viewer__title',
-        detail.title ? `${detail.title}` : srcLabel
-      )
-    );
-    const timeStr = formatFullDateTime(detail.createdAt);
-    vMeta.appendChild(
-      makeEl(
-        doc,
-        'div',
-        'st-cp-ph-viewer__subtitle',
-        [detail.title ? srcLabel : '', timeStr].filter(Boolean).join(' · ') || '刚刚'
-      )
-    );
+    const titleEl = makeEl(doc, 'div', 'st-cp-ph-viewer__title', '');
+    const subtitleEl = makeEl(doc, 'div', 'st-cp-ph-viewer__subtitle', '');
+    vMeta.appendChild(titleEl);
+    vMeta.appendChild(subtitleEl);
     vTop.appendChild(vMeta);
 
     const vRight = makeEl(doc, 'div', 'st-cp-ph-viewer__topright');
-    if (detail.isUploaded) {
-      const cleanPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
-      cleanPill.type = 'button';
-      cleanPill.disabled = Boolean(local.exportingClean);
-      cleanPill.title = '导出清除全部元数据与 NAI 隐写的干净 PNG';
-      cleanPill.setAttribute('title', '导出清除全部元数据与 NAI 隐写的干净 PNG');
-      cleanPill.setAttribute('data-ph-action', 'quick-export-clean');
-      cleanPill.appendChild(createSvgIcon(doc, 'shield', 13, 2.1));
-      cleanPill.appendChild(makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '导出净图'));
-      cleanPill.addEventListener('click', () => {
-        exportCleanPhoto(detail, srcLabel);
-      });
-      vRight.appendChild(cleanPill);
-    } else if (!detail.isActive) {
-      const applyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill', '设为当前使用');
-      applyPill.type = 'button';
-      applyPill.setAttribute('data-ph-action', 'reapply-photo');
-      applyPill.addEventListener('click', () => {
-        emit('onReapplyPhoto', { photoId: detail.id });
-      });
-      vRight.appendChild(applyPill);
-    } else {
-      vRight.appendChild(makeEl(doc, 'span', 'st-cp-ph-viewer__activepill', '使用中'));
-    }
     vTop.appendChild(vRight);
     viewer.appendChild(vTop);
 
-    // 2. Center Photo Stage (tap to hide/show chrome, swipe left/right to navigate)
+    // 2. Center Photo Stage
     const stage = makeEl(doc, 'div', 'st-cp-ph-viewer__stage');
     let touchStartX = 0;
     let touchStartY = 0;
@@ -1254,169 +2090,46 @@ export function createPhotosSubApp(host = {}) {
         return;
       }
       local.chromeHidden = !local.chromeHidden;
-      rerender();
+      toggleClass(viewer, 'is-immersive', local.chromeHidden);
     });
 
-    if (currentIndex > 0) {
-      const prevBtn = makeEl(doc, 'button', 'st-cp-ph-viewer__arrow is-prev');
-      prevBtn.type = 'button';
-      prevBtn.setAttribute('aria-label', '上一张');
-      prevBtn.appendChild(createSvgIcon(doc, 'back', 18, 2.2));
-      prevBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        goOffset(-1);
-      });
-      stage.appendChild(prevBtn);
-    }
+    const prevBtn = makeEl(doc, 'button', 'st-cp-ph-viewer__arrow is-prev');
+    prevBtn.type = 'button';
+    prevBtn.setAttribute('aria-label', '上一张');
+    prevBtn.appendChild(createSvgIcon(doc, 'back', 18, 2.2));
+    prevBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      goOffset(-1);
+    });
 
-    const safeUrl = safePhotoUrl(detail.displayUrl);
-    if (safeUrl) {
-      const img = doc.createElement('img');
-      img.className = 'st-cp-ph-viewer__img';
-      img.src = safeUrl;
-      img.alt = detail.title || detail.caption || '高清照片';
-      stage.appendChild(img);
-    }
+    const stageImg = doc.createElement('img');
+    stageImg.className = 'st-cp-ph-viewer__img';
+    stageImg.decoding = 'async';
+    stageImg.setAttribute('decoding', 'async');
 
-    if (currentIndex < viewerList.length - 1) {
-      const nextBtn = makeEl(doc, 'button', 'st-cp-ph-viewer__arrow is-next');
-      nextBtn.type = 'button';
-      nextBtn.setAttribute('aria-label', '下一张');
-      nextBtn.appendChild(createSvgIcon(doc, 'forward', 18, 2.2));
-      nextBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        goOffset(1);
-      });
-      stage.appendChild(nextBtn);
-    }
+    const nextBtn = makeEl(doc, 'button', 'st-cp-ph-viewer__arrow is-next');
+    nextBtn.type = 'button';
+    nextBtn.setAttribute('aria-label', '下一张');
+    nextBtn.appendChild(createSvgIcon(doc, 'forward', 18, 2.2));
+    nextBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      goOffset(1);
+    });
+
     viewer.appendChild(stage);
 
-    // 3. Bottom Chrome: Interactive Apple Filmstrip Scrubber + 4-Icon Toolbar
+    // 3. Bottom Chrome: Windowed Filmstrip + Share Slot + 4-Icon Toolbar
     const bottomChrome = makeEl(doc, 'div', 'st-cp-ph-viewer__bottom');
-
-    if (viewerList.length > 1) {
-      const strip = makeEl(doc, 'div', 'st-cp-ph-filmstrip');
-      for (const item of viewerList) {
-        const isCur = item.id === detail.id;
-        const thumb = makeEl(doc, 'button', `st-cp-ph-filmstrip__item${isCur ? ' is-current' : ''}`);
-        thumb.type = 'button';
-        thumb.setAttribute('aria-label', item.title || '切换照片');
-        const u = safePhotoUrl(item.displayUrl);
-        if (u) {
-          const tImg = doc.createElement('img');
-          tImg.src = u;
-          tImg.alt = '';
-          tImg.loading = 'lazy';
-          thumb.appendChild(tImg);
-        }
-        thumb.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (!isCur) {
-            local.detailId = item.id;
-            local.shareMenuOpen = false;
-            rerender();
-          }
-        });
-        strip.appendChild(thumb);
-      }
-      bottomChrome.appendChild(strip);
-    }
-
-    if (local.shareMenuOpen) {
-      const shareMenu = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--share');
-
-      const cleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
-      cleanBtn.type = 'button';
-      cleanBtn.setAttribute('data-ph-action', 'export-clean-image');
-      const cleanTextWrap = makeEl(doc, 'span', 'st-cp-ph-popmenu__textwrap');
-      cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出无元数据净图'));
-      cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '清除 NAI 提示词与隐写信息'));
-      cleanBtn.appendChild(cleanTextWrap);
-      cleanBtn.appendChild(createSvgIcon(doc, 'shield', 16, 2));
-      cleanBtn.addEventListener('click', () => {
-        local.shareMenuOpen = false;
-        rerender();
-        exportCleanPhoto(detail, srcLabel);
-      });
-      shareMenu.appendChild(cleanBtn);
-
-      const origBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
-      origBtn.type = 'button';
-      origBtn.setAttribute('data-ph-action', 'export-original-image');
-      origBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出原图（保留原始文件）'));
-      origBtn.appendChild(createSvgIcon(doc, 'download', 15, 2));
-      origBtn.addEventListener('click', () => {
-        local.shareMenuOpen = false;
-        rerender();
-        exportOriginalPhoto(detail, srcLabel);
-      });
-      shareMenu.appendChild(origBtn);
-
-      const negPromptText = String(detail.negative || detail.rawNegative || '').trim();
-      const canReapplyFromMenu = !detail.isActive && !detail.isUploaded;
-      if (detail.prompt || detail.nl || negPromptText || canReapplyFromMenu) {
-        shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
-      }
-
-      if (detail.prompt) {
-        const b1 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
-        b1.type = 'button';
-        b1.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制正向生图 Tag'));
-        b1.appendChild(createSvgIcon(doc, 'copy', 14, 2));
-        b1.addEventListener('click', () => {
-          local.shareMenuOpen = false;
-          copyText(detail.prompt, '正向 Prompt');
-          rerender();
-        });
-        shareMenu.appendChild(b1);
-      }
-      if (detail.nl) {
-        const b2 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
-        b2.type = 'button';
-        b2.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制自然语言 NL'));
-        b2.appendChild(createSvgIcon(doc, 'copy', 14, 2));
-        b2.addEventListener('click', () => {
-          local.shareMenuOpen = false;
-          copyText(detail.nl, '自然语言描述');
-          rerender();
-        });
-        shareMenu.appendChild(b2);
-      }
-      if (negPromptText) {
-        const bNeg = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
-        bNeg.type = 'button';
-        bNeg.setAttribute('data-ph-action', 'copy-negative-prompt');
-        bNeg.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '复制负面生图词'));
-        bNeg.appendChild(createSvgIcon(doc, 'copy', 14, 2));
-        bNeg.addEventListener('click', () => {
-          local.shareMenuOpen = false;
-          copyText(negPromptText, '负面 Prompt');
-          rerender();
-        });
-        shareMenu.appendChild(bNeg);
-      }
-      if (canReapplyFromMenu) {
-        const b3 = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
-        b3.type = 'button';
-        b3.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '重新应用到原头像 / 动态位置'));
-        b3.appendChild(createSvgIcon(doc, 'check', 14, 2.2));
-        b3.addEventListener('click', () => {
-          local.shareMenuOpen = false;
-          emit('onReapplyPhoto', { photoId: detail.id });
-          rerender();
-        });
-        shareMenu.appendChild(b3);
-      }
-      bottomChrome.appendChild(shareMenu);
-    }
+    const filmstripSlot = makeEl(doc, 'div', 'st-cp-ph-slot is-filmstrip');
+    const shareSlot = makeEl(doc, 'div', 'st-cp-ph-slot is-sharemenu');
+    bottomChrome.appendChild(filmstripSlot);
+    bottomChrome.appendChild(shareSlot);
 
     const toolbar = makeEl(doc, 'div', 'st-cp-ph-toolbar');
 
-    // Icon 1: Export / Copy Popover Menu
-    const shareBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn' + (local.shareMenuOpen ? ' is-active' : ''));
+    const shareBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn');
     shareBtn.type = 'button';
     shareBtn.setAttribute('aria-label', '导出或复制');
-    shareBtn.setAttribute('aria-expanded', String(local.shareMenuOpen));
     shareBtn.setAttribute('data-ph-action', 'share-copy');
     shareBtn.appendChild(createSvgIcon(doc, 'share', 20, 1.9));
     shareBtn.addEventListener('click', () => {
@@ -1426,33 +2139,18 @@ export function createPhotosSubApp(host = {}) {
     });
     toolbar.appendChild(shareBtn);
 
-    // Icon 2: Favorite Heart
-    const favBtn = makeEl(
-      doc,
-      'button',
-      `st-cp-ph-toolbar__btn${detail.isFavorite ? ' is-fav' : ''}`
-    );
+    const favBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn');
     favBtn.type = 'button';
-    favBtn.setAttribute('aria-label', detail.isFavorite ? '取消个人收藏' : '加入个人收藏');
-    favBtn.setAttribute('aria-pressed', String(detail.isFavorite));
     favBtn.setAttribute('data-ph-action', 'toggle-favorite');
-    favBtn.appendChild(createSvgIcon(doc, detail.isFavorite ? 'heartFill' : 'heart', 20, 1.9));
-    favBtn.addEventListener('click', () => toggleFavoriteIds([detail.id]));
+    favBtn.addEventListener('click', () => {
+      if (viewerDom?.currentDetailId) toggleFavoriteIds([viewerDom.currentDetailId]);
+    });
     toolbar.appendChild(favBtn);
 
-    // Icon 3: Info (ⓘ EXIF & Prompt Sheet)
-    const infoBtn = makeEl(
-      doc,
-      'button',
-      `st-cp-ph-toolbar__btn${local.infoOpen ? ' is-active' : ''}`
-    );
+    const infoBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn');
     infoBtn.type = 'button';
     infoBtn.setAttribute('aria-label', '查看照片 EXIF 与生图信息');
     infoBtn.setAttribute('data-ph-action', 'toggle-info');
-    infoBtn.appendChild(createSvgIcon(doc, 'info', 20, 1.9));
-    if (detail.prompt || detail.nl || detail.negative || detail.rawNegative) {
-      infoBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-toolbar__sparkle'));
-    }
     infoBtn.addEventListener('click', () => {
       local.infoOpen = !local.infoOpen;
       local.shareMenuOpen = false;
@@ -1460,356 +2158,314 @@ export function createPhotosSubApp(host = {}) {
     });
     toolbar.appendChild(infoBtn);
 
-    // Icon 4: Trash
     const trashBtn = makeEl(doc, 'button', 'st-cp-ph-toolbar__btn is-danger');
     trashBtn.type = 'button';
     trashBtn.setAttribute('aria-label', '删除照片');
     trashBtn.setAttribute('data-ph-action', 'delete-single');
     trashBtn.appendChild(createSvgIcon(doc, 'trash', 20, 1.9));
     trashBtn.addEventListener('click', () => {
-      requestDeleteConfirmation([detail.id], enriched);
+      if (viewerDom?.currentDetailId) {
+        requestDeleteConfirmation([viewerDom.currentDetailId], lastComputedModel?.enriched || []);
+      }
     });
     toolbar.appendChild(trashBtn);
 
     bottomChrome.appendChild(toolbar);
     viewer.appendChild(bottomChrome);
 
-    // 4. Apple Photos ⓘ Info Bottom Sheet
-    if (local.infoOpen) {
-      const backdrop = makeEl(doc, 'div', 'st-cp-ph-sheet-mask');
-      backdrop.addEventListener('click', () => {
-        local.infoOpen = false;
-        rerender();
-      });
+    const infoSlot = makeEl(doc, 'div', 'st-cp-ph-slot is-infosheet');
+    viewer.appendChild(infoSlot);
 
-      const sheet = makeEl(doc, 'div', 'st-cp-ph-infosheet');
-      sheet.addEventListener('click', (e) => e.stopPropagation());
-      sheet.appendChild(makeEl(doc, 'div', 'st-cp-ph-infosheet__grabber'));
+    viewerDom = {
+      doc,
+      el: viewer,
+      titleEl,
+      subtitleEl,
+      vRight,
+      stage,
+      prevBtn,
+      stageImg,
+      nextBtn,
+      filmstripSlot,
+      filmstripEl: null,
+      filmstripMap: new Map(), // id -> { btn, img, origUrl }
+      filmstripWindowKey: '',
+      shareSlot,
+      shareBtn,
+      favBtn,
+      infoBtn,
+      infoSlot,
+      currentDetailId: '',
+      currentIndex: 0,
+      viewerList: [],
+      topRightSig: '',
+      stageUrl: '',
+      favState: null,
+      infoBtnSig: '',
+      shareSig: '',
+      infoSig: '',
+    };
+    return viewerDom;
+  }
 
-      const sHead = makeEl(doc, 'div', 'st-cp-ph-infosheet__head');
-      sHead.appendChild(makeEl(doc, 'span', 'st-cp-ph-infosheet__heading', '照片信息'));
-      const sDone = makeEl(doc, 'button', 'st-cp-ph-infosheet__done', '完成');
-      sDone.type = 'button';
-      sDone.addEventListener('click', () => {
-        local.infoOpen = false;
-        rerender();
-      });
-      sHead.appendChild(sDone);
-      sheet.appendChild(sHead);
-
-      const sBody = makeEl(doc, 'div', 'st-cp-ph-infosheet__body');
-
-      if (detail.caption) {
-        const capBox = makeEl(doc, 'div', 'st-cp-ph-exif-caption', detail.caption);
-        sBody.appendChild(capBox);
+  function syncWindowedFilmstrip(doc, vd, detail, viewerList, currentIndex) {
+    if (viewerList.length <= 1) {
+      if (vd.filmstripWindowKey !== 'empty') {
+        vd.filmstripSlot.replaceChildren();
+        vd.filmstripEl = null;
+        vd.filmstripMap.clear();
+        vd.filmstripWindowKey = 'empty';
       }
+      return;
+    }
 
-      // Apple Camera EXIF Metadata Card
-      const exif = makeEl(doc, 'div', 'st-cp-ph-exif');
-      const exifHead = makeEl(doc, 'div', 'st-cp-ph-exif__top');
-      const lensLeft = makeEl(doc, 'div', 'st-cp-ph-exif__lens');
-      const cameraHeading = detail.isUploaded
-        ? (detail.backend ? `本地导入 · ${detail.backend}` : '本地导入原图')
-        : (detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio');
-      lensLeft.appendChild(
-        makeEl(doc, 'div', 'st-cp-ph-exif__camera', cameraHeading)
-      );
-      lensLeft.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'st-cp-ph-exif__sub',
-          detail.artistName ? `画师串 — ${detail.artistName}` : `${srcLabel}${detail.title ? ` · ${detail.title}` : ''}`
-        )
-      );
-      exifHead.appendChild(lensLeft);
-      exifHead.appendChild(
-        makeEl(doc, 'span', 'st-cp-ph-exif__fmt', (detail.format || (detail.isUploaded ? 'png' : 'webp')).toUpperCase())
-      );
-      exif.appendChild(exifHead);
+    const maxWindow = FILMSTRIP_HALF_WINDOW * 2 + 1;
+    let start = 0;
+    let end = viewerList.length;
+    if (viewerList.length > maxWindow) {
+      start = Math.max(0, Math.min(currentIndex - FILMSTRIP_HALF_WINDOW, viewerList.length - maxWindow));
+      end = start + maxWindow;
+    }
+    const windowSlice = viewerList.slice(start, end);
+    const windowKey = windowSlice.map((x) => `${x.id}:${resolveBestThumbUrl(x)}`).join('|');
 
-      const specStrip = makeEl(doc, 'div', 'st-cp-ph-exif__specs');
-      const specs = [
-        SIZE_LABELS[detail.size] || (detail.isUploaded ? '原始画幅' : '1:1 正方形'),
-        detail.byteSize > 0 ? formatBytesMB(detail.byteSize) : '',
-        detail.seed !== null && detail.seed !== undefined ? `Seed ${detail.seed}` : '',
-        timeStr || '',
-      ].filter(Boolean);
-      for (const sp of specs) {
-        specStrip.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__specitem', sp));
+    if (!vd.filmstripEl) {
+      vd.filmstripEl = makeEl(doc, 'div', 'st-cp-ph-filmstrip');
+      vd.filmstripSlot.replaceChildren(vd.filmstripEl);
+    }
+
+    if (windowKey !== vd.filmstripWindowKey) {
+      const nextMap = new Map();
+      const children = [];
+      for (const item of windowSlice) {
+        let entry = vd.filmstripMap.get(item.id);
+        const thumbUrl = resolveSafeThumbUrl(item);
+        if (!entry) {
+          const btn = makeEl(doc, 'button', 'st-cp-ph-filmstrip__item');
+          btn.type = 'button';
+          btn.setAttribute('aria-label', item.title || '切换照片');
+          let tImg = null;
+          if (thumbUrl) {
+            tImg = doc.createElement('img');
+            tImg.src = thumbUrl;
+            tImg.alt = '';
+            tImg.loading = 'lazy';
+            tImg.decoding = 'async';
+            tImg.setAttribute('decoding', 'async');
+            btn.appendChild(tImg);
+          }
+          const targetId = item.id;
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (local.detailId !== targetId) {
+              local.detailId = targetId;
+              local.shareMenuOpen = false;
+              rerender();
+            }
+          });
+          entry = { btn, img: tImg, origUrl: item.displayUrl, shownUrl: thumbUrl };
+          if (shouldLazyBackfillThumb(item)) enqueueRuntimeThumbForUrl(item.displayUrl);
+        } else if (thumbUrl && entry.shownUrl !== thumbUrl && entry.img) {
+          entry.img.src = thumbUrl;
+          entry.shownUrl = thumbUrl;
+        }
+        nextMap.set(item.id, entry);
+        children.push(entry.btn);
       }
-      exif.appendChild(specStrip);
+      vd.filmstripMap = nextMap;
+      vd.filmstripEl.replaceChildren(...children);
+      vd.filmstripWindowKey = windowKey;
+    }
 
-      const usageFoot = makeEl(doc, 'div', 'st-cp-ph-exif__usage');
+    for (const [id, entry] of vd.filmstripMap.entries()) {
+      toggleClass(entry.btn, 'is-current', id === detail.id);
+    }
+  }
+
+  function syncViewerLayer(doc, model, currentGridItems) {
+    if (!local.detailId) {
+      const viewerKids = slots.viewer.childNodes || slots.viewer.children || [];
+      if (viewerKids.length > 0) {
+        slots.viewer.replaceChildren();
+      }
+      if (viewerDom) {
+        viewerDom.currentDetailId = '';
+        viewerDom.shareSig = '';
+        viewerDom.infoSig = '';
+      }
+      return null;
+    }
+
+    const detail = model.byId.get(local.detailId);
+    if (!detail) {
+      const viewerKids = slots.viewer.childNodes || slots.viewer.children || [];
+      if (viewerKids.length > 0) slots.viewer.replaceChildren();
+      return null;
+    }
+
+    const scopedIds = Array.isArray(local._activeViewerIds) && local._activeViewerIds.length > 0
+      ? local._activeViewerIds
+      : currentGridItems.map((x) => x.id);
+    const viewerList = scopedIds.map((id) => model.byId.get(id)).filter(Boolean);
+    const finalList = viewerList.some((x) => x.id === detail.id) ? viewerList : [detail];
+    const currentIndex = Math.max(0, finalList.findIndex((x) => x.id === detail.id));
+
+    const vd = ensureViewerSkeleton(doc);
+    if (vd.el.parentNode !== slots.viewer) {
+      slots.viewer.replaceChildren(vd.el);
+    }
+
+    vd.currentDetailId = detail.id;
+    vd.currentIndex = currentIndex;
+    vd.viewerList = finalList;
+    toggleClass(vd.el, 'is-immersive', Boolean(local.chromeHidden));
+
+    const srcLabel = SOURCE_APP_LABELS[detail.sourceApp]
+      || detail.sourceApp
+      || (detail.kind === 'avatar' ? '头像工坊' : (detail.isUploaded ? '本地导入' : '照片'));
+    const timeStr = formatFullDateTime(detail.createdAt);
+
+    vd.titleEl.textContent = detail.title ? `${detail.title}` : srcLabel;
+    vd.subtitleEl.textContent = [detail.title ? srcLabel : '', timeStr].filter(Boolean).join(' · ') || '刚刚';
+
+    // Top-right status / quick action pill
+    const topRightSig = `${detail.id}|${detail.isUploaded ? 1 : 0}|${detail.isActive ? 1 : 0}|${local.exportingClean ? 1 : 0}`;
+    if (topRightSig !== vd.topRightSig) {
+      vd.vRight.replaceChildren();
       if (detail.isUploaded) {
-        usageFoot.appendChild(
-          makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持无元数据净图导出')
-        );
-      } else if (detail.isActive) {
-        const whereText = detail.usageLabels.length > 0 ? detail.usageLabels.join('、') : srcLabel;
-        usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill is-active', `当前使用于：${whereText}`));
-      } else {
-        usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill is-unused', '未引用历史备选'));
-      }
-      if (detail.isInherited) {
-        usageFoot.appendChild(makeEl(doc, 'span', 'st-cp-ph-exif__pill', '父分支继承'));
-      }
-      exif.appendChild(usageFoot);
-      sBody.appendChild(exif);
-
-      // Multi-character slots if recorded
-      if (Array.isArray(detail.characters) && detail.characters.length > 0) {
-        const charBox = makeEl(doc, 'div', 'st-cp-ph-promptcard');
-        const chHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
-        chHead.appendChild(makeEl(doc, 'span', '', `角色分栏 (${detail.characters.length})`));
-        charBox.appendChild(chHead);
-        for (const ch of detail.characters) {
-          if (!ch.name && !ch.tag && !ch.nl) continue;
-          const line = makeEl(
-            doc,
-            'div',
-            'st-cp-ph-promptcard__nl',
-            `${ch.name ? `${ch.name}：` : ''}${ch.tag || ch.nl}`
-          );
-          charBox.appendChild(line);
-        }
-        sBody.appendChild(charBox);
-      }
-
-      // Prompt / NL Inspector Card
-      if (detail.prompt || detail.nl) {
-        const pCard = makeEl(doc, 'div', 'st-cp-ph-promptcard');
-        const pHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
-        pHead.appendChild(makeEl(doc, 'span', '', '生图 Prompt 词串'));
-        const copyBtn = makeEl(doc, 'button', 'st-cp-ph-copybtn');
-        copyBtn.type = 'button';
-        copyBtn.appendChild(createSvgIcon(doc, 'copy', 12, 2));
-        copyBtn.appendChild(makeEl(doc, 'span', '', '复制'));
-        copyBtn.addEventListener('click', () => copyText(detail.prompt || detail.nl, 'Prompt'));
-        pHead.appendChild(copyBtn);
-        pCard.appendChild(pHead);
-        if (detail.prompt) {
-          pCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__code', detail.prompt));
-        }
-        if (detail.nl) {
-          pCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `NL: ${detail.nl}`));
-        }
-        sBody.appendChild(pCard);
-      }
-
-      // Negative Prompt Inspector Card
-      const fullNegText = String(detail.negative || detail.rawNegative || '').trim();
-      const rawNegText = String(detail.rawNegative || '').trim();
-      if (fullNegText) {
-        const nCard = makeEl(doc, 'div', 'st-cp-ph-promptcard');
-        const nHead = makeEl(doc, 'div', 'st-cp-ph-promptcard__head');
-        nHead.appendChild(makeEl(doc, 'span', '', '负面提示词 (Negative)'));
-        const copyNegBtn = makeEl(doc, 'button', 'st-cp-ph-copybtn');
-        copyNegBtn.type = 'button';
-        copyNegBtn.setAttribute('data-ph-action', 'copy-info-negative');
-        copyNegBtn.appendChild(createSvgIcon(doc, 'copy', 12, 2));
-        copyNegBtn.appendChild(makeEl(doc, 'span', '', '复制'));
-        copyNegBtn.addEventListener('click', () => copyText(fullNegText, '负面 Prompt'));
-        nHead.appendChild(copyNegBtn);
-        nCard.appendChild(nHead);
-        nCard.appendChild(makeEl(doc, 'div', 'st-cp-ph-promptcard__code', fullNegText));
-        if (rawNegText && rawNegText !== fullNegText) {
-          nCard.appendChild(
-            makeEl(doc, 'div', 'st-cp-ph-promptcard__nl', `场景补充负面: ${rawNegText}`)
-          );
-        }
-        sBody.appendChild(nCard);
-      }
-
-      sheet.appendChild(sBody);
-
-      if (detail.isUploaded) {
-        const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
-        const cleanRowBtn = makeEl(
-          doc,
-          'button',
-          'st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn'
-        );
-        cleanRowBtn.type = 'button';
-        cleanRowBtn.disabled = Boolean(local.exportingClean);
-        cleanRowBtn.setAttribute('data-ph-action', 'info-export-clean');
-        cleanRowBtn.appendChild(createSvgIcon(doc, 'shield', 15, 2.1));
-        cleanRowBtn.appendChild(
-          makeEl(
-            doc,
-            'span',
-            '',
-            local.exportingClean ? '导出中…' : '导出无元数据净图（清除 NAI 提示词与隐写）'
-          )
-        );
-        cleanRowBtn.addEventListener('click', () => {
+        const cleanPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
+        cleanPill.type = 'button';
+        cleanPill.disabled = Boolean(local.exportingClean);
+        cleanPill.title = '导出清除全部元数据与 NAI 隐写的干净 PNG';
+        cleanPill.setAttribute('title', '导出清除全部元数据与 NAI 隐写的干净 PNG');
+        cleanPill.setAttribute('data-ph-action', 'quick-export-clean');
+        cleanPill.appendChild(createSvgIcon(doc, 'shield', 13, 2.1));
+        cleanPill.appendChild(makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '导出净图'));
+        cleanPill.addEventListener('click', () => {
           exportCleanPhoto(detail, srcLabel);
         });
-        sFoot.appendChild(cleanRowBtn);
-        sheet.appendChild(sFoot);
+        vd.vRight.appendChild(cleanPill);
       } else if (!detail.isActive) {
-        const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
-        const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
-        reapplyRowBtn.type = 'button';
-        reapplyRowBtn.addEventListener('click', () => {
-          local.infoOpen = false;
+        const applyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill', '设为当前使用');
+        applyPill.type = 'button';
+        applyPill.setAttribute('data-ph-action', 'reapply-photo');
+        applyPill.addEventListener('click', () => {
           emit('onReapplyPhoto', { photoId: detail.id });
-          rerender();
         });
-        sFoot.appendChild(reapplyRowBtn);
-        sheet.appendChild(sFoot);
+        vd.vRight.appendChild(applyPill);
+      } else {
+        vd.vRight.appendChild(makeEl(doc, 'span', 'st-cp-ph-viewer__activepill', '使用中'));
       }
-
-      backdrop.appendChild(sheet);
-      viewer.appendChild(backdrop);
+      vd.topRightSig = topRightSig;
     }
 
-    return viewer;
-  }
-
-  function buildDeleteActionSheet(doc) {
-    if (!local.confirmDelete) return null;
-    const mask = makeEl(doc, 'div', 'st-cp-ph-actionsheet-mask');
-    mask.addEventListener('click', () => {
-      local.confirmDelete = null;
-      rerender();
-    });
-
-    const sheet = makeEl(doc, 'div', 'st-cp-ph-actionsheet');
-    sheet.addEventListener('click', (e) => e.stopPropagation());
-
-    const group = makeEl(doc, 'div', 'st-cp-ph-actionsheet__group');
-    group.appendChild(makeEl(doc, 'div', 'st-cp-ph-actionsheet__msg', local.confirmDelete.title));
-
-    if (local.confirmDelete.hasInheritedInBatch) {
-      const inhOpt = makeEl(doc, 'button', 'st-cp-ph-actionsheet__opt');
-      inhOpt.type = 'button';
-      inhOpt.appendChild(
-        makeEl(
-          doc,
-          'span',
-          '',
-          local.deleteInheritedDisk ? '✓ 同时物理删除父分支共享文件' : '保护父分支共享文件（仅移出本分支）'
-        )
+    // Center Stage (ALWAYS full original `detail.displayUrl`!)
+    const safeOrigUrl = safePhotoUrl(detail.displayUrl);
+    const hasPrev = currentIndex > 0;
+    const hasNext = currentIndex < finalList.length - 1;
+    if (hasPrev && vd.prevBtn.parentNode !== vd.stage) {
+      vd.stage.replaceChildren(
+        vd.prevBtn,
+        ...(safeOrigUrl ? [vd.stageImg] : []),
+        ...(hasNext ? [vd.nextBtn] : [])
       );
-      inhOpt.addEventListener('click', () => {
-        local.deleteInheritedDisk = !local.deleteInheritedDisk;
-        rerender();
-      });
-      group.appendChild(inhOpt);
+    } else {
+      const stageNodes = [];
+      if (hasPrev) stageNodes.push(vd.prevBtn);
+      if (safeOrigUrl) stageNodes.push(vd.stageImg);
+      if (hasNext) stageNodes.push(vd.nextBtn);
+      const curNodes = vd.stage.childNodes || vd.stage.children || [];
+      let sameChildren = curNodes.length === stageNodes.length;
+      if (sameChildren) {
+        for (let i = 0; i < stageNodes.length; i += 1) {
+          if (curNodes[i] !== stageNodes[i]) {
+            sameChildren = false;
+            break;
+          }
+        }
+      }
+      if (!sameChildren) {
+        vd.stage.replaceChildren(...stageNodes);
+      }
+    }
+    if (safeOrigUrl && vd.stageUrl !== safeOrigUrl) {
+      vd.stageImg.src = safeOrigUrl;
+      vd.stageUrl = safeOrigUrl;
+    }
+    vd.stageImg.alt = detail.title || detail.caption || '高清照片';
+
+    // Windowed Filmstrip
+    syncWindowedFilmstrip(doc, vd, detail, finalList, currentIndex);
+
+    // Share popover menu
+    toggleClass(vd.shareBtn, 'is-active', Boolean(local.shareMenuOpen));
+    vd.shareBtn.setAttribute('aria-expanded', String(Boolean(local.shareMenuOpen)));
+    const shareSig = local.shareMenuOpen
+      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isUploaded ? 1 : 0}`
+      : 'closed';
+    if (shareSig !== vd.shareSig) {
+      vd.shareSlot.replaceChildren();
+      if (local.shareMenuOpen) {
+        vd.shareSlot.appendChild(buildShareMenuDom(doc, detail, srcLabel));
+      }
+      vd.shareSig = shareSig;
     }
 
-    const delBtn = makeEl(doc, 'button', 'st-cp-ph-actionsheet__del', local.confirmDelete.buttonText);
-    delBtn.type = 'button';
-    delBtn.setAttribute('data-ph-action', 'confirm-delete');
-    delBtn.addEventListener('click', executeConfirmedDelete);
-    group.appendChild(delBtn);
-    sheet.appendChild(group);
+    // Toolbar Favorite & Info buttons
+    if (vd.favState !== detail.isFavorite) {
+      vd.favBtn.className = `st-cp-ph-toolbar__btn${detail.isFavorite ? ' is-fav' : ''}`;
+      vd.favBtn.setAttribute('aria-label', detail.isFavorite ? '取消个人收藏' : '加入个人收藏');
+      vd.favBtn.setAttribute('aria-pressed', String(detail.isFavorite));
+      vd.favBtn.replaceChildren(createSvgIcon(doc, detail.isFavorite ? 'heartFill' : 'heart', 20, 1.9));
+      vd.favState = detail.isFavorite;
+    }
 
-    const cancelBtn = makeEl(doc, 'button', 'st-cp-ph-actionsheet__cancel', '取消');
-    cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', () => {
-      local.confirmDelete = null;
-      rerender();
-    });
-    sheet.appendChild(cancelBtn);
+    const hasPromptMeta = Boolean(detail.prompt || detail.nl || detail.negative || detail.rawNegative);
+    const infoBtnSig = `${local.infoOpen ? 1 : 0}:${hasPromptMeta ? 1 : 0}`;
+    if (infoBtnSig !== vd.infoBtnSig) {
+      vd.infoBtn.className = `st-cp-ph-toolbar__btn${local.infoOpen ? ' is-active' : ''}`;
+      vd.infoBtn.replaceChildren(createSvgIcon(doc, 'info', 20, 1.9));
+      if (hasPromptMeta) {
+        vd.infoBtn.appendChild(makeEl(doc, 'span', 'st-cp-ph-toolbar__sparkle'));
+      }
+      vd.infoBtnSig = infoBtnSig;
+    }
 
-    mask.appendChild(sheet);
-    return mask;
+    // Apple Photos ⓘ EXIF Info Bottom Sheet
+    const infoSig = local.infoOpen
+      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isInherited ? 1 : 0}:${local.exportingClean ? 1 : 0}:${detail.usageLabels.join(',')}`
+      : 'closed';
+    if (infoSig !== vd.infoSig) {
+      vd.infoSlot.replaceChildren();
+      if (local.infoOpen) {
+        vd.infoSlot.appendChild(buildInfoSheetDom(doc, detail, srcLabel, timeStr));
+      }
+      vd.infoSig = infoSig;
+    }
+
+    return vd.el;
   }
 
-  function paintInto(container, vm, callbacks) {
-    const doc = getDoc();
-    if (!doc || !container) return;
+  /* ------------------------------------------------------------------------ *
+   * Independent Chrome Layers (Nav / `•••` Popover / Scope Pill / Bottom Bar / Action Sheet)
+   * ------------------------------------------------------------------------ */
+  function syncNavLayer(doc, model) {
+    const activeAlbum = model.activeAlbum;
+    const showingGridView = model.showingGridView;
+    const currentGridItems = model.currentGridItems;
+    const navSig = [
+      local.mainTab,
+      activeAlbum ? `${activeAlbum.id}:${activeAlbum.title}` : '',
+      showingGridView ? 1 : 0,
+      currentGridItems.length > 0 ? 1 : 0,
+      local.selectMode ? 1 : 0,
+      local.moreMenuOpen ? 1 : 0,
+      local.uploading ? 1 : 0,
+    ].join('|');
 
-    const prevScroll = container.querySelector?.('.st-cp-ph-scroll');
-    if (local.resetScrollOnNextPaint) {
-      local.lastScrollTop = 0;
-      local.resetScrollOnNextPaint = false;
-    } else if (prevScroll) {
-      local.lastScrollTop = prevScroll.scrollTop;
-    }
+    if (navSig === lastNavSig) return;
+    lastNavSig = navSig;
 
-    const chatState = vm?.chatState || {};
-    const chatKey = String(vm?.chatKey || '');
-    if (chatKey && local.lastChatKey && local.lastChatKey !== chatKey) {
-      local.optimisticFavs.clear();
-      local.selectedIds.clear();
-      local.selectMode = false;
-      local.detailId = '';
-      local.pendingOpenDetailId = '';
-      local.prevDetailId = '';
-      local.infoOpen = false;
-      local.chromeHidden = false;
-      local.shareMenuOpen = false;
-      local.confirmDelete = null;
-      local.openAlbumId = '';
-      local.moreMenuOpen = false;
-      local.lastScrollTop = 0;
-    }
-    if (chatKey) local.lastChatKey = chatKey;
-    const photosState = normalizePhotosState(chatState.apps?.photos);
-    const allItems = photosState.items;
-    const { urlSet, usageMap } = collectReferencedImageUrls(chatState);
-
-    // Reconcile optimistic favorites with latest persisted state
-    for (const item of allItems) {
-      if (local.optimisticFavs.has(item.id) && Boolean(item.favorite) === local.optimisticFavs.get(item.id)) {
-        local.optimisticFavs.delete(item.id);
-      }
-    }
-
-    const enriched = allItems.map((item) => {
-      const displayUrl = toDisplayImageUrl(item.url);
-      const isActive = Boolean(displayUrl && urlSet.has(displayUrl));
-      const isUploaded = item.sourceApp === 'upload' || item.kind === 'upload';
-      const isInherited = Boolean(item.originChatKey && chatKey && item.originChatKey !== chatKey);
-      const isFavorite = local.optimisticFavs.has(item.id)
-        ? Boolean(local.optimisticFavs.get(item.id))
-        : Boolean(item.favorite);
-      const usageLabels = humanizeUsageLabels(displayUrl ? usageMap.get(displayUrl) : []);
-      return { ...item, displayUrl, isActive, isUploaded, isInherited, isFavorite, usageLabels };
-    });
-
-    const totalBytes = enriched.reduce((sum, it) => sum + (Number(it.byteSize) || 0), 0);
-    const unreferencedItems = enriched.filter((it) => !it.isActive && !it.isUploaded);
-    const uploadedItems = enriched.filter((it) => it.isUploaded);
-    const inheritedItems = enriched.filter((it) => it.isInherited);
-    const albums = getAlbumDescriptors(enriched, unreferencedItems, inheritedItems);
-
-    const validIdSet = new Set(enriched.map((x) => x.id));
-    for (const sid of [...local.selectedIds]) {
-      if (!validIdSet.has(sid)) local.selectedIds.delete(sid);
-    }
-    if (local.pendingOpenDetailId && validIdSet.has(local.pendingOpenDetailId)) {
-      local.detailId = local.pendingOpenDetailId;
-      local.pendingOpenDetailId = '';
-      local.chromeHidden = false;
-      local.infoOpen = false;
-      local.shareMenuOpen = false;
-    }
-    if (local.detailId && !validIdSet.has(local.detailId)) {
-      if (local.pendingOpenDetailId !== local.detailId) {
-        local.detailId = '';
-        local.infoOpen = false;
-        local.chromeHidden = false;
-      }
-    }
-
-    const activeAlbum = local.mainTab === 'albums' && local.openAlbumId
-      ? (albums.find((a) => a.id === local.openAlbumId) || null)
-      : null;
-    if (local.mainTab === 'albums' && local.openAlbumId && !activeAlbum) {
-      local.openAlbumId = '';
-    }
-
-    const showingGridView = local.mainTab === 'library' || Boolean(activeAlbum);
-    const currentGridItems = activeAlbum ? activeAlbum.items : enriched;
-
-    container.replaceChildren();
-    container.className = `st-cp-app st-cp-ph${showingGridView ? ' is-grid-view' : ' is-albums-view'}`;
-
-    // 1. Top Translucent iOS Navigation Bar
     const nav = makeEl(doc, 'header', 'st-cp-ph-nav');
     const navLeft = makeEl(doc, 'div', 'st-cp-ph-nav__left');
     if (activeAlbum) {
@@ -1822,6 +2478,7 @@ export function createPhotosSubApp(host = {}) {
         local.selectMode = false;
         local.selectedIds.clear();
         local.moreMenuOpen = false;
+        local.resetScrollOnNextPaint = true;
         local.lastScrollTop = 0;
         rerender();
       });
@@ -1843,11 +2500,7 @@ export function createPhotosSubApp(host = {}) {
 
     const navRight = makeEl(doc, 'div', 'st-cp-ph-nav__right');
     if (!local.selectMode) {
-      const uploadPill = makeEl(
-        doc,
-        'button',
-        'st-cp-ph-pillbtn st-cp-ph-pillbtn--upload'
-      );
+      const uploadPill = makeEl(doc, 'button', 'st-cp-ph-pillbtn st-cp-ph-pillbtn--upload');
       uploadPill.type = 'button';
       uploadPill.disabled = Boolean(local.uploading);
       uploadPill.title = '导入本地 PNG / 照片（支持解析 NAI 提示词与无元数据净图导出）';
@@ -1907,88 +2560,401 @@ export function createPhotosSubApp(host = {}) {
     closeBtn.addEventListener('click', () => emit('onToggleOpen', false));
     navRight.appendChild(closeBtn);
     nav.appendChild(navRight);
-    container.appendChild(nav);
 
-    // Top-right Apple Pull-Down View Menu (`•••`)
-    if (local.moreMenuOpen && showingGridView) {
-      const pop = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--top');
-      const addOpt = (label, iconName, isChecked, onClick, isDestructive = false) => {
-        const b = makeEl(
-          doc,
-          'button',
-          `st-cp-ph-popmenu__item${isDestructive ? ' is-danger' : ''}`
-        );
-        b.type = 'button';
-        const left = makeEl(doc, 'span', 'st-cp-ph-popmenu__left');
-        left.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__chk', isChecked ? '✓' : ''));
-        left.appendChild(makeEl(doc, 'span', '', label));
-        b.appendChild(left);
-        b.appendChild(createSvgIcon(doc, iconName, 15, 1.9));
-        b.addEventListener('click', () => {
-          local.moreMenuOpen = false;
-          onClick();
-        });
-        pop.appendChild(b);
-      };
+    slots.nav.replaceChildren(nav);
+  }
 
-      const importMenuBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
-      importMenuBtn.type = 'button';
-      importMenuBtn.disabled = Boolean(local.uploading);
-      importMenuBtn.setAttribute('data-ph-action', 'menu-upload-local-photo');
-      const importMenuLeft = makeEl(doc, 'span', 'st-cp-ph-popmenu__left');
-      importMenuLeft.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__chk', ''));
-      importMenuLeft.appendChild(
-        makeEl(doc, 'span', '', local.uploading ? '导入中…' : '导入本地 PNG / 照片')
-      );
-      importMenuBtn.appendChild(importMenuLeft);
-      importMenuBtn.appendChild(createSvgIcon(doc, 'upload', 15, 2));
-      importMenuBtn.addEventListener('click', () => {
-        local.moreMenuOpen = false;
-        rerender();
-        openLocalPhotoPicker(doc);
-      });
-      pop.appendChild(importMenuBtn);
-      pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+  function syncPopMenuLayer(doc, model) {
+    const showingGridView = model.showingGridView;
+    const unrefLen = model.unreferencedItems.length;
+    const popSig = (local.moreMenuOpen && showingGridView)
+      ? `open:${local.gridCols}:${local.squareCrop ? 1 : 0}:${local.uploading ? 1 : 0}:${unrefLen}`
+      : 'closed';
 
-      addOpt('标准三列网格', 'grid', local.gridCols === 3, () => {
-        local.gridCols = 3;
-        rerender();
-      });
-      addOpt('紧凑四列网格', 'library', local.gridCols === 4, () => {
-        local.gridCols = 4;
-        rerender();
-      });
-      pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
-      addOpt('正方形照片网格', 'aspect', local.squareCrop, () => {
-        local.squareCrop = true;
-        rerender();
-      });
-      addOpt('全部原始长宽比', 'photo', !local.squareCrop, () => {
-        local.squareCrop = false;
-        rerender();
-      });
+    if (popSig === lastPopMenuSig) return;
+    lastPopMenuSig = popSig;
 
-      if (unreferencedItems.length > 0) {
-        pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
-        addOpt(`清理未引用备选 (${unreferencedItems.length})`, 'trash', false, () => {
-          requestDeleteConfirmation(
-            unreferencedItems.map((x) => x.id),
-            enriched,
-            `将一键清理 ${unreferencedItems.length} 张未被当前头像或动态引用的重 Roll 历史备选图。`
-          );
-        }, true);
-      }
-      container.appendChild(pop);
+    if (!local.moreMenuOpen || !showingGridView) {
+      slots.popMenu.replaceChildren();
+      return;
     }
 
-    // 2. Main Scroll Content
-    const scroller = makeEl(doc, 'div', 'st-cp-ph-scroll');
-    scroller.addEventListener('click', () => {
-      if (local.moreMenuOpen) {
+    const pop = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--top');
+    const addOpt = (label, iconName, isChecked, onClick, isDestructive = false) => {
+      const b = makeEl(
+        doc,
+        'button',
+        `st-cp-ph-popmenu__item${isDestructive ? ' is-danger' : ''}`
+      );
+      b.type = 'button';
+      const left = makeEl(doc, 'span', 'st-cp-ph-popmenu__left');
+      left.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__chk', isChecked ? '✓' : ''));
+      left.appendChild(makeEl(doc, 'span', '', label));
+      b.appendChild(left);
+      b.appendChild(createSvgIcon(doc, iconName, 15, 1.9));
+      b.addEventListener('click', () => {
         local.moreMenuOpen = false;
-        rerender();
-      }
+        onClick();
+      });
+      pop.appendChild(b);
+    };
+
+    const importMenuBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+    importMenuBtn.type = 'button';
+    importMenuBtn.disabled = Boolean(local.uploading);
+    importMenuBtn.setAttribute('data-ph-action', 'menu-upload-local-photo');
+    const importMenuLeft = makeEl(doc, 'span', 'st-cp-ph-popmenu__left');
+    importMenuLeft.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__chk', ''));
+    importMenuLeft.appendChild(makeEl(doc, 'span', '', local.uploading ? '导入中…' : '导入本地 PNG / 照片'));
+    importMenuBtn.appendChild(importMenuLeft);
+    importMenuBtn.appendChild(createSvgIcon(doc, 'upload', 15, 2));
+    importMenuBtn.addEventListener('click', () => {
+      local.moreMenuOpen = false;
+      rerender();
+      openLocalPhotoPicker(doc);
     });
+    pop.appendChild(importMenuBtn);
+    pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+
+    addOpt('标准三列网格', 'grid', local.gridCols === 3, () => {
+      local.gridCols = 3;
+      rerender();
+    });
+    addOpt('紧凑四列网格', 'library', local.gridCols === 4, () => {
+      local.gridCols = 4;
+      rerender();
+    });
+    pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+    addOpt('正方形照片网格', 'aspect', local.squareCrop, () => {
+      local.squareCrop = true;
+      rerender();
+    });
+    addOpt('全部原始长宽比', 'photo', !local.squareCrop, () => {
+      local.squareCrop = false;
+      rerender();
+    });
+
+    if (unrefLen > 0) {
+      pop.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
+      addOpt(`清理未引用备选 (${unrefLen})`, 'trash', false, () => {
+        const curUnref = lastComputedModel?.unreferencedItems || [];
+        requestDeleteConfirmation(
+          curUnref.map((x) => x.id),
+          lastComputedModel?.enriched || [],
+          `将一键清理 ${curUnref.length} 张未被当前头像或动态引用的重 Roll 历史备选图。`
+        );
+      }, true);
+    }
+
+    slots.popMenu.replaceChildren(pop);
+  }
+
+  function syncFloatScopeLayer(doc, model) {
+    const visible = local.mainTab === 'library' && !local.selectMode && model.enriched.length > 0;
+    const scopeSig = visible ? `show:${local.libraryScope}` : 'hide';
+    if (scopeSig === lastScopeSig) return;
+    lastScopeSig = scopeSig;
+
+    if (!visible) {
+      slots.floatScope.replaceChildren();
+      return;
+    }
+
+    const floatWrap = makeEl(doc, 'div', 'st-cp-ph-floatscope');
+    const seg = makeEl(doc, 'div', 'st-cp-ph-scopeseg');
+    [
+      ['days', '按日'],
+      ['all', '全部照片'],
+    ].forEach(([sid, label]) => {
+      const b = makeEl(
+        doc,
+        'button',
+        `st-cp-ph-scopeseg__btn${local.libraryScope === sid ? ' is-active' : ''}`,
+        label
+      );
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        if (local.libraryScope !== sid) {
+          local.libraryScope = sid;
+          rerender();
+        }
+      });
+      seg.appendChild(b);
+    });
+    floatWrap.appendChild(seg);
+    slots.floatScope.replaceChildren(floatWrap);
+  }
+
+  function syncBottomBarLayer(doc, model) {
+    const showingGridView = model.showingGridView;
+    const currentGridItems = model.currentGridItems;
+
+    if (local.selectMode && showingGridView) {
+      const allSelected = currentGridItems.length > 0 && currentGridItems.every((x) => local.selectedIds.has(x.id));
+      let selBytes = 0;
+      for (const it of model.enriched) {
+        if (local.selectedIds.has(it.id)) selBytes += Number(it.byteSize) || 0;
+      }
+      const bottomSig = `sel:${local.selectedIds.size}:${allSelected ? 1 : 0}:${selBytes}:${local.batchExportingClean || local.exportingClean ? 1 : 0}:${currentGridItems.length}`;
+      if (bottomSig === lastBottomSig) return;
+      lastBottomSig = bottomSig;
+
+      const selBar = makeEl(doc, 'footer', 'st-cp-ph-selbar');
+      const toggleAllBtn = makeEl(
+        doc,
+        'button',
+        'st-cp-ph-selbar__text',
+        allSelected ? '取消全选' : '全选'
+      );
+      toggleAllBtn.type = 'button';
+      toggleAllBtn.addEventListener('click', () => {
+        const itemsNow = lastComputedModel?.currentGridItems || [];
+        const allNow = itemsNow.length > 0 && itemsNow.every((x) => local.selectedIds.has(x.id));
+        if (allNow) {
+          for (const x of itemsNow) local.selectedIds.delete(x.id);
+        } else {
+          for (const x of itemsNow) local.selectedIds.add(x.id);
+        }
+        syncAllTilesSelectionState(doc);
+        syncBottomBarLayer(doc, lastComputedModel);
+      });
+      selBar.appendChild(toggleAllBtn);
+
+      const centerStatus = makeEl(doc, 'div', 'st-cp-ph-selbar__center');
+      centerStatus.appendChild(
+        makeEl(
+          doc,
+          'div',
+          'st-cp-ph-selbar__title',
+          local.selectedIds.size > 0 ? `已选择 ${local.selectedIds.size} 张照片` : '轻点照片以选择'
+        )
+      );
+      if (local.selectedIds.size > 0 && selBytes > 0) {
+        centerStatus.appendChild(makeEl(doc, 'div', 'st-cp-ph-selbar__sub', `约 ${formatBytesMB(selBytes)}`));
+      }
+      selBar.appendChild(centerStatus);
+
+      const rightIcons = makeEl(doc, 'div', 'st-cp-ph-selbar__acts');
+      const batchCleanBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
+      batchCleanBtn.type = 'button';
+      batchCleanBtn.disabled = local.selectedIds.size === 0 || Boolean(local.batchExportingClean || local.exportingClean);
+      batchCleanBtn.title = '批量导出所选照片的无元数据净图';
+      batchCleanBtn.setAttribute('title', '批量导出所选照片的无元数据净图');
+      batchCleanBtn.setAttribute('aria-label', '批量导出所选照片的无元数据净图');
+      batchCleanBtn.setAttribute('data-ph-action', 'batch-export-clean');
+      batchCleanBtn.appendChild(createSvgIcon(doc, 'shield', 18, 2));
+      batchCleanBtn.addEventListener('click', () => {
+        const curGrid = lastComputedModel?.currentGridItems || [];
+        const allEnriched = lastComputedModel?.enriched || [];
+        const orderedInGrid = curGrid.filter((x) => local.selectedIds.has(x.id));
+        const targets = orderedInGrid.length > 0
+          ? orderedInGrid
+          : allEnriched.filter((x) => local.selectedIds.has(x.id));
+        batchExportCleanPhotos(targets);
+      });
+      rightIcons.appendChild(batchCleanBtn);
+
+      const batchFavBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
+      batchFavBtn.type = 'button';
+      batchFavBtn.disabled = local.selectedIds.size === 0;
+      batchFavBtn.setAttribute('aria-label', '批量收藏所选照片');
+      batchFavBtn.appendChild(createSvgIcon(doc, 'heart', 18, 2));
+      batchFavBtn.addEventListener('click', () => {
+        toggleFavoriteIds([...local.selectedIds]);
+      });
+      rightIcons.appendChild(batchFavBtn);
+
+      const batchDelBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon is-danger');
+      batchDelBtn.type = 'button';
+      batchDelBtn.disabled = local.selectedIds.size === 0;
+      batchDelBtn.setAttribute('aria-label', '删除所选照片');
+      batchDelBtn.setAttribute('data-ph-action', 'batch-delete');
+      batchDelBtn.appendChild(createSvgIcon(doc, 'trash', 18, 2));
+      batchDelBtn.addEventListener('click', () => {
+        requestDeleteConfirmation([...local.selectedIds], lastComputedModel?.enriched || []);
+      });
+      rightIcons.appendChild(batchDelBtn);
+      selBar.appendChild(rightIcons);
+
+      slots.bottomBar.replaceChildren(selBar);
+      return;
+    }
+
+    const bottomSig = `tabs:${local.mainTab}:${local.openAlbumId ? 1 : 0}`;
+    if (bottomSig === lastBottomSig) return;
+    lastBottomSig = bottomSig;
+
+    const tabBar = makeEl(doc, 'nav', 'st-cp-ph-tabbar');
+    tabBar.setAttribute('aria-label', '相册主导航');
+    [
+      ['library', '图库', 'library'],
+      ['albums', '相簿', 'albums'],
+    ].forEach(([tid, label, ic]) => {
+      const active = local.mainTab === tid;
+      const btn = makeEl(doc, 'button', `st-cp-ph-tabbar__item${active ? ' is-active' : ''}`);
+      btn.type = 'button';
+      btn.setAttribute('data-ph-tab', tid);
+      btn.setAttribute('aria-selected', String(active));
+      btn.appendChild(createSvgIcon(doc, ic, 20, active ? 2.1 : 1.8));
+      btn.appendChild(makeEl(doc, 'span', '', label));
+      btn.addEventListener('click', () => {
+        local.moreMenuOpen = false;
+        if (local.mainTab !== tid) {
+          local.mainTab = tid;
+          local.selectMode = false;
+          local.selectedIds.clear();
+          local.resetScrollOnNextPaint = true;
+          local.lastScrollTop = 0;
+          rerender();
+        } else if (tid === 'albums' && local.openAlbumId) {
+          local.openAlbumId = '';
+          local.resetScrollOnNextPaint = true;
+          local.lastScrollTop = 0;
+          rerender();
+        }
+      });
+      tabBar.appendChild(btn);
+    });
+    slots.bottomBar.replaceChildren(tabBar);
+  }
+
+  function syncActionSheetLayer(doc) {
+    const sig = local.confirmDelete
+      ? `open:${local.confirmDelete.photoIds.join(',')}:${local.confirmDelete.hasInheritedInBatch ? 1 : 0}:${local.deleteInheritedDisk ? 1 : 0}:${local.confirmDelete.title}`
+      : 'closed';
+    if (sig === lastActionSheetSig) return;
+    lastActionSheetSig = sig;
+
+    if (!local.confirmDelete) {
+      slots.actionSheet.replaceChildren();
+      return;
+    }
+
+    const mask = makeEl(doc, 'div', 'st-cp-ph-actionsheet-mask');
+    mask.addEventListener('click', () => {
+      local.confirmDelete = null;
+      rerender();
+    });
+
+    const sheet = makeEl(doc, 'div', 'st-cp-ph-actionsheet');
+    sheet.addEventListener('click', (e) => e.stopPropagation());
+
+    const group = makeEl(doc, 'div', 'st-cp-ph-actionsheet__group');
+    group.appendChild(makeEl(doc, 'div', 'st-cp-ph-actionsheet__msg', local.confirmDelete.title));
+
+    if (local.confirmDelete.hasInheritedInBatch) {
+      const inhOpt = makeEl(doc, 'button', 'st-cp-ph-actionsheet__opt');
+      inhOpt.type = 'button';
+      inhOpt.appendChild(
+        makeEl(
+          doc,
+          'span',
+          '',
+          local.deleteInheritedDisk ? '✓ 同时物理删除父分支共享文件' : '保护父分支共享文件（仅移出本分支）'
+        )
+      );
+      inhOpt.addEventListener('click', () => {
+        local.deleteInheritedDisk = !local.deleteInheritedDisk;
+        rerender();
+      });
+      group.appendChild(inhOpt);
+    }
+
+    const delBtn = makeEl(doc, 'button', 'st-cp-ph-actionsheet__del', local.confirmDelete.buttonText);
+    delBtn.type = 'button';
+    delBtn.setAttribute('data-ph-action', 'confirm-delete');
+    delBtn.addEventListener('click', executeConfirmedDelete);
+    group.appendChild(delBtn);
+    sheet.appendChild(group);
+
+    const cancelBtn = makeEl(doc, 'button', 'st-cp-ph-actionsheet__cancel', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => {
+      local.confirmDelete = null;
+      rerender();
+    });
+    sheet.appendChild(cancelBtn);
+
+    mask.appendChild(sheet);
+    slots.actionSheet.replaceChildren(mask);
+  }
+
+  /* ------------------------------------------------------------------------ *
+   * Scroller Layer (Only Rebuilds When Underlying Grid / Album Structure Changes!)
+   * ------------------------------------------------------------------------ */
+  function buildScrollerSignature(model) {
+    const activeAlbum = model.activeAlbum;
+    if (local.mainTab === 'albums' && !activeAlbum) {
+      // Albums root view depends on album counts, cover URLs, and utilities counts/switch
+      const albParts = model.albums.map((a) => {
+        const covers = a.isCollage
+          ? a.items.slice(0, 4).map((x) => resolveBestThumbUrl(x)).join(',')
+          : (a.items[0] ? resolveBestThumbUrl(a.items[0]) : '');
+        return `${a.id}:${a.items.length}:${covers}`;
+      });
+      return `albums_home|${model.chatKey}|${local.deleteInheritedDisk ? 1 : 0}|${model.totalBytes}|${albParts.join(';')}`;
+    }
+
+    const items = model.currentGridItems;
+    const includeFavInGridSig = Boolean(activeAlbum && activeAlbum.id === 'favorites');
+    const itemSigs = new Array(items.length);
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      itemSigs[i] = `${it.id}:${it.thumbDisplayUrl || it.displayUrl}:${it.isActive ? 1 : 0}:${it.isUploaded ? 1 : 0}:${includeFavInGridSig && it.isFavorite ? 1 : 0}:${local.libraryScope === 'days' ? it.createdAt : ''}`;
+    }
+
+    return [
+      'grid',
+      model.chatKey,
+      local.mainTab,
+      activeAlbum ? activeAlbum.id : '',
+      local.libraryScope,
+      local.gridCols,
+      local.squareCrop ? 1 : 0,
+      items.length === 0 && local.uploading ? 1 : 0,
+      activeAlbum?.id === 'unreferenced' && local.selectMode ? 1 : 0,
+      model.uploadedItems.length,
+      model.unreferencedItems.length,
+      model.totalBytes,
+      itemSigs.join(';'),
+    ].join('|');
+  }
+
+  function syncScrollerLayer(doc, model) {
+    const nextSig = buildScrollerSignature(model);
+    if (nextSig === lastScrollerSig) {
+      if (local.resetScrollOnNextPaint) {
+        slots.scroller.scrollTop = 0;
+        local.lastScrollTop = 0;
+        local.resetScrollOnNextPaint = false;
+      }
+      // Still sync in-place tile decorations (selection mode checkboxes & favorite hearts) in O(N) without touching <img>!
+      if (model.showingGridView) {
+        for (const it of model.currentGridItems) {
+          const rec = tileRecords.get(it.id);
+          if (rec) {
+            rec.item = it;
+            syncSingleTileFavoriteDecoration(doc, it.id, it.isFavorite);
+            syncTileSelectionDecoration(doc, rec);
+          }
+        }
+      }
+      return;
+    }
+
+    if (local.resetScrollOnNextPaint) {
+      local.lastScrollTop = 0;
+      local.resetScrollOnNextPaint = false;
+    } else {
+      local.lastScrollTop = slots.scroller.scrollTop || 0;
+    }
+
+    lastScrollerSig = nextSig;
+    disconnectTileObserver();
+    tileRecords.clear();
+    slots.scroller.replaceChildren();
+
+    const { enriched, uploadedItems, unreferencedItems, inheritedItems, albums, totalBytes, activeAlbum } = model;
 
     if (local.mainTab === 'library') {
       if (enriched.length > 0) {
@@ -2002,9 +2968,9 @@ export function createPhotosSubApp(host = {}) {
             `${enriched.length} 张照片${uploadedItems.length > 0 ? ` · 含 ${uploadedItems.length} 张本地导入` : ''}${unreferencedItems.length > 0 ? ` · 含 ${unreferencedItems.length} 张历史备选` : ''}`
           )
         );
-        scroller.appendChild(libHero);
+        slots.scroller.appendChild(libHero);
       }
-      scroller.appendChild(
+      slots.scroller.appendChild(
         renderPhotoGridContent(doc, enriched, {
           groupedByDay: local.libraryScope === 'days',
           emptyTitle: '图库暂无照片',
@@ -2034,8 +3000,8 @@ export function createPhotosSubApp(host = {}) {
         });
         albHeader.appendChild(cleanBannerBtn);
       }
-      scroller.appendChild(albHeader);
-      scroller.appendChild(
+      slots.scroller.appendChild(albHeader);
+      slots.scroller.appendChild(
         renderPhotoGridContent(doc, activeAlbum.items, {
           groupedByDay: false,
           emptyTitle: `「${activeAlbum.title}」暂无照片`,
@@ -2047,183 +3013,139 @@ export function createPhotosSubApp(host = {}) {
         })
       );
     } else {
-      scroller.appendChild(
+      slots.scroller.appendChild(
         buildAlbumsHome(doc, albums, enriched, unreferencedItems, inheritedItems, totalBytes)
       );
     }
 
-    container.appendChild(scroller);
-    if (local.lastScrollTop > 0) scroller.scrollTop = local.lastScrollTop;
+    slots.scroller.scrollTop = local.lastScrollTop > 0 ? local.lastScrollTop : 0;
+  }
 
-    // 3. Floating Library Scope Pill (`按日` | `全部照片`) when in Library root & non-empty
-    if (local.mainTab === 'library' && !local.selectMode && enriched.length > 0) {
-      const floatWrap = makeEl(doc, 'div', 'st-cp-ph-floatscope');
-      const seg = makeEl(doc, 'div', 'st-cp-ph-scopeseg');
-      [
-        ['days', '按日'],
-        ['all', '全部照片'],
-      ].forEach(([sid, label]) => {
-        const b = makeEl(
-          doc,
-          'button',
-          `st-cp-ph-scopeseg__btn${local.libraryScope === sid ? ' is-active' : ''}`,
-          label
-        );
-        b.type = 'button';
-        b.addEventListener('click', () => {
-          if (local.libraryScope !== sid) {
-            local.libraryScope = sid;
-            rerender();
-          }
-        });
-        seg.appendChild(b);
-      });
-      floatWrap.appendChild(seg);
-      container.appendChild(floatWrap);
+  /* ------------------------------------------------------------------------ *
+   * Root Persistent Slot Initialization & Master Layered Paint
+   * ------------------------------------------------------------------------ */
+  function ensureRootSlots(doc, container) {
+    if (slots && rootDoc === doc && slots.scroller.parentNode === container) {
+      return;
     }
+    disconnectTileObserver();
+    tileRecords.clear();
+    viewerDom = null;
+    lastScrollerSig = '';
+    lastNavSig = '';
+    lastPopMenuSig = '';
+    lastScopeSig = '';
+    lastBottomSig = '';
+    lastActionSheetSig = '';
+    rootDoc = doc;
 
-    // 4. Bottom Bar: Multi-Select Action Bar OR Apple `图库 / 相簿` Tab Bar
-    if (local.selectMode && showingGridView) {
-      const selBar = makeEl(doc, 'footer', 'st-cp-ph-selbar');
-      const allSelected = currentGridItems.length > 0 && currentGridItems.every((x) => local.selectedIds.has(x.id));
-      const toggleAllBtn = makeEl(
-        doc,
-        'button',
-        'st-cp-ph-selbar__text',
-        allSelected ? '取消全选' : '全选'
-      );
-      toggleAllBtn.type = 'button';
-      toggleAllBtn.addEventListener('click', () => {
-        if (allSelected) {
-          for (const x of currentGridItems) local.selectedIds.delete(x.id);
-        } else {
-          for (const x of currentGridItems) local.selectedIds.add(x.id);
-        }
+    const nav = makeEl(doc, 'div', 'st-cp-ph-slot is-nav');
+    const popMenu = makeEl(doc, 'div', 'st-cp-ph-slot is-popmenu');
+    const scroller = makeEl(doc, 'div', 'st-cp-ph-scroll');
+    scroller.addEventListener('click', () => {
+      if (local.moreMenuOpen) {
+        local.moreMenuOpen = false;
         rerender();
-      });
-      selBar.appendChild(toggleAllBtn);
-
-      const selBytes = enriched
-        .filter((x) => local.selectedIds.has(x.id))
-        .reduce((s, x) => s + (Number(x.byteSize) || 0), 0);
-      const centerStatus = makeEl(doc, 'div', 'st-cp-ph-selbar__center');
-      centerStatus.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'st-cp-ph-selbar__title',
-          local.selectedIds.size > 0 ? `已选择 ${local.selectedIds.size} 张照片` : '轻点照片以选择'
-        )
-      );
-      if (local.selectedIds.size > 0 && selBytes > 0) {
-        centerStatus.appendChild(
-          makeEl(doc, 'div', 'st-cp-ph-selbar__sub', `约 ${formatBytesMB(selBytes)}`)
-        );
       }
-      selBar.appendChild(centerStatus);
+    });
+    const floatScope = makeEl(doc, 'div', 'st-cp-ph-slot is-floatscope');
+    const bottomBar = makeEl(doc, 'div', 'st-cp-ph-slot is-bottombar');
+    const viewer = makeEl(doc, 'div', 'st-cp-ph-slot is-viewer');
+    const actionSheet = makeEl(doc, 'div', 'st-cp-ph-slot is-actionsheet');
 
-      const rightIcons = makeEl(doc, 'div', 'st-cp-ph-selbar__acts');
-      const batchCleanBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
-      batchCleanBtn.type = 'button';
-      batchCleanBtn.disabled = local.selectedIds.size === 0 || Boolean(local.batchExportingClean || local.exportingClean);
-      batchCleanBtn.title = '批量导出所选照片的无元数据净图';
-      batchCleanBtn.setAttribute('title', '批量导出所选照片的无元数据净图');
-      batchCleanBtn.setAttribute('aria-label', '批量导出所选照片的无元数据净图');
-      batchCleanBtn.setAttribute('data-ph-action', 'batch-export-clean');
-      batchCleanBtn.appendChild(createSvgIcon(doc, 'shield', 18, 2));
-      batchCleanBtn.addEventListener('click', () => {
-        const orderedInGrid = currentGridItems.filter((x) => local.selectedIds.has(x.id));
-        const targets = orderedInGrid.length > 0
-          ? orderedInGrid
-          : enriched.filter((x) => local.selectedIds.has(x.id));
-        batchExportCleanPhotos(targets);
-      });
-      rightIcons.appendChild(batchCleanBtn);
+    slots = { nav, popMenu, scroller, floatScope, bottomBar, viewer, actionSheet };
+    container.replaceChildren(nav, popMenu, scroller, floatScope, bottomBar, viewer, actionSheet);
 
-      const batchFavBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
-      batchFavBtn.type = 'button';
-      batchFavBtn.disabled = local.selectedIds.size === 0;
-      batchFavBtn.setAttribute('aria-label', '批量收藏所选照片');
-      batchFavBtn.appendChild(createSvgIcon(doc, 'heart', 18, 2));
-      batchFavBtn.addEventListener('click', () => {
-        toggleFavoriteIds([...local.selectedIds]);
-      });
-      rightIcons.appendChild(batchFavBtn);
-
-      const batchDelBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon is-danger');
-      batchDelBtn.type = 'button';
-      batchDelBtn.disabled = local.selectedIds.size === 0;
-      batchDelBtn.setAttribute('aria-label', '删除所选照片');
-      batchDelBtn.setAttribute('data-ph-action', 'batch-delete');
-      batchDelBtn.appendChild(createSvgIcon(doc, 'trash', 18, 2));
-      batchDelBtn.addEventListener('click', () => {
-        requestDeleteConfirmation([...local.selectedIds], enriched);
-      });
-      rightIcons.appendChild(batchDelBtn);
-      selBar.appendChild(rightIcons);
-
-      container.appendChild(selBar);
-    } else {
-      const tabBar = makeEl(doc, 'nav', 'st-cp-ph-tabbar');
-      tabBar.setAttribute('aria-label', '相册主导航');
-      [
-        ['library', '图库', 'library'],
-        ['albums', '相簿', 'albums'],
-      ].forEach(([tid, label, ic]) => {
-        const active = local.mainTab === tid;
-        const btn = makeEl(doc, 'button', `st-cp-ph-tabbar__item${active ? ' is-active' : ''}`);
-        btn.type = 'button';
-        btn.setAttribute('data-ph-tab', tid);
-        btn.setAttribute('aria-selected', String(active));
-        btn.appendChild(createSvgIcon(doc, ic, 20, active ? 2.1 : 1.8));
-        btn.appendChild(makeEl(doc, 'span', '', label));
-        btn.addEventListener('click', () => {
-          local.moreMenuOpen = false;
-          if (local.mainTab !== tid) {
-            local.mainTab = tid;
-            local.selectMode = false;
-            local.selectedIds.clear();
-            local.lastScrollTop = 0;
-            rerender();
-          } else if (tid === 'albums' && local.openAlbumId) {
-            local.openAlbumId = '';
-            local.lastScrollTop = 0;
-            rerender();
-          }
-        });
-        tabBar.appendChild(btn);
-      });
-      container.appendChild(tabBar);
-    }
-
-    // 5. Full-Screen Immersive Photo Viewer
-    let mountedViewer = null;
-    if (local.detailId) {
-      const detail = enriched.find((x) => x.id === local.detailId);
-      if (detail) {
-        const scopedIds = Array.isArray(local._activeViewerIds) && local._activeViewerIds.length > 0
-          ? local._activeViewerIds
-          : currentGridItems.map((x) => x.id);
-        const viewerList = scopedIds.map((id) => enriched.find((x) => x.id === id)).filter(Boolean);
-        const finalList = viewerList.some((x) => x.id === detail.id) ? viewerList : [detail];
-        mountedViewer = buildSinglePhotoViewer(doc, detail, finalList, enriched);
-        container.appendChild(mountedViewer);
-      }
-    }
-
-    // 6. iOS Bottom Delete Action Sheet
-    const actionSheet = buildDeleteActionSheet(doc);
-    if (actionSheet) {
-      container.appendChild(actionSheet);
-    }
-
-    // 7. Persistent hidden local photo file picker (kept inside root DOM for iOS Safari / WebKit reliability)
     const hiddenFileInput = ensureLocalPhotoInput(doc);
     if (hiddenFileInput) {
       container.appendChild(hiddenFileInput);
     }
+  }
 
-    // Auto-focus newly opened photo viewer so Escape / Arrow keys work immediately
+  function paintInto(container, vm, _callbacks) {
+    const doc = getDoc();
+    if (!doc || !container) return;
+
+    ensureRootSlots(doc, container);
+
+    const chatKey = String(vm?.chatKey || '');
+    if (chatKey && local.lastChatKey && local.lastChatKey !== chatKey) {
+      local.optimisticFavs.clear();
+      local.selectedIds.clear();
+      local.selectMode = false;
+      local.detailId = '';
+      local.pendingOpenDetailId = '';
+      local.prevDetailId = '';
+      local.infoOpen = false;
+      local.chromeHidden = false;
+      local.shareMenuOpen = false;
+      local.confirmDelete = null;
+      local.openAlbumId = '';
+      local.moreMenuOpen = false;
+      local.resetScrollOnNextPaint = true;
+      local.lastScrollTop = 0;
+    }
+    if (chatKey) local.lastChatKey = chatKey;
+
+    const model = computePhotosViewModel(vm);
+    const validIdSet = model.byId;
+
+    for (const sid of [...local.selectedIds]) {
+      if (!validIdSet.has(sid)) local.selectedIds.delete(sid);
+    }
+    if (local.pendingOpenDetailId && validIdSet.has(local.pendingOpenDetailId)) {
+      local.detailId = local.pendingOpenDetailId;
+      local.pendingOpenDetailId = '';
+      local.chromeHidden = false;
+      local.infoOpen = false;
+      local.shareMenuOpen = false;
+    }
+    if (local.detailId && !validIdSet.has(local.detailId)) {
+      if (local.pendingOpenDetailId !== local.detailId) {
+        local.detailId = '';
+        local.infoOpen = false;
+        local.chromeHidden = false;
+      }
+    }
+
+    let activeAlbum = local.mainTab === 'albums' && local.openAlbumId
+      ? (model.albums.find((a) => a.id === local.openAlbumId) || null)
+      : null;
+    if (local.mainTab === 'albums' && local.openAlbumId && !activeAlbum) {
+      local.openAlbumId = '';
+      activeAlbum = null;
+    }
+
+    const showingGridView = local.mainTab === 'library' || Boolean(activeAlbum);
+    const currentGridItems = activeAlbum ? activeAlbum.items : model.enriched;
+
+    model.activeAlbum = activeAlbum;
+    model.showingGridView = showingGridView;
+    model.currentGridItems = currentGridItems;
+    lastComputedModel = model;
+
+    // Sync each independent layer surgically without destroying untouched layers
+    syncNavLayer(doc, model);
+    syncPopMenuLayer(doc, model);
+    syncScrollerLayer(doc, model);
+    syncFloatScopeLayer(doc, model);
+    syncBottomBarLayer(doc, model);
+    const mountedViewer = syncViewerLayer(doc, model, currentGridItems);
+    syncActionSheetLayer(doc);
+
+    const hiddenFileInput = ensureLocalPhotoInput(doc);
+    if (hiddenFileInput && hiddenFileInput.parentNode !== container) {
+      container.appendChild(hiddenFileInput);
+    }
+
+    container.className = [
+      'st-cp-app',
+      'st-cp-ph',
+      showingGridView ? 'is-grid-view' : 'is-albums-view',
+      local.selectMode ? 'is-select-mode' : '',
+      mountedViewer ? 'is-viewer-open' : '',
+    ].filter(Boolean).join(' ');
+
     const justOpenedViewer = Boolean(mountedViewer && local.detailId && local.prevDetailId !== local.detailId);
     local.prevDetailId = mountedViewer ? local.detailId : '';
     if (justOpenedViewer && typeof mountedViewer.focus === 'function') {
@@ -2236,8 +3158,9 @@ export function createPhotosSubApp(host = {}) {
       lastVm = vm;
       lastCb = callbacks || {};
       const doc = getDoc();
-      if (!rootEl) {
+      if (!rootEl || rootDoc !== doc) {
         rootEl = makeEl(doc, 'div', 'st-cp-app st-cp-ph');
+        slots = null;
       }
       paintInto(rootEl, vm, lastCb);
       return rootEl;

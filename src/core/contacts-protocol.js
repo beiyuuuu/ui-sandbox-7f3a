@@ -1033,7 +1033,7 @@ function buildContactsMemorySummary(state, player) {
   if (state.items.length === 0) {
     lines.push('- 已存联系人：暂未收录联系人。');
   } else {
-    const preview = state.items.slice(0, 24).map((it) => {
+    const preview = state.items.slice(0, MAX_CONTACTS).map((it) => {
       const segs = [
         it.name,
         it.relation ? `(${it.relation})` : '',
@@ -1150,7 +1150,7 @@ export function buildStandaloneContactsPrompt({
   const incompleteBlock = incompleteContacts.length > 0
     ? [
         '【待自动补全的空白名片（最高优先级：以下联系人由玩家仅输入姓名或部分信息手动添加，本次必须优先逐一输出完整的 [联系人 | 姓名=原名 | 电话=逼真手机号 | 账号=@专属社交账号 | 关系=与玩家的关系身份 | 单位=所属机构/公司/学校 | 备注=站在玩家视角的鲜活主观印象] 将所有空白项补齐！）】',
-        ...incompleteContacts.slice(0, 10).map((it) => {
+        ...incompleteContacts.slice(0, 40).map((it) => {
           const missing = [
             !it.phone ? '缺电话' : '',
             !it.handle ? '缺账号' : '',
@@ -1169,7 +1169,7 @@ export function buildStandaloneContactsPrompt({
     incompleteBlock,
     recentStory ? `近期剧情上下文：\n${recentStory}` : '',
     `【本次任务（reason=${cleanText(reason, 32, 'sync')}）】`,
-    `请结合近期剧情与角色关系，为「${player}」生成或更新 3–6 位确已结识的剧情相关熟人（${incompleteContacts.length > 0 ? '务必包含上方所有【待自动补全的空白名片】并补齐缺失字段，同时' : ''}优先涵盖「${mainChar}」及近期出场/提及的重要人物；不要丢失既有设定）${needMyCard ? '，并顺带补全 1 行 [我的名片 | ...]' : ''}。`,
+    `请全面梳理角色卡、世界书、长期记忆与近期剧情，为「${player}」生成或更新所有确有私人联络基础的联系人（不设 3–6 位人为数量上限！${incompleteContacts.length > 0 ? '务必包含上方所有【待自动补全的空白名片】并补齐缺失字段，同时' : ''}凡设定与剧情中理应存在于玩家通讯录里的核心角色「${mainChar}」、家人亲属、挚友同伴、同事上下级、业务或日常对接人应出尽出，一次补齐；已有且无需变动的存量联系人无需重复抄写，无私人交集的陌生公众人物或路人严禁凑数塞入）${needMyCard ? '，并顺带补全 1 行 [我的名片 | ...]' : ''}。`,
   ]
     .filter(Boolean)
     .join('\n\n');

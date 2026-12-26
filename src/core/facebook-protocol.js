@@ -440,7 +440,7 @@ export function normalizeFacebookState(raw, viewerName = '玩家') {
     }
     state.feedIds = validIds;
   } else {
-    state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 10).map((p) => p.id);
+    state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 40).map((p) => p.id);
   }
 
   return syncUnreadCount(state);
@@ -551,11 +551,11 @@ export function isFacebookPostVisible(state, post) {
 
 export function getFacebookProfilePosts(state, personId) {
   if (!state || !Array.isArray(state.posts)) return [];
-  return state.posts.filter((post) => post.author === personId).slice(0, 10);
+  return state.posts.filter((post) => post.author === personId).slice(0, 25);
 }
 
 function refreshFeed(state) {
-  state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 10).map((post) => post.id);
+  state.feedIds = state.posts.filter((post) => isFacebookPostVisible(state, post)).slice(0, 40).map((post) => post.id);
 }
 
 export function pruneFacebookState(state) {
@@ -2644,8 +2644,8 @@ function buildFacebookMemorySummary(fbState) {
   );
   const friends = state.people.filter((p) => p.friend === 'friends').map((p) => p.name);
   const incoming = state.people.filter((p) => p.friend === 'incoming').map((p) => p.name);
-  if (friends.length) lines.push(`- Facebook 好友（${friends.length}）：${friends.slice(0, 8).join('、')}`);
-  if (incoming.length) lines.push(`- 待处理好友申请：${incoming.slice(0, 5).join('、')}`);
+  if (friends.length) lines.push(`- Facebook 好友（${friends.length}）：${friends.slice(0, 40).join('、')}`);
+  if (incoming.length) lines.push(`- 待处理好友申请：${incoming.slice(0, 20).join('、')}`);
   if (state.unreadCount > 0) lines.push(`- 未读通知：${state.unreadCount} 条`);
 
   const visiblePosts = state.feedIds
@@ -2933,11 +2933,11 @@ export function buildStandaloneFacebookPrompt({
       );
     } else if (reqScope === 'friends') {
       focusLines.push(
-        `【当前动作：玩家切到「Friends only（仅看好友）」定向刷新 Facebook 私密好友圈！】${friendNames.length ? `当前已加好友：${friendNames.slice(0, 10).join('、')}。` : ''}请专门生成 4–6 条 100% 来自已加好友（新登场密友请先输出带 friends=true 的 profile 行，动态设 audience=friends）的松弛私房话与近况动态（严禁混入陌生公共页！），每条搭配 3–5 条熟人亲友评论（含 1–2 组指定 parent=c1 的楼中楼互怼），并穿插 1–3 条好友快拍。`
+        `【当前动作：玩家切到「Friends only（仅看好友）」定向刷新 Facebook 私密好友圈！】${friendNames.length ? `当前已加好友：${friendNames.slice(0, 40).join('、')}。` : ''}请专门生成 4–6 条 100% 来自已加好友（新登场密友请先输出带 friends=true 的 profile 行，动态设 audience=friends）的松弛私房话与近况动态（严禁混入陌生公共页！），每条搭配 3–5 条熟人亲友评论（含 1–2 组指定 parent=c1 的楼中楼互怼），并穿插 1–3 条好友快拍。`
       );
     } else {
       focusLines.push(
-        '【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 4–6 条鲜活的新动态（p1、p2…，混排 friends 私密好友近况与 public 行业/校友体面动态），为每条新动态搭配 3–5 条跨圈层熟人/亲友评论（给一楼评论标 c1、c2…，每帖安排 1–2 组指定 parent=c1 的楼中楼接话或拆台回复），并搭配 1–3 条 24h 快拍或好友申请。'
+        '【当前动作：刷新 Facebook 首页】请结合近期剧情刷出 4–6 条鲜活的新动态（p1、p2…，混排 friends 双向私人好友近况与 public 行业/校友/官方机构公共主页动态；注意私人亲友与同僚熟人设 friends=true，大型企业/公共机构官号或无私交名人须设 friends=false 且仅发 audience=public 公共帖，切勿把机构官号误加为私人双向好友！），为每条新动态搭配 3–5 条贴合帖主圈层与赞评量级的评论（含 1–2 组指定 parent=c1 的楼中楼回复），并搭配 1–3 条 24h 快拍或合理的好友申请。'
       );
     }
   }
@@ -2948,7 +2948,7 @@ export function buildStandaloneFacebookPrompt({
   if (incompleteFbPeople.length > 0) {
     focusLines.push(
       '【待自动补全的手动添加好友档案（以下人物仅输入了姓名，缺少职业/所在地/院校/简介，本轮必须在 <facebook> 中顺带输出对应的 profile | name=原名 | work=职业与所属机构 | location=常驻城市 | education=院校与专业 | bio=贴合人设的主页签名 | friends=true 将其空白主页一次补齐！）】：',
-      ...incompleteFbPeople.slice(0, 8).map((p) => `- ${p.name}（当前关系：${p.friend}）`)
+      ...incompleteFbPeople.slice(0, 30).map((p) => `- ${p.name}（当前关系：${p.friend}）`)
     );
   }
 

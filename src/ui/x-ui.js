@@ -287,7 +287,7 @@ function avatarInitial(name, handle = '') {
 }
 
 function formatCompactCount(value) {
-  if (typeof value === 'string' && /[kKmMwW万]/.test(value)) return value;
+  if (typeof value === 'string' && /[kKmMbBwW万亿]/.test(value)) return value;
   const n = Number(value) || 0;
   if (n <= 0) return '';
   if (n < 1000) return String(n);
@@ -295,14 +295,18 @@ function formatCompactCount(value) {
     const k = n / 1000;
     return `${k >= 100 ? Math.round(k) : k.toFixed(n % 1000 >= 100 ? 1 : 0)}K`;
   }
-  return `${(n / 1000000).toFixed(1)}M`;
+  if (n < 1000000000) {
+    return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  return `${(n / 1000000000).toFixed(2).replace(/\.?0+$/, '')}B`;
 }
 
 function formatExactOrCompact(value) {
   const n = Number(value) || 0;
-  if (n < 10000) return String(n);
-  if (n < 1000000) return `${(n / 1000).toFixed(1)}K`;
-  return `${(n / 1000000).toFixed(2)}M`;
+  if (n < 10000) return String(Math.max(0, Math.round(n)));
+  if (n < 1000000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  if (n < 1000000000) return `${(n / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
+  return `${(n / 1000000000).toFixed(2).replace(/\.?0+$/, '')}B`;
 }
 
 function handleLookupKey(handle) {
@@ -2398,8 +2402,22 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         joined: 'Joined 2023',
         verified: found?.verified || fromPost?.verified || 'none',
         protected: found?.protected ?? fromPost?.protected ?? false,
-        followers: found?.verified === 'blue' || found?.verified === 'gold' ? 1280000 : 24,
-        followingCount: found?.protected ? 16 : 92,
+        followers:
+          typeof found?.followers === 'number' && Number.isFinite(found.followers)
+            ? found.followers
+            : (found?.verified || fromPost?.verified) === 'gold'
+              ? 6400000
+              : (found?.verified || fromPost?.verified) === 'blue'
+                ? 280000
+                : (found?.protected ?? fromPost?.protected)
+                  ? 11
+                  : 185,
+        followingCount:
+          typeof found?.followingCount === 'number' && Number.isFinite(found.followingCount)
+            ? found.followingCount
+            : (found?.protected ?? fromPost?.protected)
+              ? 16
+              : 142,
         following: found ? found.following : false,
         followsViewer: found ? found.followsViewer : false,
         pendingFollowRequest: found ? found.pendingFollowRequest : false,

@@ -2506,7 +2506,15 @@ export function createCyberPhoneUI(callbacks) {
     if (!d) return;
     const mode = vm.weibo.activeAccount;
     const acc = activeAccount();
-    const f = num(String(d.followers).replace(/[,，\s]/g, ''));
+    const rawFollowersStr = String(d.followers || '').replace(/[,，\s]+/g, '').replace(/\+$/, '');
+    const yiWanM = rawFollowersStr.match(/^(\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
+    const unitM = rawFollowersStr.match(/^(\d+(?:\.\d+)?)(十亿|亿|千万|百万|万|千|[bBmMwWkK])?$/);
+    const unitScale = { '十亿': 1e9, '亿': 1e8, '千万': 1e7, '百万': 1e6, '万': 1e4, '千': 1e3, b: 1e9, B: 1e9, m: 1e6, M: 1e6, w: 1e4, W: 1e4, k: 1e3, K: 1e3 };
+    const f = yiWanM
+      ? Math.round(Number(yiWanM[1]) * 1e8 + Number(yiWanM[2]) * 1e4)
+      : unitM
+        ? Math.round(Number(unitM[1]) * (unitM[2] ? unitScale[unitM[2]] : 1))
+        : num(rawFollowersStr);
     const patch = {
       handle: str(d.handle).trim().slice(0, 30),
       verifyType: oneOf(d.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),

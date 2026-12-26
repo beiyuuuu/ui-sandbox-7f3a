@@ -973,7 +973,7 @@ export function buildStandaloneRedditPrompt({
     } else {
       taskLines.push(
         '【本次触发：玩家刷新了 Reddit 匿名论坛首页（For You）】',
-        `请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的多元 r/... 社区版块，输出 5–7 条风格鲜明、立场各异的 Reddit 帖子（P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或上方已占用 ID），混排圈层热议、疑似熟人匿名树洞、日常奇葩求助与行业背景贴。`
+        `请结合近期剧情与世界观圈层，自拟或选用贴合当前题材的多元 r/... 社区版块，输出 5–7 条风格鲜明、立场各异的 Reddit 帖子（P| 与 B| 成对出现，post_id 请使用全新批次 ID 如 ${freshPostIdHint}，严禁复用 p1/p2 或上方已占用 ID），混排圈层热议、疑似熟人匿名树洞、日常奇葩求助与行业背景贴，并让各帖赞数与评论量严格匹配所属 Subreddit 的受众规模与发帖时长（小众校友/细分内部版几十至数百赞，全站大众热门版数千至数万赞）。`
       );
     }
   } else if (actionType === 'open_post') {

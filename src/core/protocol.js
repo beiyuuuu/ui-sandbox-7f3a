@@ -43,21 +43,45 @@ function clampString(value, maxLen = 500, fallback = '') {
   return value.trim().slice(0, maxLen);
 }
 
-function clampInt(value, min = 0, max = 999999999, fallback = 0) {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return fallback;
-    const wanMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*万$/);
-    if (wanMatch) {
-      const parsed = Math.round(Number(wanMatch[1]) * 10000);
-      if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
-    }
-    const num = Number(trimmed.replace(/,/g, ''));
-    if (Number.isFinite(num)) return Math.min(max, Math.max(min, Math.round(num)));
-    return fallback;
+export function parseHumanSocialCount(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.round(value);
   }
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(value)));
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
+  if (!cleaned) return null;
+
+  const unitRules = [
+    [/^(-?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^(-?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^(-?\d+(?:\.\d+)?)千万$/, 1e7],
+    [/^(-?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
+    [/^(-?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^(-?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+  ];
+  for (const [regex, factor] of unitRules) {
+    const m = cleaned.match(regex);
+    if (m) {
+      const parsed = Math.round(Number(m[1]) * factor);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  // Composite Chinese expression like 1亿2000万
+  const yiWanMatch = cleaned.match(/^(-?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
+  if (yiWanMatch) {
+    const sign = Number(yiWanMatch[1]) < 0 ? -1 : 1;
+    const parsed = Math.round(Math.abs(Number(yiWanMatch[1])) * 1e8 + Number(yiWanMatch[2]) * 1e4) * sign;
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.round(num) : null;
+}
+
+function clampInt(value, min = 0, max = 9999999999, fallback = 0) {
+  const parsed = parseHumanSocialCount(value);
+  if (parsed === null) return fallback;
+  return Math.min(max, Math.max(min, parsed));
 }
 
 function stableShortHash(input) {
@@ -187,7 +211,7 @@ function normalizeUserProfileInit(raw) {
   const verifyType = ACCOUNT_VERIFY_TYPES.has(raw.verifyType) ? raw.verifyType : 'none';
   const verifyLabel = clampString(raw.verifyLabel, 48, '');
   const bio = clampString(raw.bio, 180, '');
-  const followers = raw.followers !== undefined ? clampInt(raw.followers, 0, 999999999, 0) : undefined;
+  const followers = raw.followers !== undefined ? clampInt(raw.followers, 0, 9999999999, 0) : undefined;
   const following = raw.following !== undefined ? clampInt(raw.following, 0, 9999999, 12) : undefined;
 
   if (!handle && !verifyLabel && !bio && followers === undefined) {
@@ -259,7 +283,7 @@ function normalizeComment(raw, fallbackIndex = 0) {
   if (!content) return null;
   const authorName = clampString(raw.authorName ?? raw.author ?? raw.name, 48, '吃瓜路人');
   const badgeText = clampString(raw.badgeText ?? raw.badge ?? '', 24, '');
-  const likes = clampInt(raw.likes, 0, 99999999, 0);
+  const likes = clampInt(raw.likes, 0, 999999999, 0);
   const likedByMe = Boolean(raw.likedByMe);
   const isPlayerReply = Boolean(raw.isPlayerReply);
   const rawId = clampString(raw.id, 64, '');
@@ -289,8 +313,8 @@ function normalizePost(raw, fallbackIndex = 0) {
   const badgeText = clampString(raw.badgeText ?? raw.badge ?? '', 24, '');
   const createdAtLabel = clampString(raw.createdAtLabel ?? raw.timeLabel ?? raw.time, 24, '刚刚');
   const topicTag = normalizeTopicTag(raw.topicTag ?? raw.topic ?? '');
-  const reposts = clampInt(raw.reposts, 0, 99999999, 0);
-  const likes = clampInt(raw.likes, 0, 99999999, 0);
+  const reposts = clampInt(raw.reposts, 0, 999999999, 0);
+  const likes = clampInt(raw.likes, 0, 999999999, 0);
   const likedByMe = Boolean(raw.likedByMe);
   const isPlayerPost = Boolean(raw.isPlayerPost);
   const accountMode = ACCOUNT_MODES.has(raw.accountMode) ? raw.accountMode : 'main';
@@ -302,7 +326,7 @@ function normalizePost(raw, fallbackIndex = 0) {
     if (normalizedComment) comments.push(normalizedComment);
   }
   const commentsCount = Math.max(
-    clampInt(raw.commentsCount, 0, 99999999, comments.length),
+    clampInt(raw.commentsCount, 0, 999999999, comments.length),
     comments.length
   );
 
@@ -347,7 +371,7 @@ function normalizeContacts(rawList) {
   if (!Array.isArray(rawList)) return [];
   const result = [];
   const seen = new Set();
-  for (let i = 0; i < rawList.length && result.length < 30; i += 1) {
+  for (let i = 0; i < rawList.length && result.length < 80; i += 1) {
     const item = rawList[i];
     if (!isPlainObject(item)) continue;
     const name = clampString(item.name ?? item.authorName ?? item.screenName, 48, '');
@@ -361,7 +385,7 @@ function normalizeContacts(rawList) {
     const badgeText = clampString(item.badgeText ?? item.badge ?? '', 24, '');
     const bio = clampString(item.bio, 180, '');
     const relationNote = clampString(item.relationNote ?? item.note ?? '', 80, '');
-    const followers = clampInt(item.followers, 0, 999999999, 0);
+    const followers = clampInt(item.followers, 0, 9999999999, 0);
     const relation = CONTACT_RELATIONS.has(item.relation) ? item.relation : 'none';
     const accountMode = ACCOUNT_MODES.has(item.accountMode) ? item.accountMode : 'main';
     const rawId = clampString(item.id, 64, '');
@@ -484,19 +508,22 @@ function extractInlineTopicTag(text) {
   return m ? `#${m[1].trim()}#` : '';
 }
 
-function parseCountsTuple(rawTuple) {
-  const text = String(rawTuple || '').trim();
+function parseCountsTuple(raw) {
+  const text = String(raw || '').trim();
   if (!text) return null;
-  if (!/^\d+(?:\.\d+)?\s*[万wW]?(?:\s*[,，/]\s*\d+(?:\.\d+)?\s*[万wW]?){0,2}$/.test(text)) {
+  const parts = text.split(/[,，/]/).map((s) => s.trim());
+  if (parts.length < 1 || parts.length > 3) return null;
+  // Single-token tuples must not confuse relative time labels like "2m" / "15m" (minutes) with "M" (millions).
+  const tokenRe = parts.length === 1
+    ? /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBMwWkK])?\+?$/
+    : /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\+?$/;
+  if (!parts.every((p) => tokenRe.test(p))) {
     return null;
   }
-  const parts = text.split(/[,，/]/).map((s) => {
-    const clean = s.trim().replace(/[wW]$/i, '万');
-    return clampInt(clean, 0, 99999999, 0);
-  });
-  if (parts.length === 1) return { reposts: 0, commentsCount: 0, likes: parts[0] };
-  if (parts.length === 2) return { reposts: parts[0], commentsCount: 0, likes: parts[1] };
-  return { reposts: parts[0], commentsCount: parts[1], likes: parts[2] };
+  const nums = parts.map((p) => clampInt(p, 0, 999999999, 0));
+  if (nums.length === 1) return { reposts: 0, commentsCount: 0, likes: nums[0] };
+  if (nums.length === 2) return { reposts: nums[0], commentsCount: 0, likes: nums[1] };
+  return { reposts: nums[0], commentsCount: nums[1], likes: nums[2] };
 }
 
 function parseKeyValueMap(cols) {
@@ -559,13 +586,13 @@ function normalizeWeiboKindKey(rawCol0) {
 }
 
 function isWeiboLikesToken(raw) {
-  const text = String(raw ?? '').trim();
+  const text = String(raw ?? '').trim().replace(/\+$/, '');
   if (!text) return false;
-  return /^\d+(?:\.\d+)?\s*[万wW]?$/.test(text);
+  return /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBmMwWkK])?$/.test(text);
 }
 
 function normalizeWeiboLikesToken(raw) {
-  return String(raw ?? '').trim().replace(/\s+/g, '').replace(/[wW]$/i, '万');
+  return String(raw ?? '').trim().replace(/\s+/g, '').replace(/\+$/, '').replace(/[wW]$/i, '万');
 }
 
 function isExplicitWeiboPostIdToken(raw, postMap) {
@@ -586,7 +613,7 @@ function isWeiboCommentRefToken(raw, postMap) {
 function isPlausibleWeiboAuthorToken(raw) {
   const author = stripWeiboLeadMarkers(raw);
   if (!author || author.length > 36) return false;
-  if (/^\d+(?:\.\d+)?\s*[万wW]?$/.test(author)) return false;
+  if (isWeiboLikesToken(author)) return false;
   if (/^https?:\/\//i.test(author)) return false;
   if (/[。！？!?；;\r\n]/.test(author)) return false;
   if (/^[-—=\s]+$/.test(author)) return false;
@@ -1055,6 +1082,9 @@ function tryParseWeiboPipeBlock(rawBlock) {
         if (POST_VERIFY_TYPES.has((cols[idx] || '').toLowerCase())) {
           verifyType = cols[idx].toLowerCase();
           idx += 1;
+        } else if ((cols[idx] || '').toLowerCase() === 'none') {
+          verifyType = 'passerby';
+          idx += 1;
         }
         let badgeText = '';
         if (idx < cols.length - 1 && !parseCountsTuple(cols[idx]) && !(cols[idx] || '').startsWith('#')) {
@@ -1252,7 +1282,7 @@ export function buildWeiboMemorySummary(weiboState, userName = '玩家') {
   const mainTitle = mainAcc.verifyLabel ? `（${mainAcc.verifyLabel}）` : '';
   const deltaText = mainAcc.followerDeltaText ? `，近期涨掉粉 ${mainAcc.followerDeltaText}` : '';
   lines.push(
-    `- 玩家微博大号（main，公开实名/本人账号）：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 999999999, 0)}${deltaText}；匿名吃瓜小号（alt，陌生路人马甲，角色与外界绝对不知皮下是玩家）：@${altHandle}`
+    `- 玩家微博大号（main，公开实名/本人账号）：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 9999999999, 0)}${deltaText}；匿名吃瓜小号（alt，陌生路人马甲，角色与外界绝对不知皮下是玩家）：@${altHandle}`
   );
 
   if (hotSearches.length > 0) {
@@ -1266,9 +1296,15 @@ export function buildWeiboMemorySummary(weiboState, userName = '玩家') {
   }
 
   const mainContacts = Array.isArray(weibo.contacts?.main) ? weibo.contacts.main : [];
-  const mainMutuals = mainContacts.filter((c) => c && c.relation === 'mutual').slice(0, 4);
-  if (mainMutuals.length > 0) {
-    lines.push(`- 大号互关：${mainMutuals.map((c) => `@${c.name}`).join('、')}`);
+  const mainMutuals = mainContacts.filter((c) => c && c.relation === 'mutual').slice(0, 16);
+  const mainFollowings = mainContacts.filter((c) => c && c.relation === 'following').slice(0, 12);
+  const mainFollowers = mainContacts.filter((c) => c && c.relation === 'follower').slice(0, 10);
+  const relSegments = [];
+  if (mainMutuals.length > 0) relSegments.push(`互关(${mainMutuals.map((c) => `@${c.name}`).join('、')})`);
+  if (mainFollowings.length > 0) relSegments.push(`单关(${mainFollowings.map((c) => `@${c.name}`).join('、')})`);
+  if (mainFollowers.length > 0) relSegments.push(`单向关注我的粉丝/下级(${mainFollowers.map((c) => `@${c.name}`).join('、')})`);
+  if (relSegments.length > 0) {
+    lines.push(`- 大号人脉关系：${relSegments.join('；')}`);
   }
   if (typeof weibo.recentRelationLog === 'string' && weibo.recentRelationLog.trim()) {
     lines.push(`- 近期关注变动：${clampString(weibo.recentRelationLog, 120)}`);
@@ -1452,7 +1488,7 @@ export function buildStandaloneSquarePrompt({
   if (includeBuiltinFormat) {
     systemParts.push(
       '<weibo>',
-      'profile|微博昵称|gold_v|认证头衔|128万|86|个人简介（仅首次初始化大号时输出一行）',
+      'profile|微博昵称|none或blue_v或red_v或gold_v|认证头衔|按真实体量填粉丝数(如96或45万或6800万)|关注数|个人简介（仅首次初始化大号时输出一行）',
       'delta|+1.2万',
       'hot|1|#具体热搜词条#|518万|爆',
       'hot|2|#另一条热搜词条#|320万|热',
@@ -1461,7 +1497,7 @@ export function buildStandaloneSquarePrompt({
       'comment|p1|网友昵称|路人|230|热评内容',
       'comment|p1|官方或博主昵称|官方蓝V|142|回复 @网友昵称：官博控评、博主翻牌或网友楼中楼互怼',
       'comment|已有帖子id|网友昵称|网友|88|追加到已有帖子下的回复',
-      'contact|人物名|@账号|gold_v|认证头衔|280万|mutual|main|关系备注|人物简介（仅同步人脉或关系变化时按需输出）',
+      'contact|人物或机构名|@账号|认证|认证头衔|贴合社会体量的粉丝数(如120或85万或5200万或1.1亿)|mutual或following或follower|main或alt|关系备注|人物简介（同步人脉或新关注对象登场时输出）',
       '</weibo>',
       '字段约定：',
       '1. hot 行第 2 列必须是完整热搜词条（如 #金港赛道破纪录#），第 4 列才是 爆/沸/热/新（无标可留空），严禁把 "爆/沸/热/新" 填进词条列！',
@@ -1583,11 +1619,16 @@ export function buildStandaloneSquarePrompt({
       );
     } else if (playerAction.type === 'sync_contacts') {
       const targetMode = playerAction.accountMode === 'alt' ? 'alt' : 'main';
+      const existingList = Array.isArray(weiboState?.contacts?.[targetMode]) ? weiboState.contacts[targetMode] : [];
+      const existingPreview = existingList.length > 0
+        ? `当前列表已收录（${existingList.length}）：${existingList.map((c) => `${c.name}(${c.relation}/${c.followers || 0}粉)`).join('、')}`
+        : '当前列表暂未收录微博人脉。';
       taskLines.push(
-        `【本次触发：玩家点击同步「${targetMode === 'alt' ? '匿名吃瓜小号' : '本人大号'}」的微博人脉列表】`,
+        `【本次触发：玩家点击同步「${targetMode === 'alt' ? '匿名吃瓜小号 (alt)' : '本人公开大号 (main)'}」的微博关注与人脉关系图谱】`,
+        existingPreview,
         targetMode === 'alt'
-          ? '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|alt|关系备注|简介（第 8 列账号模式必须为 "alt"，包含悄悄关注的重点角色、同好网友或垂类博主），并附一行 summary|...。'
-          : '请输出 4–6 行 contact|姓名|@账号|认证|头衔|粉丝数|关系(mutual/following/follower)|main|关系备注|简介（第 8 列账号模式必须为 "main"，贴合玩家与核心角色的真实生活/职场/社交人脉圈与常刷博主），并附一行 summary|...。'
+          ? '请全面梳理角色卡、世界书、通讯录与近期剧情，输出所有契合该【匿名吃瓜小号】冲浪逻辑的 contact|姓名或机构名|@账号|认证|头衔|真实体量粉丝数|关系(mutual/following/follower)|alt|关系备注|简介（不设 4–6 条人为上限，凡有合理关注或同好互动基础的对象应出尽出，无关联路人绝不硬凑！注意：匿名小号皮下无人知晓，除极少数知情死党小号可为 mutual 外，悄悄关注熟人大号、核心角色、所属机构官微或行业大V一律必须填 following 单关！），并附一行 summary|...。'
+          : '请全面梳理角色卡、世界书、通讯录与近期剧情，输出所有与玩家【公开实名大号】存在真实人际交集、组织隶属或合理关注逻辑的 contact|姓名或机构名|@账号|认证|头衔|真实体量粉丝数|关系(mutual/following/follower)|main|关系备注|简介（不设 4–6 条人为上限，应出尽出、宁缺毋滥；若上方已有记录的粉丝体量或单/互关方向失真，请一并输出修正行覆盖！严格校验：①粉丝量须匹配社会体量——跨国巨头/核心公共机构/顶流为千万至上亿级，名企/主流媒体/知名人物为数百万至两千万级，垂类专家/院所高管为十余万至数百万级，普通个体主号仅几十至上千粉；②关系方向须匹配现实礼节与地位——亲友伴侣与平等熟人为 mutual，直属下级/下辖部门或自家集团工作室官微面对上位者主号必回关为 mutual 或主动关注为 follower，无私交的公众大V/外部大机构为 following，单向追随玩家的下属/追求者/普通粉丝为 follower），并附一行 summary|...。'
       );
     }
   } else if (topicTag) {
@@ -1602,14 +1643,14 @@ export function buildStandaloneSquarePrompt({
     const followedContacts = rawContacts.filter((c) => c && (c.relation === 'mutual' || c.relation === 'following'));
     const followedSummary = followedContacts.length > 0
       ? followedContacts
-          .slice(0, 12)
-          .map((c) => `@${c.name}${c.badgeText ? `（${c.badgeText}）` : ''}`)
+          .slice(0, 48)
+          .map((c) => `@${c.name}${c.badgeText ? `（${c.badgeText}·${c.relation === 'mutual' ? '互关' : '单关'}）` : `（${c.relation === 'mutual' ? '互关' : '单关'}）`}`)
           .join('、')
-      : `@${charName} 及身边核心熟人、所在公司/机构官方蓝V`;
+      : `@${charName} 及身边核心熟人、相关组织/企业官方蓝V`;
     taskLines.push(
       `【本次触发：玩家切到微博「关注」页，专门刷新「${modeTitle}」的关注流动态！】`,
       `当前账号已关注/互关名单：${followedSummary}`,
-      `请专门生成 5–7 条全部出自上述【已关注人物 / 核心角色 / 玩家关注的所属公司或行业官方蓝V（blue_v）】的最新 post 动态（每条紧跟 3–4 行熟人互动或员工/粉丝整活 comment 评论，所有楼中楼或官博回复均须独立成行以 comment|对应postId| 开头；严禁混入未关注的陌生营销号废帖！若新引入玩家理应关注的熟人或所属公司官微，可同步附 contact|...|following|${activeMode}|... 行），并顺带更新 hot 热搜与 summary。`
+      `请专门生成 5–7 条全部出自上述【已关注人物 / 核心角色 / 玩家关注的关联企业或公共机构官方蓝V（blue_v）】的最新 post 动态（每条紧跟 3–4 行熟人互动或员工/网友整活 comment 评论，所有楼中楼或官博回复均须独立成行以 comment|对应postId| 开头；严禁混入未关注的陌生营销号废帖！若本轮新登场尚未在上方名单中的发博熟人或官方蓝V，请务必同步附一行经过体量与关系方向推演的 contact|姓名|@账号|认证|头衔|真实体量粉丝数|${activeMode === 'alt' ? 'following或极少数知情死党mutual' : 'mutual或following（实名大号对熟人、直属下级及自家/下辖机构官微须为mutual互关，对无私交外部大V才填following单关）'}|${activeMode}|关系备注|简介），并顺带更新 hot 热搜与 summary。`
     );
   } else {
     taskLines.push(
@@ -1642,7 +1683,7 @@ export function buildStandaloneSquarePrompt({
   if (incompleteWeiboContacts.length > 0) {
     taskLines.push(
       '【待自动补全的手动关注空白档案（玩家仅输入了名字关注以下人物，请在本轮 <weibo> 中顺带输出对应的 contact|原名|@个性化英文或拼音账号|认证(gold_v/blue_v/red_v/none)|认证头衔|粉丝数|原关系|账号模式(main或alt)|关系备注|鲜活个人简介 将空白资料一次补齐！）】：',
-      ...incompleteWeiboContacts.slice(0, 8).map(
+      ...incompleteWeiboContacts.slice(0, 30).map(
         ({ c, modeKey }) => `- ${c.name}（所属列表：${modeKey}，保持关系：${c.relation || 'following'}）`
       )
     );
@@ -1650,7 +1691,7 @@ export function buildStandaloneSquarePrompt({
 
   if (!initialized) {
     taskLines.push(
-      `【必填初始化】：玩家大号尚未初始化，请务必根据玩家「${userName}」${personaSnippet ? `的人设「${personaSnippet}」` : ''}输出一行 profile|微博昵称|认证(gold_v/red_v/blue_v/none)|认证头衔|粉丝数|关注数|个人简介。`
+      `【必填初始化】：玩家大号尚未初始化，请务必根据玩家「${userName}」${personaSnippet ? `的人设「${personaSnippet}」` : ''}真实社会层级与公众知名度，输出一行 profile|微博昵称|认证(普通个体填none，公众名人/权威大V/机构填red_v或gold_v或blue_v)|认证头衔(普通人可留空)|贴合真实身份体量的粉丝数(普通人几十至上千，大V/高位公众人物按实际层级填数十万至数千万+)|关注数|个人简介。`
     );
   }
 

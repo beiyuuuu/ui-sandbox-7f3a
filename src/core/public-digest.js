@@ -158,7 +158,7 @@ export function buildPublicDigest(chatState, { charName = '', userName = '玩家
 /**
  * 通讯录熟人池摘要：供朋友圈 / 私信后台生成优先复用熟人，不凭空造过多新人物。
  */
-export function buildContactsPoolSummary(contactsState, { maxPeople = 14 } = {}) {
+export function buildContactsPoolSummary(contactsState, { maxPeople = 80 } = {}) {
   const items = Array.isArray(contactsState?.items) ? contactsState.items : [];
   if (items.length === 0) return '';
   const rows = items

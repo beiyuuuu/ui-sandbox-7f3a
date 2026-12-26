@@ -124,7 +124,9 @@ const FIELD_ALIASES = Object.freeze({
     锁推小号: 'viewer_priv',
     followers: 'followers',
     粉丝: 'followers',
+    粉丝数: 'followers',
     following_count: 'following_count',
+    followingcount: 'following_count',
     关注数: 'following_count',
   },
   post: {
@@ -357,29 +359,33 @@ function parseOptionalBoolean(value) {
   return undefined;
 }
 
-function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
+function parseNumericCount(value, fallback = 0, min = 0, max = 9999999999) {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return Math.min(max, Math.max(min, Math.round(value)));
   }
   if (typeof value !== 'string') return fallback;
-  const trimmed = value.replace(/,/g, '').trim();
+  const trimmed = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
   if (!trimmed) return fallback;
 
-  const mMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:m|M|百万)$/);
-  if (mMatch) {
-    const parsed = Math.round(Number(mMatch[1]) * 1000000);
-    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+  const unitRules = [
+    [/^(-?\d+(?:\.\d+)?)(?:b|B|十亿)$/, 1e9],
+    [/^(-?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^(-?\d+(?:\.\d+)?)千万$/, 1e7],
+    [/^(-?\d+(?:\.\d+)?)(?:m|M|百万)$/, 1e6],
+    [/^(-?\d+(?:\.\d+)?)(?:万|w|W)$/, 1e4],
+    [/^(-?\d+(?:\.\d+)?)(?:千|k|K)$/, 1e3],
+  ];
+  for (const [regex, factor] of unitRules) {
+    const match = trimmed.match(regex);
+    if (match) {
+      const parsed = Math.round(Number(match[1]) * factor);
+      if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+    }
   }
-
-  const wanMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:万|w|W)$/);
-  if (wanMatch) {
-    const parsed = Math.round(Number(wanMatch[1]) * 10000);
-    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
-  }
-
-  const kMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:千|k|K)$/);
-  if (kMatch) {
-    const parsed = Math.round(Number(kMatch[1]) * 1000);
+  const yiWan = trimmed.match(/^(-?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
+  if (yiWan) {
+    const sign = Number(yiWan[1]) < 0 ? -1 : 1;
+    const parsed = Math.round((Math.abs(Number(yiWan[1])) * 1e8 + Number(yiWan[2]) * 1e4) * sign);
     if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
   }
 
@@ -545,10 +551,10 @@ function normalizeMainAccount(raw, userName = '玩家') {
         ? cleanText(src.location, 80, '')
         : 'Shanghai',
     joined: cleanText(src.joined, 60, 'Joined March 2022') || 'Joined March 2022',
-    verified: normalizeVerified(src.verified, 'blue'),
+    verified: normalizeVerified(src.verified, src.initializedFromPersona === true ? 'blue' : 'none'),
     protected: typeof src.protected === 'boolean' ? src.protected : false,
-    followers: parseNumericCount(src.followers, 482000, 0, 999999999),
-    following: parseNumericCount(src.following, 86, 0, 999999999),
+    followers: parseNumericCount(src.followers, src.initializedFromPersona === true ? 482000 : 128, 0, 9999999999),
+    following: parseNumericCount(src.following, 86, 0, 9999999999),
     initializedFromPersona: src.initializedFromPersona === true,
   };
 }
@@ -594,6 +600,16 @@ function normalizeProfileRow(raw, idx) {
     location: cleanText(raw.location, 80, ''),
     verified: normalizeVerified(raw.verified, 'none'),
     protected: parseBooleanFlag(raw.protected, false),
+    followers:
+      raw.followers !== undefined && raw.followers !== null && String(raw.followers).trim() !== ''
+        ? parseNumericCount(raw.followers, null, 0, 9999999999)
+        : null,
+    followingCount:
+      (raw.followingCount ?? raw.following_count) !== undefined
+      && (raw.followingCount ?? raw.following_count) !== null
+      && String(raw.followingCount ?? raw.following_count).trim() !== ''
+        ? parseNumericCount(raw.followingCount ?? raw.following_count, null, 0, 9999999999)
+        : null,
     following: parseBooleanFlag(raw.following, false),
     followsViewer: parseBooleanFlag(raw.followsViewer ?? raw.follows_viewer, false),
     pendingFollowRequest: parseBooleanFlag(
@@ -1547,6 +1563,8 @@ export function applyXPayload(
           location: '',
           verified: 'none',
           protected: false,
+          followers: null,
+          followingCount: null,
           following: false,
           followsViewer: false,
           pendingFollowRequest: false,
@@ -1576,6 +1594,18 @@ export function applyXPayload(
       if (fields.verified) existing.verified = normalizeVerified(fields.verified, existing.verified);
       const prot = parseOptionalBoolean(fields.protected);
       if (prot !== undefined) existing.protected = prot;
+      if (fields.followers !== undefined && String(fields.followers).trim() !== '') {
+        const parsedFollowers = parseNumericCount(fields.followers, -1, 0, 9999999999);
+        if (parsedFollowers >= 0) existing.followers = parsedFollowers;
+      }
+      const rawFollowingCnt =
+        fields.following_count !== undefined && String(fields.following_count).trim() !== ''
+          ? fields.following_count
+          : (fields.following !== undefined && /^\d/.test(String(fields.following).trim()) ? fields.following : undefined);
+      if (rawFollowingCnt !== undefined && String(rawFollowingCnt).trim() !== '') {
+        const parsedFollowingCnt = parseNumericCount(rawFollowingCnt, -1, 0, 9999999999);
+        if (parsedFollowingCnt >= 0) existing.followingCount = parsedFollowingCnt;
+      }
       const fol = parseOptionalBoolean(fields.following);
       if (fol !== undefined && (fol === true || !existing.following)) existing.following = fol;
       const folViewer = parseOptionalBoolean(fields.follows_viewer);
@@ -1714,8 +1744,10 @@ export function applyXPayload(
           location: '',
           verified,
           protected: isProtected,
+          followers: null,
+          followingCount: null,
           following: Boolean(isProtected || autoFollowAuthors),
-          followsViewer: false,
+          followsViewer: Boolean(isProtected),
           pendingFollowRequest: false,
         });
       } else if (!viewerMode && linkedProfile && autoFollowAuthors) {
@@ -1770,6 +1802,8 @@ export function applyXPayload(
             location: '',
             verified,
             protected: isProtected,
+            followers: null,
+            followingCount: null,
             following: false,
             followsViewer: false,
             pendingFollowRequest: true,
@@ -2416,7 +2450,7 @@ export function buildXMemorySummary(xState) {
   const activeModeLabel =
     state.activeAccount === 'priv'
       ? `🔒 锁推私密小号 ${priv.name}(${priv.handle})`
-      : `公开蓝标大号 ${main.name || '玩家'}(${main.handle || '@player'})`;
+      : `公开主号 ${main.name || '玩家'}(${main.handle || '@player'} · ${main.followers || 0}粉)`;
 
   const lines = [
     `- 玩家当前切换身份：${activeModeLabel}｜大号：${main.name || '未命名'}(${main.handle || '@main'})｜锁推小号：${priv.name}(${priv.handle} 🔒)`,
@@ -2727,26 +2761,26 @@ export function buildStandaloneXPrompt({
     const followedProfiles = state.profiles.filter((p) => p.following);
     if (feedSubtab === 'locked') {
       const lockPeers = state.profiles
-        .filter((p) => p.protected || p.following)
-        .slice(0, 8)
+        .filter((p) => p.protected || (p.following && p.followsViewer))
+        .slice(0, 32)
         .map((p) => `${p.name}(${p.handle}${p.protected ? '🔒' : ''})`)
         .join('、');
       taskLines.push(
         '【本次触发：玩家专门切到「🔒 锁推圈」定向刷新私密锁推流（100% 私密锁推专场！）】',
-        lockPeers ? `当前锁推圈互关/熟人池：${lockPeers}` : `核心角色：「${host}」及亲近熟人圈`,
-        `请专门生成 5–6 条高浓度的私密锁推 [post | ... | protected=true | ...]（所有推文必须带 protected=true！严禁刷公域陌生营销号！重点围绕「${host}」的锁推小号深夜真心话、2–3 条连发串推 Thread、互关死党私下吐槽，以及 0–1 条 deleted=true 的 ⚡ 秒删截屏抓包），并为这些锁推搭配 4–6 条互关熟人之间的私密 [reply|...] 与 1–2 条 [notif|...]（如 deleted_catch 或锁推提及）。`
+        lockPeers ? `当前锁推圈互关/熟人池：${lockPeers}` : `核心角色：「${host}」及亲近互关熟人圈`,
+        `请专门生成 5–6 条高浓度的私密锁推 [post | ... | protected=true | ...]（所有推文必须带 protected=true！严禁刷公域陌生营销号！新登场的锁推小号请同步输出 [profile | ... | protected=true | followers=个位数至二十余粉 | following=true | follows_viewer=true | bio=...]；重点围绕「${host}」锁推小号深夜真心话、2–3 条连发串推 Thread、互关挚友私下吐槽及 0–1 条 deleted=true 秒删抓包），搭配 4–6 条互关熟人私密 [reply|...] 与 1–2 条 [notif|...]。`
       );
     } else if (feedSubtab === 'following') {
       const followedList = followedProfiles
-        .slice(0, 10)
-        .map((p) => `${p.name}(${p.handle}${p.protected ? '🔒' : ''})`)
+        .slice(0, 45)
+        .map((p) => `${p.name}(${p.handle}${p.protected ? '🔒' : ''}·${p.followsViewer ? '互关' : '单关'})`)
         .join('、');
       taskLines.push(
         '【本次触发：玩家专门切到「Following（正在关注）」定向刷新关注流】',
         followedList
           ? `玩家当前已关注账号：${followedList}`
-          : `玩家关注的核心圈层：「${host}」及身边熟人/常看同行（请一并输出 [profile | ... | following=true] 建立关注状态）`,
-        `请专门生成 5–7 条全部来自玩家已关注账号（包含「${host}」大小号及已关注熟人/同行，新登场关注对象请先输出一行带 following=true 的 [profile|...]）的新推文 [post|...]，严禁混入未关注的无关路人废帖，并为热门推文附上 3–5 条熟人/粉丝 [reply|...] 与 1–2 条 [notif|...]。`
+          : `玩家关注的核心圈层：「${host}」及身边熟人、关联组织官号与常看同行（请同步输出 [profile | ... | followers=... | following=true | follows_viewer=true或false] 建立完整关注与回关关系）`,
+        `请专门生成 5–7 条全部来自玩家已关注账号（包含「${host}」大小号、已关注熟人及关联企业/机构官方号；新登场关注对象必须同步输出带真实体量 followers=...、following=true 及准确裁决 follows_viewer=true/false 的 [profile|...]——公开主号下亲友熟人、直属下级及自家/下辖机构官号必回关 follows_viewer=true，无私交的外部名人/跨国大机构或玩家用锁推小号单向视奸时才设 follows_viewer=false）的新推文 [post|...]，严禁混入未关注的无关路人废帖，并为热门推文附上 3–5 条 [reply|...] 与 1–2 条 [notif|...]。`
       );
     } else {
       taskLines.push(
@@ -2779,8 +2813,8 @@ export function buildStandaloneXPrompt({
   });
   if (incompleteXProfiles.length > 0) {
     taskLines.push(
-      '【待自动补全的手动关注账号（玩家仅输入了名字手动关注以下人物，缺少真实英文/拼音 @handle、认证、简介与所在地，本轮必须在 <x-app> 中顺带输出对应的 [profile | name=原名 | handle=@贴合人设的英文或拼音ID | verified=blue/gold/none | bio=鲜活简介 | location=常驻地 | following=true] 将空白档案一次补齐！）】：',
-      ...incompleteXProfiles.slice(0, 8).map((p) => `- ${p.name}（当前占位 ID：${p.handle}，following=${Boolean(p.following)}）`)
+      '【待自动补全的手动关注账号（玩家仅输入了名字关注以下人物，本轮必须在 <x-app> 中顺带输出对应的 [profile | name=原名 | handle=@贴合人设的英文或拼音ID | verified=blue/gold/none | followers=贴合社会体量的真实粉丝数 | following=true | follows_viewer=按双方真实关系与上下级礼节填true或false | location=常驻地 | bio=鲜活简介] 将空白档案一次补齐！）】：',
+      ...incompleteXProfiles.slice(0, 30).map((p) => `- ${p.name}（当前占位 ID：${p.handle}，following=${Boolean(p.following)}）`)
     );
   }
 

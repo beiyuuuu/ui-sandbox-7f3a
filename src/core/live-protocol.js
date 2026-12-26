@@ -129,27 +129,37 @@ function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
     return Math.min(max, Math.max(min, Math.round(value)));
   }
   if (typeof value !== 'string') return fallback;
-  const trimmed = value.replace(/,/g, '').trim();
-  if (!trimmed) return fallback;
+  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
+  if (!cleaned) return fallback;
 
-  const wanMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:万|w|W)$/);
-  if (wanMatch) {
-    const parsed = Math.round(Number(wanMatch[1]) * 10000);
+  const unitRules = [
+    [/^(-?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^(-?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^(-?\d+(?:\.\d+)?)千万$/, 1e7],
+    [/^(-?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
+    [/^(-?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^(-?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+  ];
+  for (const [regex, factor] of unitRules) {
+    const match = cleaned.match(regex);
+    if (match) {
+      const parsed = Math.round(Number(match[1]) * factor);
+      if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+    }
+  }
+  const yiWan = cleaned.match(/^(-?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
+  if (yiWan) {
+    const sign = Number(yiWan[1]) < 0 ? -1 : 1;
+    const parsed = Math.round((Math.abs(Number(yiWan[1])) * 1e8 + Number(yiWan[2]) * 1e4) * sign);
     if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
   }
 
-  const kMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*(?:千|k|K)$/);
-  if (kMatch) {
-    const parsed = Math.round(Number(kMatch[1]) * 1000);
-    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
-  }
-
-  const direct = Number(trimmed);
+  const direct = Number(cleaned);
   if (Number.isFinite(direct)) {
     return Math.min(max, Math.max(min, Math.round(direct)));
   }
 
-  const embedded = trimmed.match(/-?\d+(?:\.\d+)?/);
+  const embedded = cleaned.match(/-?\d+(?:\.\d+)?/);
   if (embedded) {
     const num = Number(embedded[0]);
     if (Number.isFinite(num)) return Math.min(max, Math.max(min, Math.round(num)));
@@ -1986,7 +1996,7 @@ export function buildStandaloneLiveLobbyPrompt({
       ].join('\n')
     : [
         '【本次触发：刷新发现页直播广场（未限定单一方向）】',
-        `请生成 6–8 个多元鲜活的实时直播间（每个直播间附 3 条初始弹幕）：若符合当前剧情时机，可包含「${mainChar}」或身边熟人的突击开播/侧面入镜，同时搭配完全不同于上一批的新鲜野生直播频道。`,
+        `请生成 6–8 个多元鲜活的实时直播间（每个直播间附 3 条初始弹幕）：若符合当前剧情时机，可包含「${mainChar}」或身边熟人的突击开播/侧面入镜，同时搭配不同于上一批的新鲜野生直播频道；各房间的「在线=」人数必须严格匹配主播知名度与场面体量（普通个体/小众野生机位 10～200 人，垂类达人/中腰部主播 800～2万，顶流公众人物/大型官方直播 10万～数百万+），严禁体量倒挂。`,
       ].join('\n');
 
   const userContent = [

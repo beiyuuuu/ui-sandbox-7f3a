@@ -136,7 +136,7 @@ const VALID_FORUM_TABS = new Set(['for_you', 'following']);
 const MAX_FINGERPRINTS = 200;
 const MAX_POSTS = 80;
 const MAX_HOT_SEARCHES = 15;
-const MAX_CONTACTS = 80;
+const MAX_CONTACTS = 160;
 export const MAX_IMESSAGE_CONTACTS = 500;
 export const DEFAULT_IMESSAGE_CONTEXT_MESSAGES = 20;
 export const DEFAULT_IMESSAGE_STORED_MESSAGES = 2000;
@@ -185,8 +185,33 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function parseStorageSocialNumber(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return NaN;
+  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
+  if (!cleaned) return NaN;
+  const unitRules = [
+    [/^([+-]?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^([+-]?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^([+-]?\d+(?:\.\d+)?)千万$/, 1e7],
+    [/^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
+    [/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^([+-]?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+  ];
+  for (const [regex, factor] of unitRules) {
+    const m = cleaned.match(regex);
+    if (m) return Number(m[1]) * factor;
+  }
+  const yiWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
+  if (yiWan) {
+    const sign = Number(yiWan[1]) < 0 ? -1 : 1;
+    return (Math.abs(Number(yiWan[1])) * 1e8 + Number(yiWan[2]) * 1e4) * sign;
+  }
+  return Number(cleaned);
+}
+
 function clampNumber(value, min, max, fallback) {
-  const num = Number(value);
+  const num = parseStorageSocialNumber(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
 }
@@ -492,7 +517,7 @@ function normalizeContactRecord(raw, fallbackIndex = 0) {
   const badgeText = clampString(raw.badgeText, 24, '');
   const bio = clampString(raw.bio, 180, '');
   const relationNote = clampString(raw.relationNote, 80, '');
-  const followers = clampInt(raw.followers, 0, 999999999, 0);
+  const followers = clampInt(raw.followers, 0, 9999999999, 0);
   const relation = VALID_RELATIONS.has(raw.relation) ? raw.relation : 'none';
   const id = clampString(raw.id, 64, '') || `contact_${fallbackIndex}_${name.replace(/\s+/g, '_')}`;
   return {
@@ -1204,7 +1229,7 @@ export function normalizeChatState(raw) {
             verifyType: VALID_VERIFY_TYPES.has(rawMain.verifyType) ? rawMain.verifyType : 'none',
             verifyLabel: clampString(rawMain.verifyLabel, 48, ''),
             bio: clampString(rawMain.bio, 180, ''),
-            followers: clampInt(rawMain.followers, 0, 999999999, 0),
+            followers: clampInt(rawMain.followers, 0, 9999999999, 0),
             following: clampInt(rawMain.following, 0, 9999999, 12),
             followerDeltaText: clampString(rawMain.followerDeltaText, 32, ''),
             initializedFromPersona: Boolean(rawMain.initializedFromPersona),
@@ -1214,7 +1239,7 @@ export function normalizeChatState(raw) {
             verifyType: VALID_VERIFY_TYPES.has(rawAlt.verifyType) ? rawAlt.verifyType : 'none',
             verifyLabel: clampString(rawAlt.verifyLabel, 48, defaults.apps.weibo.accounts.alt.verifyLabel),
             bio: clampString(rawAlt.bio, 180, defaults.apps.weibo.accounts.alt.bio),
-            followers: clampInt(rawAlt.followers, 0, 999999999, defaults.apps.weibo.accounts.alt.followers),
+            followers: clampInt(rawAlt.followers, 0, 9999999999, defaults.apps.weibo.accounts.alt.followers),
             following: clampInt(rawAlt.following, 0, 9999999, defaults.apps.weibo.accounts.alt.following),
             followerDeltaText: clampString(rawAlt.followerDeltaText, 32, ''),
           },
@@ -1375,19 +1400,8 @@ export function cancelPendingMetadataSave() {
 
 export function parseFollowerDelta(deltaText) {
   if (typeof deltaText !== 'string') return 0;
-  const trimmed = deltaText.trim().replace(/,/g, '');
-  if (!trimmed) return 0;
-  const wanMatch = trimmed.match(/^([+-]?\d+(?:\.\d+)?)\s*万$/);
-  if (wanMatch) {
-    const num = Number(wanMatch[1]);
-    return Number.isFinite(num) ? Math.round(num * 10000) : 0;
-  }
-  const plainMatch = trimmed.match(/^([+-]?\d+)$/);
-  if (plainMatch) {
-    const num = Number(plainMatch[1]);
-    return Number.isFinite(num) ? Math.round(num) : 0;
-  }
-  return 0;
+  const parsed = parseStorageSocialNumber(deltaText);
+  return Number.isFinite(parsed) ? Math.round(parsed) : 0;
 }
 
 export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', options = {}) {
@@ -1417,7 +1431,7 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
       if (init.verifyLabel) main.verifyLabel = init.verifyLabel;
       if (init.bio) main.bio = init.bio;
       if (typeof init.followers === 'number' && Number.isFinite(init.followers)) {
-        main.followers = clampInt(init.followers, 0, 999999999, main.followers);
+        main.followers = clampInt(init.followers, 0, 9999999999, main.followers);
       }
       if (typeof init.following === 'number' && Number.isFinite(init.following)) {
         main.following = clampInt(init.following, 0, 9999999, main.following);
@@ -1471,7 +1485,7 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
       const { postId: _ignoredPostId, ...cleanComment } = comment;
       targetPost.comments.push(deepClone(cleanComment));
       targetPost.commentsCount = Math.max(
-        clampInt(targetPost.commentsCount, 0, 99999999, 0) + 1,
+        clampInt(targetPost.commentsCount, 0, 999999999, 0) + 1,
         targetPost.comments.length
       );
       addedComments += 1;
@@ -1509,6 +1523,17 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
           ? options.defaultContactAccountMode
           : (weibo.activeAccount === 'alt' ? 'alt' : 'main');
         const cList = weibo.contacts[targetMode];
+        const dirItems = Array.isArray(next.apps?.contacts?.items) ? next.apps.contacts.items : [];
+        const isKnownAcquaintance = (authorName, authorHandle) => {
+          const cleanN = String(authorName || '').trim().toLowerCase();
+          const cleanH = normalizeHandleKey(authorHandle);
+          return dirItems.some((it) => {
+            if (!it || !it.name) return false;
+            if (String(it.name).trim().toLowerCase() === cleanN) return true;
+            if (cleanH && it.handle && normalizeHandleKey(it.handle) === cleanH) return true;
+            return false;
+          });
+        };
         for (const fp of freshPosts) {
           if (!fp || fp.isPlayerPost || !fp.authorName) continue;
           const already = cList.find(
@@ -1517,20 +1542,28 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
               (fp.authorHandle && normalizeHandleKey(c.handle) === normalizeHandleKey(fp.authorHandle))
           );
           if (!already) {
+            const inferredRel =
+              targetMode === 'main' && isKnownAcquaintance(fp.authorName, fp.authorHandle)
+                ? 'mutual'
+                : 'following';
             const autoContact = normalizeContactRecord(
               {
                 name: fp.authorName,
                 handle: fp.authorHandle || `@${fp.authorName}`,
                 verifyType: fp.verifyType === 'passerby' ? 'none' : fp.verifyType,
                 badgeText: fp.badgeText || '',
-                relation: 'following',
+                relation: inferredRel,
                 accountMode: targetMode,
               },
               cList.length
             );
             if (autoContact) cList.push(autoContact);
           } else if (already.relation === 'none' || already.relation === 'follower') {
-            already.relation = already.relation === 'follower' ? 'mutual' : 'following';
+            already.relation =
+              already.relation === 'follower'
+              || (targetMode === 'main' && isKnownAcquaintance(fp.authorName, fp.authorHandle))
+                ? 'mutual'
+                : 'following';
           }
         }
       }
@@ -1587,7 +1620,7 @@ export function mergeWeiboUpdate(chatState, parsedData, fingerprint = '', option
         if (!existing.badgeText && normalized.badgeText) existing.badgeText = normalized.badgeText;
         if (!existing.bio && normalized.bio) existing.bio = normalized.bio;
         if (!existing.relationNote && normalized.relationNote) existing.relationNote = normalized.relationNote;
-        if (normalized.followers > 0 && (!existing.followers || existing.followers === 0)) {
+        if (normalized.followers > 0) {
           existing.followers = normalized.followers;
         }
         if (VALID_RELATIONS.has(rawContact.relation)) {
@@ -1686,7 +1719,7 @@ export function updateWeiboProfile(chatState, accountMode, patch, { fallbackUser
   if (typeof patch.verifyLabel === 'string') target.verifyLabel = clampString(patch.verifyLabel, 48, '');
   if (typeof patch.bio === 'string') target.bio = clampString(patch.bio, 180, '');
   if (patch.followers !== undefined) {
-    target.followers = clampInt(patch.followers, 0, 999999999, target.followers);
+    target.followers = clampInt(patch.followers, 0, 9999999999, target.followers);
   }
   if (patch.following !== undefined) {
     target.following = clampInt(patch.following, 0, 9999999, target.following);
@@ -1729,10 +1762,10 @@ export function togglePostLike(chatState, postId) {
   if (!post) return next;
   if (post.likedByMe) {
     post.likedByMe = false;
-    post.likes = Math.max(0, clampInt(post.likes, 0, 99999999, 0) - 1);
+    post.likes = Math.max(0, clampInt(post.likes, 0, 999999999, 0) - 1);
   } else {
     post.likedByMe = true;
-    post.likes = clampInt(post.likes, 0, 99999999, 0) + 1;
+    post.likes = clampInt(post.likes, 0, 999999999, 0) + 1;
   }
   return next;
 }
@@ -1748,10 +1781,10 @@ export function toggleCommentLike(chatState, { postId, commentId } = {}) {
   if (!comment) return next;
   if (comment.likedByMe) {
     comment.likedByMe = false;
-    comment.likes = Math.max(0, clampInt(comment.likes, 0, 99999999, 0) - 1);
+    comment.likes = Math.max(0, clampInt(comment.likes, 0, 999999999, 0) - 1);
   } else {
     comment.likedByMe = true;
-    comment.likes = clampInt(comment.likes, 0, 99999999, 0) + 1;
+    comment.likes = clampInt(comment.likes, 0, 999999999, 0) + 1;
   }
   return next;
 }
@@ -1884,7 +1917,7 @@ export function deleteWeiboComment(chatState, { postId = '', commentId = '' } = 
   if (deleted && post.commentsCount !== null) {
     post.commentsCount = Math.max(
       post.comments.length,
-      Math.max(0, clampInt(post.commentsCount, 0, 99999999, 0) - 1)
+      Math.max(0, clampInt(post.commentsCount, 0, 999999999, 0) - 1)
     );
   }
   return { state: next, deleted };
@@ -1985,7 +2018,7 @@ export function addManualContact(
     if (badgeText) existing.badgeText = clampString(badgeText, 24, '');
     if (bio) existing.bio = clampString(bio, 180, '');
     if (relationNote) existing.relationNote = clampString(relationNote, 80, '');
-    if (followers > 0) existing.followers = clampInt(followers, 0, 999999999, existing.followers);
+    if (followers > 0) existing.followers = clampInt(followers, 0, 9999999999, existing.followers);
     existing.relation = safeRelation;
     if (!prevFollowing && nextFollowing) {
       next.apps.weibo.accounts[mode].following += 1;
@@ -2005,7 +2038,7 @@ export function addManualContact(
     badgeText: clampString(badgeText, 24, ''),
     bio: clampString(bio, 180, ''),
     relationNote: clampString(relationNote, 80, ''),
-    followers: clampInt(followers, 0, 999999999, 0),
+    followers: clampInt(followers, 0, 9999999999, 0),
     relation: safeRelation,
   };
 

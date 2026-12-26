@@ -45,6 +45,7 @@ import {
   parseIMessageQuotePrefix,
   summarizeIMessageTextForQuote,
 } from '../core/imessage-protocol.js';
+import { parseHumanSocialCount } from '../core/protocol.js';
 import { PRESET_SLOT_CATALOG } from '../core/memory-bridge.js';
 import {
   sanitizeCustomMediaUrl,
@@ -1939,6 +1940,11 @@ export function createCyberPhoneUI(callbacks) {
     }
     ui.imFilterMenu = false;
     ui.imMoreMenu = false;
+    if (s !== vm.activeScreen) {
+      ui.shareSheet = null;
+      ui.mediaLightbox = null;
+      ui.imLightbox = null;
+    }
     if (s !== 'imessage') {
       ui.imSelectMode = false;
       ui.imSelectedIds.clear();
@@ -2506,15 +2512,7 @@ export function createCyberPhoneUI(callbacks) {
     if (!d) return;
     const mode = vm.weibo.activeAccount;
     const acc = activeAccount();
-    const rawFollowersStr = String(d.followers || '').replace(/[,，\s]+/g, '').replace(/\+$/, '');
-    const yiWanM = rawFollowersStr.match(/^(\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
-    const unitM = rawFollowersStr.match(/^(\d+(?:\.\d+)?)(十亿|亿|千万|百万|万|千|[bBmMwWkK])?$/);
-    const unitScale = { '十亿': 1e9, '亿': 1e8, '千万': 1e7, '百万': 1e6, '万': 1e4, '千': 1e3, b: 1e9, B: 1e9, m: 1e6, M: 1e6, w: 1e4, W: 1e4, k: 1e3, K: 1e3 };
-    const f = yiWanM
-      ? Math.round(Number(yiWanM[1]) * 1e8 + Number(yiWanM[2]) * 1e4)
-      : unitM
-        ? Math.round(Number(unitM[1]) * (unitM[2] ? unitScale[unitM[2]] : 1))
-        : num(rawFollowersStr);
+    const f = parseHumanSocialCount(String(d.followers ?? ''), { allowLowerM: true });
     const patch = {
       handle: str(d.handle).trim().slice(0, 30),
       verifyType: oneOf(d.verifyType, ['gold_v', 'red_v', 'blue_v', 'none'], 'none'),
@@ -9249,7 +9247,7 @@ export function createCyberPhoneUI(callbacks) {
             appId: 'imessage',
             postId: messageId,
             messageId,
-            contactId: activeObj?.id || '',
+            contactId: str(contact?.id).trim(),
             contactName,
             authorName: isMe ? (vm.userName || '我') : (senderName || contactName),
             authorHandle: '',
@@ -9505,6 +9503,7 @@ export function createCyberPhoneUI(callbacks) {
 
         const bubbleAnchor = h('div', { class: `st-cp-imapp-bubble-anchor ${m.side}` },
           renderBubbleDualPopover(m, m.side, i === 0),
+          renderConnectedQuoteRef(m.quote, m.side),
           contentNode);
 
         const bubbleBodyCol = h('div', { class: `st-cp-imapp-bubble-col ${m.side}` },
@@ -9524,7 +9523,6 @@ export function createCyberPhoneUI(callbacks) {
                 },
               }, senderDisplay)
             : null,
-          renderConnectedQuoteRef(m.quote, m.side),
           bubbleAnchor,
           m.translation ? h('button', {
             type: 'button',
@@ -12791,6 +12789,11 @@ export function createCyberPhoneUI(callbacks) {
     const forceAiPaint =
       vm.activeScreen === 'ai' &&
       (prevScreen !== 'ai' || prevGen !== vm.isGenerating || prevAiSig !== nextAiSig);
+    if (prevScreen !== vm.activeScreen) {
+      ui.shareSheet = null;
+      ui.mediaLightbox = null;
+      ui.imLightbox = null;
+    }
     if ((prevScreen === 'live' && vm.activeScreen !== 'live') || (prevOpen && !vm.isOpen && (prevScreen === 'live' || vm.activeScreen === 'live'))) {
       try { liveSubApp.resetState(); } catch (_) { /* ignore */ }
     }
@@ -12824,7 +12827,7 @@ export function createCyberPhoneUI(callbacks) {
     const photosChanged = prevPhotosSig !== computePhotosSig(vm);
     const mediaScreensActive = vm.activeScreen === 'camera' || Boolean(ui.mediaLightbox);
     const identityChanged = prevIdentitySig !== computeIdentitySig(vm);
-    const nextLiveFrameSig = `${str(vm.live?.frameUrl)}|${arr(vm.live?.rooms).map((r) => `${str(r?.id)}:${str(r?.frameUrl)}`).join(',')}`;
+    const nextLiveFrameSig = `${str(vm.live?.frameUrl)}|${arr(vm.live?.scenes).length}:${str(arr(vm.live?.scenes).at(-1)?.id)}:${arr(vm.live?.comments).length}:${str(arr(vm.live?.comments).at(-1)?.id)}|${arr(vm.live?.rooms).map((r) => `${str(r?.id)}:${str(r?.frameUrl)}:${arr(r?.scenes).length}:${str(arr(r?.scenes).at(-1)?.id)}:${arr(r?.comments).length}:${str(arr(r?.comments).at(-1)?.id)}`).join(',')}`;
     const liveFrameChanged = prevLiveImgGen !== vm.liveImageGenEnabled ||
       prevLiveFrameGen !== vm.liveFrameGenerating ||
       prevLiveFrameSig !== nextLiveFrameSig;

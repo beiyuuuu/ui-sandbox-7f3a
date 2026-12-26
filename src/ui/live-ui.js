@@ -2667,15 +2667,20 @@ export function createLiveSubApp({ getDoc, getWin, notifyIsland } = {}) {
       refs.lobbyDirClear.hidden = !live.directionDraft.trim();
     }
     const activeDraft = str(refs.lobbyDirInput.value).trim();
-    refs.lobbyRefreshBtn.disabled = isGenerating;
-    refs.lobbyRefreshBtn.classList.toggle('is-spinning', isGenerating);
-    refs.lobbyDirGo.disabled = isGenerating;
-    refs.lobbyDirGo.textContent = isGenerating ? '刷新中…' : '定向刷';
+    const lobbyBusy = isGenerating || liveFrameGenerating;
+    refs.lobbyRefreshBtn.disabled = lobbyBusy;
+    refs.lobbyRefreshBtn.classList.toggle('is-spinning', lobbyBusy);
+    refs.lobbyDirGo.disabled = lobbyBusy;
+    refs.lobbyDirGo.textContent = isGenerating ? '刷新中…' : (liveFrameGenerating ? '显影中…' : '定向刷');
     for (const chip of refs.lobbyPresetChips) {
-      chip.disabled = isGenerating;
+      chip.disabled = lobbyBusy;
       chip.classList.toggle('is-active', Boolean(activeDraft) && chip.dataset.direction === activeDraft);
     }
-    refs.lobbyStatus.hidden = !isGenerating;
+    refs.lobbyStatus.hidden = !lobbyBusy;
+    if (lobbyBusy) {
+      refs.lobbyStatus.textContent =
+        str(lastVm.generatingLabel).trim() || '正在为你搜寻直播频道…';
+    }
     if (live.lastError) {
       refs.lobbyError.hidden = false;
       refs.lobbyError.textContent = live.lastError;

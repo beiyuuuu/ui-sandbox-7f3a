@@ -97,18 +97,18 @@
   pointer-events: none;
 }
 
-#st-cyber-phone-root .st-cp-ct button,
-#st-cyber-phone-root .st-cp-ct input,
-#st-cyber-phone-root .st-cp-ct textarea {
+#st-cyber-phone-root .st-cp-ct :where(button),
+#st-cyber-phone-root .st-cp-ct :where(input),
+#st-cyber-phone-root .st-cp-ct :where(textarea) {
   font: inherit;
 }
 
-#st-cyber-phone-root .st-cp-ct button {
+#st-cyber-phone-root .st-cp-ct :where(button) {
   color: inherit;
   cursor: pointer;
 }
 
-#st-cyber-phone-root .st-cp-ct button:disabled {
+#st-cyber-phone-root .st-cp-ct :where(button:disabled) {
   opacity: 0.42;
   cursor: not-allowed;
 }

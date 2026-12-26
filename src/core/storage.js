@@ -187,27 +187,80 @@ function deepClone(value) {
 
 function parseStorageSocialNumber(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value !== 'string') return NaN;
-  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
-  if (!cleaned) return NaN;
+  const allowLowerM = true;
+  const parsed = (() => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.round(value);
+  }
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/[,，\s]+/g, '')
+    .replace(/^(?:约|大概|超|超过|近|将近|逾|~|≈)+/, '')
+    .replace(/\++$/, '')
+    .replace(/(?:粉丝数?|关注数?|人|人次|在线|观看|观众|点赞|赞|转发|评论|阅读|浏览|热度|followers?|following|likes?|views?|watching|online)\+*$/i, '')
+    .replace(/\++$/, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const signOf = (s) => (String(s).startsWith('-') ? -1 : 1);
+
+  // Explicit two-unit Chinese compounds: e.g. 1亿3千万, 1亿2000万, 1亿500万, 2万5千
+  const yiSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(千万|百万|万|[wW]|千|[kK])$/);
+  if (yiSub) {
+    const subMap = { '千万': 1e7, '百万': 1e6, '万': 1e4, w: 1e4, W: 1e4, '千': 1e3, k: 1e3, K: 1e3 };
+    const parsed = Math.round((Math.abs(Number(yiSub[1])) * 1e8 + Number(yiSub[2]) * subMap[yiSub[3]]) * signOf(yiSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])(\d+(?:\.\d+)?)(千|[kK]|百)$/);
+  if (wanSub) {
+    const subMap = { '千': 1e3, k: 1e3, K: 1e3, '百': 1e2 };
+    const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
+  if (wan4) {
+    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  // Colloquial Chinese single-digit shorthand: 1亿2 (=1.2亿), 1万5 (=1.5万), 3千5 (=3.5千)
+  const yiShort = cleaned.match(/^([+-]?\d+)亿([1-9])$/);
+  if (yiShort) {
+    const parsed = Math.round((Math.abs(Number(yiShort[1])) + Number(yiShort[2]) / 10) * 1e8 * signOf(yiShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanShort = cleaned.match(/^([+-]?\d+)(?:万|[wW])([1-9])$/);
+  if (wanShort) {
+    const parsed = Math.round((Math.abs(Number(wanShort[1])) + Number(wanShort[2]) / 10) * 1e4 * signOf(wanShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const qianShort = cleaned.match(/^([+-]?\d+)千([1-9])$/);
+  if (qianShort) {
+    const parsed = Math.round((Math.abs(Number(qianShort[1])) + Number(qianShort[2]) / 10) * 1e3 * signOf(qianShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const mRe = allowLowerM ? /^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/ : /^([+-]?\d+(?:\.\d+)?)(?:百万|M)$/;
   const unitRules = [
     [/^([+-]?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
     [/^([+-]?\d+(?:\.\d+)?)亿$/, 1e8],
     [/^([+-]?\d+(?:\.\d+)?)千万$/, 1e7],
-    [/^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
+    [mRe, 1e6],
     [/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
     [/^([+-]?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
   ];
   for (const [regex, factor] of unitRules) {
     const m = cleaned.match(regex);
-    if (m) return Number(m[1]) * factor;
+    if (m) {
+      const parsed = Math.round(Number(m[1]) * factor);
+      if (Number.isFinite(parsed)) return parsed;
+    }
   }
-  const yiWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
-  if (yiWan) {
-    const sign = Number(yiWan[1]) < 0 ? -1 : 1;
-    return (Math.abs(Number(yiWan[1])) * 1e8 + Number(yiWan[2]) * 1e4) * sign;
-  }
-  return Number(cleaned);
+
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.round(num) : null;
+  })();
+  return parsed === null ? NaN : parsed;
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -4429,7 +4482,14 @@ export function mergeLiveUpdate(
   chatState,
   extracted,
   fingerprint = '',
-  { charName = '', userName = '我', isOpen = false, activeScreen = '' } = {}
+  {
+    charName = '',
+    userName = '我',
+    targetRoomId = '',
+    targetHostName = '',
+    isOpen = false,
+    activeScreen = '',
+  } = {}
 ) {
   const next = normalizeChatState(chatState);
   if (!extracted || !extracted.found || !extracted.ok) {
@@ -4439,6 +4499,7 @@ export function mergeLiveUpdate(
       addedScenes: 0,
       addedComments: 0,
       addedGifts: 0,
+      targetRoomId: '',
     };
   }
 
@@ -4450,14 +4511,27 @@ export function mergeLiveUpdate(
       addedScenes: 0,
       addedComments: 0,
       addedGifts: 0,
+      targetRoomId: '',
     };
   }
 
-  const res = applyLivePayload(next.apps.live, extracted, { charName, userName });
+  const res = applyLivePayload(next.apps.live, extracted, {
+    charName,
+    userName,
+    targetRoomId,
+    targetHostName,
+  });
   next.apps.live = res.state;
   next.apps.live.lastError = null;
 
-  if (res.applied && !(isOpen && activeScreen === 'live')) {
+  const resolvedTargetId = res.targetRoomId || '';
+  const isActivelyViewingTargetRoom =
+    isOpen &&
+    activeScreen === 'live' &&
+    next.apps.live.viewMode === 'room' &&
+    (!resolvedTargetId || next.apps.live.activeRoomId === resolvedTargetId);
+
+  if (res.applied && !isActivelyViewingTargetRoom) {
     const delta = res.addedGifts > 0
       ? res.addedGifts
       : res.addedScenes > 0
@@ -4481,6 +4555,7 @@ export function mergeLiveUpdate(
     addedScenes: res.addedScenes,
     addedComments: res.addedComments,
     addedGifts: res.addedGifts,
+    targetRoomId: resolvedTargetId,
   };
 }
 
@@ -5499,7 +5574,8 @@ export function setLiveRoomFrameUrl(chatState, { roomId = '', sceneId = '', url 
   const lv = next.apps.live;
   if (!lv) return next;
 
-  const rid = clampString(roomId, 120, '') || clampString(lv.activeRoomId, 120, '');
+  const explicitRid = clampString(roomId, 120, '');
+  const rid = explicitRid || clampString(lv.activeRoomId, 120, '');
   const sid = clampString(sceneId, 120, '');
   const rooms = Array.isArray(lv.rooms) ? lv.rooms : [];
   const targetRoom = rid ? (rooms.find((r) => r && r.id === rid) || null) : null;
@@ -5515,7 +5591,10 @@ export function setLiveRoomFrameUrl(chatState, { roomId = '', sceneId = '', url 
     }
   }
 
-  if (!roomId || lv.activeRoomId === targetRoom?.id || lv.activeRoomId === rid) {
+  const shouldSyncTopLevel =
+    lv.viewMode === 'room' &&
+    (!explicitRid || (Boolean(lv.activeRoomId) && (lv.activeRoomId === targetRoom?.id || lv.activeRoomId === rid)));
+  if (shouldSyncTopLevel) {
     lv.frameUrl = cleanUrl;
     if (sid && Array.isArray(lv.scenes)) {
       const activeScene = lv.scenes.find((s) => s && s.id === sid);

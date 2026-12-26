@@ -2900,15 +2900,27 @@
 }
 
 #st-cyber-phone-root .st-cp-fb-add-friend-input {
+  --cp-inp-bg: var(--fb-pill-bg);
+  --cp-inp-border: 1px solid transparent;
+  --cp-inp-radius: 999px;
+  --cp-inp-fg: var(--fb-text);
+  --cp-inp-ph: var(--fb-secondary);
   flex: 1 1 0;
   min-width: 0;
   height: 34px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 0;
+  border: 1px solid transparent;
   background: var(--fb-pill-bg);
-  color: var(--fb-ink);
+  color: var(--fb-text);
   font-size: 12.8px;
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-fb-add-friend-input:focus {
+  --cp-inp-bg: var(--fb-card);
+  --cp-inp-border: 1px solid var(--fb-accent);
+  --cp-inp-shadow: 0 0 0 2.5px var(--fb-chip-active-bg);
 }
 
 #st-cyber-phone-root .st-cp-fb-add-friend-btn {

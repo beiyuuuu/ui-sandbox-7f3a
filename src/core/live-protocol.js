@@ -139,47 +139,97 @@ function firstChar(text) {
   return [...clean][0] || '';
 }
 
-function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
+function parseSocialCountWithFallback(rawVal) {
+  const allowLowerM = true;
+  const parseCore = (value) => {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.min(max, Math.max(min, Math.round(value)));
+    return Math.round(value);
   }
-  if (typeof value !== 'string') return fallback;
-  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
-  if (!cleaned) return fallback;
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/[,，\s]+/g, '')
+    .replace(/^(?:约|大概|超|超过|近|将近|逾|~|≈)+/, '')
+    .replace(/\++$/, '')
+    .replace(/(?:粉丝数?|关注数?|人|人次|在线|观看|观众|点赞|赞|转发|评论|阅读|浏览|热度|followers?|following|likes?|views?|watching|online)\+*$/i, '')
+    .replace(/\++$/, '')
+    .trim();
+  if (!cleaned) return null;
 
+  const signOf = (s) => (String(s).startsWith('-') ? -1 : 1);
+
+  // Explicit two-unit Chinese compounds: e.g. 1亿3千万, 1亿2000万, 1亿500万, 2万5千
+  const yiSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(千万|百万|万|[wW]|千|[kK])$/);
+  if (yiSub) {
+    const subMap = { '千万': 1e7, '百万': 1e6, '万': 1e4, w: 1e4, W: 1e4, '千': 1e3, k: 1e3, K: 1e3 };
+    const parsed = Math.round((Math.abs(Number(yiSub[1])) * 1e8 + Number(yiSub[2]) * subMap[yiSub[3]]) * signOf(yiSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])(\d+(?:\.\d+)?)(千|[kK]|百)$/);
+  if (wanSub) {
+    const subMap = { '千': 1e3, k: 1e3, K: 1e3, '百': 1e2 };
+    const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
+  if (wan4) {
+    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  // Colloquial Chinese single-digit shorthand: 1亿2 (=1.2亿), 1万5 (=1.5万), 3千5 (=3.5千)
+  const yiShort = cleaned.match(/^([+-]?\d+)亿([1-9])$/);
+  if (yiShort) {
+    const parsed = Math.round((Math.abs(Number(yiShort[1])) + Number(yiShort[2]) / 10) * 1e8 * signOf(yiShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanShort = cleaned.match(/^([+-]?\d+)(?:万|[wW])([1-9])$/);
+  if (wanShort) {
+    const parsed = Math.round((Math.abs(Number(wanShort[1])) + Number(wanShort[2]) / 10) * 1e4 * signOf(wanShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const qianShort = cleaned.match(/^([+-]?\d+)千([1-9])$/);
+  if (qianShort) {
+    const parsed = Math.round((Math.abs(Number(qianShort[1])) + Number(qianShort[2]) / 10) * 1e3 * signOf(qianShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const mRe = allowLowerM ? /^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/ : /^([+-]?\d+(?:\.\d+)?)(?:百万|M)$/;
   const unitRules = [
-    [/^(-?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
-    [/^(-?\d+(?:\.\d+)?)亿$/, 1e8],
-    [/^(-?\d+(?:\.\d+)?)千万$/, 1e7],
-    [/^(-?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
-    [/^(-?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
-    [/^(-?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+    [/^([+-]?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^([+-]?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^([+-]?\d+(?:\.\d+)?)千万$/, 1e7],
+    [mRe, 1e6],
+    [/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^([+-]?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
   ];
   for (const [regex, factor] of unitRules) {
-    const match = cleaned.match(regex);
-    if (match) {
-      const parsed = Math.round(Number(match[1]) * factor);
-      if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
+    const m = cleaned.match(regex);
+    if (m) {
+      const parsed = Math.round(Number(m[1]) * factor);
+      if (Number.isFinite(parsed)) return parsed;
     }
   }
-  const yiWan = cleaned.match(/^(-?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
-  if (yiWan) {
-    const sign = Number(yiWan[1]) < 0 ? -1 : 1;
-    const parsed = Math.round((Math.abs(Number(yiWan[1])) * 1e8 + Number(yiWan[2]) * 1e4) * sign);
-    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
-  }
 
-  const direct = Number(cleaned);
-  if (Number.isFinite(direct)) {
-    return Math.min(max, Math.max(min, Math.round(direct)));
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.round(num) : null;
+  };
+  const direct = parseCore(rawVal);
+  if (direct !== null) return direct;
+  if (typeof rawVal === 'string') {
+    const compact = rawVal.replace(/[,，\s]+/g, '');
+    const emb = compact.match(/[+-]?\d+(?:\.\d+)?(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?/);
+    if (emb && emb[0]) {
+      const sub = parseCore(emb[0]);
+      if (sub !== null) return sub;
+    }
   }
+  return null;
+}
 
-  const embedded = cleaned.match(/-?\d+(?:\.\d+)?/);
-  if (embedded) {
-    const num = Number(embedded[0]);
-    if (Number.isFinite(num)) return Math.min(max, Math.max(min, Math.round(num)));
-  }
-  return fallback;
+function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
+  const parsed = parseSocialCountWithFallback(value);
+  if (parsed === null || !Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
 }
 
 function clampQty(value, fallback = 1) {
@@ -1375,10 +1425,69 @@ function upsertContribution(contributionsMap, name, value, mode = 'add') {
   contributionsMap.set(cleanName, current);
 }
 
+function resolveTargetLiveRoomIndex(
+  state,
+  { targetRoomId = '', targetHostName = '', extractedItems = [] } = {}
+) {
+  if (!state || !Array.isArray(state.rooms) || state.rooms.length === 0) {
+    return -1;
+  }
+
+  const cleanId = cleanText(targetRoomId, 64, '');
+  if (cleanId) {
+    const byId = state.rooms.findIndex((r) => r && r.id === cleanId);
+    if (byId >= 0) return byId;
+    const byIdAsHost = state.rooms.findIndex(
+      (r) => r && cleanLiveHostDisplayName(r.hostName, '').toLowerCase() === cleanId.toLowerCase()
+    );
+    if (byIdAsHost >= 0) return byIdAsHost;
+  }
+
+  const cleanHost = cleanLiveHostDisplayName(targetHostName, '');
+  if (cleanHost) {
+    const byTargetHost = state.rooms.findIndex(
+      (r) => r && cleanLiveHostDisplayName(r.hostName, '').toLowerCase() === cleanHost.toLowerCase()
+    );
+    if (byTargetHost >= 0) return byTargetHost;
+  }
+
+  if (state.activeRoomId) {
+    const byActive = state.rooms.findIndex((r) => r && r.id === state.activeRoomId);
+    if (byActive >= 0) return byActive;
+  }
+
+  const roomHeader = Array.isArray(extractedItems)
+    ? extractedItems.find((it) => isPlainObject(it) && it.type === 'room' && it.streamerName)
+    : null;
+  const headerHost = cleanLiveHostDisplayName(roomHeader?.streamerName, '');
+  if (headerHost) {
+    const byHeaderHost = state.rooms.findIndex(
+      (r) => r && cleanLiveHostDisplayName(r.hostName, '').toLowerCase() === headerHost.toLowerCase()
+    );
+    if (byHeaderHost >= 0) return byHeaderHost;
+  }
+
+  const topHost = cleanLiveHostDisplayName(state.streamerName, '');
+  if (topHost) {
+    const byTopHost = state.rooms.findIndex(
+      (r) => r && cleanLiveHostDisplayName(r.hostName, '').toLowerCase() === topHost.toLowerCase()
+    );
+    if (byTopHost >= 0) return byTopHost;
+  }
+
+  return 0;
+}
+
 /**
  * Pure cloned reducer applying an extracted live payload onto `liveState`.
+ * Supports `targetRoomId` / `targetHostName` so background room refreshes still persist
+ * into the originating `rooms[idx]` even if the player returned to the lobby or switched rooms.
  */
-export function applyLivePayload(liveState, extracted, { charName = '', userName = '我' } = {}) {
+export function applyLivePayload(
+  liveState,
+  extracted,
+  { charName = '', userName = '我', targetRoomId = '', targetHostName = '' } = {}
+) {
   const next = normalizeLiveState(liveState, charName);
   if (
     !extracted ||
@@ -1393,10 +1502,39 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
       addedScenes: 0,
       addedComments: 0,
       addedGifts: 0,
+      targetRoomId: '',
     };
   }
 
-  const contribMap = new Map(next.contributions.map((c) => [c.name, { name: c.name, value: c.value }]));
+  const resolvedIdx = resolveTargetLiveRoomIndex(next, {
+    targetRoomId,
+    targetHostName,
+    extractedItems: extracted.items,
+  });
+  const targetRoom = resolvedIdx >= 0 ? next.rooms[resolvedIdx] : null;
+  const isCurrentlyInTargetRoom = Boolean(
+    next.viewMode === 'room' && (!targetRoom || targetRoom.id === next.activeRoomId)
+  );
+  const isViewingAnotherRoom = Boolean(
+    next.viewMode === 'room' && next.activeRoomId && targetRoom && targetRoom.id !== next.activeRoomId
+  );
+
+  // Choose base slice: active top-level state when inside target room (or no rooms[] yet),
+  // otherwise read directly from `targetRoom` in `next.rooms[resolvedIdx]` so leaving to lobby
+  // or switching to Room B never overwrites or cross-pollutes Room A / Room B.
+  const useRoomBase = Boolean(targetRoom && !isCurrentlyInTargetRoom);
+  let workHostName = useRoomBase ? targetRoom.hostName : next.streamerName;
+  let workAvatarText = useRoomBase ? firstChar(targetRoom.hostName) : next.streamerAvatarText;
+  let workTitle = useRoomBase ? targetRoom.title : next.title;
+  let workStatus = useRoomBase ? targetRoom.status : next.status;
+  let workOnlineCount = useRoomBase ? targetRoom.onlineCount : next.onlineCount;
+  let workScenes = (useRoomBase ? targetRoom.scenes : next.scenes).map((s) => ({ ...s }));
+  let workComments = (useRoomBase ? targetRoom.comments : next.comments).map((c) => ({ ...c }));
+  const baseContribs = useRoomBase ? targetRoom.contributions : next.contributions;
+  const contribMap = new Map(baseContribs.map((c) => [c.name, { name: c.name, value: c.value }]));
+  let latestGiftEvent = null;
+
+  const effectiveViewerName = resolveLiveViewerName(next, userName);
   let applied = false;
   let addedScenes = 0;
   let addedComments = 0;
@@ -1406,31 +1544,32 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     if (!isPlainObject(item)) continue;
 
     if (item.type === 'room') {
-      if (item.streamerName) {
-        next.streamerName = item.streamerName;
-        next.streamerAvatarText = item.streamerAvatarText || firstChar(item.streamerName);
+      const cleanedStreamer = cleanLiveHostDisplayName(item.streamerName, '');
+      if (cleanedStreamer) {
+        workHostName = cleanedStreamer;
+        workAvatarText = item.streamerAvatarText || firstChar(cleanedStreamer);
         applied = true;
       } else if (item.streamerAvatarText) {
-        next.streamerAvatarText = item.streamerAvatarText;
+        workAvatarText = item.streamerAvatarText;
         applied = true;
       }
       if (item.title) {
-        next.title = item.title;
+        workTitle = item.title;
         applied = true;
       }
       if (item.status === 'live' || item.status === 'ended') {
-        next.status = item.status;
+        workStatus = item.status;
         applied = true;
       }
       if (typeof item.onlineCount === 'number' && Number.isFinite(item.onlineCount)) {
-        next.onlineCount = Math.max(0, Math.round(item.onlineCount));
+        workOnlineCount = Math.max(0, Math.round(item.onlineCount));
         applied = true;
       }
       continue;
     }
 
     if (item.type === 'scene' && item.text) {
-      next.scenes.push({
+      workScenes.push({
         id: makeRuntimeId('sc', item.text),
         text: item.text,
       });
@@ -1440,7 +1579,7 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     }
 
     if (item.type === 'sys' && item.text) {
-      next.comments.push({
+      workComments.push({
         id: makeRuntimeId('sys', item.text),
         kind: 'sys',
         user: '',
@@ -1458,11 +1597,11 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     }
 
     if (item.type === 'comment' && item.text) {
-      const self = isSelfSender(item.user, userName);
-      next.comments.push({
+      const self = isSelfSender(item.user, userName) || isSelfSender(item.user, effectiveViewerName);
+      workComments.push({
         id: makeRuntimeId('cmt', `${item.user}|${item.text}`),
         kind: self ? 'self' : 'chat',
-        user: self ? cleanText(userName, 48, '我') : item.user,
+        user: self ? effectiveViewerName : item.user,
         lv: item.lv > 0 ? item.lv : self ? next.playerLevel : 0,
         text: item.text,
         giftId: '',
@@ -1477,12 +1616,12 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     }
 
     if (item.type === 'gift') {
-      const self = isSelfSender(item.user, userName);
-      const sender = self ? cleanText(userName, 48, '我') : item.user;
+      const self = isSelfSender(item.user, userName) || isSelfSender(item.user, effectiveViewerName);
+      const sender = self ? effectiveViewerName : item.user;
       const lv = item.lv > 0 ? item.lv : self ? next.playerLevel : 0;
       const qty = clampQty(item.qty, 1);
       const id = makeRuntimeId('gft', `${sender}|${item.giftId}|${qty}|${item.text}`);
-      next.comments.push({
+      workComments.push({
         id,
         kind: 'gift',
         user: sender,
@@ -1495,7 +1634,7 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
         qty,
       });
       upsertContribution(contribMap, sender, item.giftPrice * qty, 'add');
-      next.lastGiftEvent = {
+      latestGiftEvent = {
         id,
         sender,
         lv,
@@ -1518,13 +1657,123 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     }
   }
 
-  next.scenes = next.scenes.slice(-MAX_SCENES);
-  next.comments = next.comments.slice(-MAX_COMMENTS);
-  next.contributions = normalizeContributionsList(Array.from(contribMap.values()));
+  workScenes = workScenes.slice(-MAX_SCENES);
+  workComments = workComments.slice(-MAX_COMMENTS);
+  const workContributions = normalizeContributionsList(Array.from(contribMap.values()));
+
+  let resolvedTargetRoomId = targetRoom ? targetRoom.id : cleanText(targetRoomId, 64, '');
+
+  if (isCurrentlyInTargetRoom) {
+    next.streamerName = workHostName;
+    next.streamerAvatarText = workAvatarText || firstChar(workHostName);
+    next.title = workTitle;
+    next.status = workStatus === 'ended' ? 'ended' : 'live';
+    next.onlineCount = workOnlineCount;
+    next.scenes = workScenes;
+    next.comments = workComments;
+    next.contributions = workContributions;
+    if (latestGiftEvent) {
+      next.lastGiftEvent = latestGiftEvent;
+    }
+    syncTopLevelToActiveRoom(next);
+    if (!targetRoom && applied && next.rooms.length === 0) {
+      const synthRoom = normalizeRoomItem(
+        {
+          id: resolvedTargetRoomId || `room_${stableHash(`${workHostName || charName || 'live'}|${workTitle}`)}`,
+          hostName: workHostName || cleanText(charName, 48, '神秘主播') || '神秘主播',
+          title: workTitle,
+          status: next.status,
+          onlineCount: workOnlineCount,
+          followed: next.followed,
+          likeCount: next.likes,
+          frameUrl: next.frameUrl,
+          scenes: workScenes,
+          comments: workComments,
+          contributions: workContributions,
+        },
+        0,
+        charName
+      );
+      if (synthRoom) {
+        next.rooms = [synthRoom];
+        next.activeRoomId = synthRoom.id;
+        resolvedTargetRoomId = synthRoom.id;
+      }
+    }
+  } else if (targetRoom && resolvedIdx >= 0) {
+    const latestSceneText =
+      workScenes.length > 0
+        ? cleanMultiline(workScenes[workScenes.length - 1].text, 220, targetRoom.previewSnippet)
+        : targetRoom.previewSnippet;
+    const updatedRoom = {
+      ...targetRoom,
+      hostName: workHostName || targetRoom.hostName,
+      title: workTitle || targetRoom.title,
+      status: workStatus === 'ended' ? 'ended' : 'live',
+      onlineCount: workOnlineCount,
+      previewSnippet: latestSceneText || targetRoom.previewSnippet,
+      scenes: workScenes,
+      comments: workComments,
+      contributions: workContributions,
+    };
+    next.rooms[resolvedIdx] = updatedRoom;
+    resolvedTargetRoomId = updatedRoom.id;
+
+    // When sitting in the lobby (`!isViewingAnotherRoom`), mirror the updated room's text state
+    // to top-level fields (keeping `viewMode = 'lobby'` and `activeRoomId = ''`) so prompt memory
+    // summaries and Notes delta collection stay current without affecting any open room.
+    if (!isViewingAnotherRoom) {
+      next.streamerName = updatedRoom.hostName;
+      next.streamerAvatarText = workAvatarText || firstChar(updatedRoom.hostName);
+      next.title = updatedRoom.title;
+      next.status = updatedRoom.status;
+      next.onlineCount = updatedRoom.onlineCount;
+      next.followed = updatedRoom.followed;
+      next.likes = updatedRoom.likeCount;
+      next.scenes = updatedRoom.scenes.map((s) => ({ ...s }));
+      next.comments = updatedRoom.comments.map((c) => ({ ...c }));
+      next.contributions = updatedRoom.contributions.map((c) => ({ ...c }));
+    }
+  } else {
+    // `viewMode === 'lobby'` with `next.rooms.length === 0` (e.g., fresh chat receiving `<live-room>`).
+    next.streamerName = workHostName;
+    next.streamerAvatarText = workAvatarText || firstChar(workHostName);
+    next.title = workTitle;
+    next.status = workStatus === 'ended' ? 'ended' : 'live';
+    next.onlineCount = workOnlineCount;
+    next.scenes = workScenes;
+    next.comments = workComments;
+    next.contributions = workContributions;
+    if (latestGiftEvent) {
+      next.lastGiftEvent = latestGiftEvent;
+    }
+    if (applied) {
+      const synthRoom = normalizeRoomItem(
+        {
+          id: resolvedTargetRoomId || `room_${stableHash(`${workHostName || charName || 'live'}|${workTitle}`)}`,
+          hostName: workHostName || cleanText(charName, 48, '神秘主播') || '神秘主播',
+          title: workTitle,
+          status: next.status,
+          onlineCount: workOnlineCount,
+          followed: next.followed,
+          likeCount: next.likes,
+          scenes: workScenes,
+          comments: workComments,
+          contributions: workContributions,
+        },
+        0,
+        charName
+      );
+      if (synthRoom) {
+        next.rooms = [synthRoom];
+        resolvedTargetRoomId = synthRoom.id;
+      }
+    }
+  }
+
   if (applied) {
     next.lastError = null;
   }
-  syncTopLevelToActiveRoom(next);
 
   return {
     state: next,
@@ -1532,6 +1781,7 @@ export function applyLivePayload(liveState, extracted, { charName = '', userName
     addedScenes,
     addedComments,
     addedGifts,
+    targetRoomId: resolvedTargetRoomId,
   };
 }
 

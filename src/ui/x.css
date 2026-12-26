@@ -101,13 +101,13 @@
   pointer-events: none;
 }
 
-#st-cyber-phone-root .st-cp-x button {
+#st-cyber-phone-root .st-cp-x :where(button) {
   font: inherit;
   color: inherit;
   cursor: pointer;
 }
 
-#st-cyber-phone-root .st-cp-x button:disabled {
+#st-cyber-phone-root .st-cp-x :where(button:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1966,14 +1966,16 @@
   border-radius: 999px;
   border: 1px solid var(--x-border);
   background: transparent;
-  color: var(--x-ink);
+  color: var(--x-text);
   font-size: 12px;
   cursor: pointer;
 }
 
 #st-cyber-phone-root .st-cp-x-mention-chip.is-active {
-  border-color: var(--x-accent);
-  color: var(--x-accent);
+  border-color: var(--x-blue);
+  background: var(--x-blue-soft);
+  color: var(--x-blue);
+  font-weight: 600;
 }
 
 #st-cyber-phone-root .st-cp-x-add-follow-bar {
@@ -1985,15 +1987,27 @@
 }
 
 #st-cyber-phone-root .st-cp-x-add-follow-input {
+  --cp-inp-bg: var(--x-elevated);
+  --cp-inp-border: 1px solid var(--x-border);
+  --cp-inp-radius: 999px;
+  --cp-inp-fg: var(--x-text);
+  --cp-inp-ph: var(--x-secondary);
   flex: 1 1 0;
   min-width: 0;
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--x-border);
-  background: var(--x-surface, transparent);
-  color: var(--x-ink);
+  background: var(--x-elevated);
+  color: var(--x-text);
   font-size: 12.5px;
+  outline: none;
+}
+
+#st-cyber-phone-root .st-cp-x-add-follow-input:focus {
+  --cp-inp-bg: var(--x-bg);
+  --cp-inp-border: 1px solid var(--x-blue);
+  --cp-inp-shadow: 0 0 0 2.5px var(--x-blue-soft);
 }
 
 #st-cyber-phone-root .st-cp-x-add-follow-btn {
@@ -2002,11 +2016,16 @@
   padding: 0 13px;
   border-radius: 999px;
   border: 0;
-  background: var(--x-ink);
-  color: var(--x-bg);
+  background: var(--x-contrast-bg);
+  color: var(--x-contrast-fg);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: opacity 0.15s ease, scale 0.1s ease;
+}
+
+#st-cyber-phone-root .st-cp-x-add-follow-btn:active:not(:disabled) {
+  scale: 0.96;
 }
 
 #st-cyber-phone-root .st-cp-x-add-follow-btn:disabled {

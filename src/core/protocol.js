@@ -43,21 +43,66 @@ function clampString(value, maxLen = 500, fallback = '') {
   return value.trim().slice(0, maxLen);
 }
 
-export function parseHumanSocialCount(value) {
+export function parseHumanSocialCount(value, { allowLowerM = false } = {}) {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return Math.round(value);
   }
   if (typeof value !== 'string') return null;
-  const cleaned = value.replace(/[,，\s]+/g, '').replace(/\+$/, '').trim();
+  const cleaned = value
+    .replace(/[,，\s]+/g, '')
+    .replace(/^(?:约|大概|超|超过|近|将近|逾|~|≈)+/, '')
+    .replace(/\++$/, '')
+    .replace(/(?:粉丝数?|关注数?|人|人次|在线|观看|观众|点赞|赞|转发|评论|阅读|浏览|热度|followers?|following|likes?|views?|watching|online)\+*$/i, '')
+    .replace(/\++$/, '')
+    .trim();
   if (!cleaned) return null;
 
+  const signOf = (s) => (String(s).startsWith('-') ? -1 : 1);
+
+  // Explicit two-unit Chinese compounds: e.g. 1亿3千万, 1亿2000万, 1亿500万, 2万5千
+  const yiSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(千万|百万|万|[wW]|千|[kK])$/);
+  if (yiSub) {
+    const subMap = { '千万': 1e7, '百万': 1e6, '万': 1e4, w: 1e4, W: 1e4, '千': 1e3, k: 1e3, K: 1e3 };
+    const parsed = Math.round((Math.abs(Number(yiSub[1])) * 1e8 + Number(yiSub[2]) * subMap[yiSub[3]]) * signOf(yiSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])(\d+(?:\.\d+)?)(千|[kK]|百)$/);
+  if (wanSub) {
+    const subMap = { '千': 1e3, k: 1e3, K: 1e3, '百': 1e2 };
+    const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
+  if (wan4) {
+    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  // Colloquial Chinese single-digit shorthand: 1亿2 (=1.2亿), 1万5 (=1.5万), 3千5 (=3.5千)
+  const yiShort = cleaned.match(/^([+-]?\d+)亿([1-9])$/);
+  if (yiShort) {
+    const parsed = Math.round((Math.abs(Number(yiShort[1])) + Number(yiShort[2]) / 10) * 1e8 * signOf(yiShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanShort = cleaned.match(/^([+-]?\d+)(?:万|[wW])([1-9])$/);
+  if (wanShort) {
+    const parsed = Math.round((Math.abs(Number(wanShort[1])) + Number(wanShort[2]) / 10) * 1e4 * signOf(wanShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const qianShort = cleaned.match(/^([+-]?\d+)千([1-9])$/);
+  if (qianShort) {
+    const parsed = Math.round((Math.abs(Number(qianShort[1])) + Number(qianShort[2]) / 10) * 1e3 * signOf(qianShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const mRe = allowLowerM ? /^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/ : /^([+-]?\d+(?:\.\d+)?)(?:百万|M)$/;
   const unitRules = [
-    [/^(-?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
-    [/^(-?\d+(?:\.\d+)?)亿$/, 1e8],
-    [/^(-?\d+(?:\.\d+)?)千万$/, 1e7],
-    [/^(-?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
-    [/^(-?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
-    [/^(-?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+    [/^([+-]?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^([+-]?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^([+-]?\d+(?:\.\d+)?)千万$/, 1e7],
+    [mRe, 1e6],
+    [/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^([+-]?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
   ];
   for (const [regex, factor] of unitRules) {
     const m = cleaned.match(regex);
@@ -66,20 +111,13 @@ export function parseHumanSocialCount(value) {
       if (Number.isFinite(parsed)) return parsed;
     }
   }
-  // Composite Chinese expression like 1亿2000万
-  const yiWanMatch = cleaned.match(/^(-?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(?:万|[wW])?$/);
-  if (yiWanMatch) {
-    const sign = Number(yiWanMatch[1]) < 0 ? -1 : 1;
-    const parsed = Math.round(Math.abs(Number(yiWanMatch[1])) * 1e8 + Number(yiWanMatch[2]) * 1e4) * sign;
-    if (Number.isFinite(parsed)) return parsed;
-  }
 
   const num = Number(cleaned);
   return Number.isFinite(num) ? Math.round(num) : null;
 }
 
-function clampInt(value, min = 0, max = 9999999999, fallback = 0) {
-  const parsed = parseHumanSocialCount(value);
+function clampInt(value, min = 0, max = 9999999999, fallback = 0, { allowLowerM = false } = {}) {
+  const parsed = parseHumanSocialCount(value, { allowLowerM });
   if (parsed === null) return fallback;
   return Math.min(max, Math.max(min, parsed));
 }
@@ -240,8 +278,8 @@ function normalizeUserProfileInit(raw) {
   const verifyType = ACCOUNT_VERIFY_TYPES.has(raw.verifyType) ? raw.verifyType : 'none';
   const verifyLabel = clampString(raw.verifyLabel, 48, '');
   const bio = clampString(raw.bio, 180, '');
-  const followers = raw.followers !== undefined ? clampInt(raw.followers, 0, 9999999999, 0) : undefined;
-  const following = raw.following !== undefined ? clampInt(raw.following, 0, 9999999, 12) : undefined;
+  const followers = raw.followers !== undefined ? clampInt(raw.followers, 0, 9999999999, 0, { allowLowerM: true }) : undefined;
+  const following = raw.following !== undefined ? clampInt(raw.following, 0, 9999999, 12, { allowLowerM: true }) : undefined;
 
   if (!handle && !verifyLabel && !bio && followers === undefined) {
     return null;
@@ -414,7 +452,7 @@ function normalizeContacts(rawList) {
     const badgeText = clampString(item.badgeText ?? item.badge ?? '', 24, '');
     const bio = clampString(item.bio, 180, '');
     const relationNote = clampString(item.relationNote ?? item.note ?? '', 80, '');
-    const followers = clampInt(item.followers, 0, 9999999999, 0);
+    const followers = clampInt(item.followers, 0, 9999999999, 0, { allowLowerM: true });
     const relation = CONTACT_RELATIONS.has(item.relation) ? item.relation : 'none';
     const accountMode = ACCOUNT_MODES.has(item.accountMode) ? item.accountMode : 'main';
     const rawId = clampString(item.id, 64, '');
@@ -544,12 +582,15 @@ function parseCountsTuple(raw) {
   if (parts.length < 1 || parts.length > 3) return null;
   // Single-token tuples must not confuse relative time labels like "2m" / "15m" (minutes) with "M" (millions).
   const tokenRe = parts.length === 1
-    ? /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBMwWkK])?\+?$/
-    : /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\+?$/;
+    ? /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?\+?$/
+    : /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\+?$/;
   if (!parts.every((p) => tokenRe.test(p))) {
     return null;
   }
-  const nums = parts.map((p) => clampInt(p, 0, 999999999, 0));
+  const nums = parts.map((p) => {
+    const parsed = parseHumanSocialCount(p, { allowLowerM: parts.length > 1 });
+    return parsed === null ? 0 : Math.min(999999999, Math.max(0, parsed));
+  });
   if (nums.length === 1) return { reposts: 0, commentsCount: 0, likes: nums[0] };
   if (nums.length === 2) return { reposts: nums[0], commentsCount: 0, likes: nums[1] };
   return { reposts: nums[0], commentsCount: nums[1], likes: nums[2] };
@@ -614,10 +655,19 @@ function normalizeWeiboKindKey(rawCol0) {
   return stripWeiboLeadMarkers(rawCol0).replace(/^#+/, '').trim().toLowerCase();
 }
 
-function isWeiboLikesToken(raw) {
-  const text = String(raw ?? '').trim().replace(/\+$/, '');
+function isWeiboRelativeTimeToken(raw) {
+  const text = String(raw ?? '').trim();
   if (!text) return false;
-  return /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:万|[wW])?)|十亿|亿|千万|百万|万|千|[bBmMwWkK])?$/.test(text);
+  if (/^\d+(?:\.\d+)?\s*(?:[smhd]|秒|分钟|小时|天|周)$/.test(text)) return true;
+  if (/^\d+\s*(?:[smhdw]|秒|分钟|小时|天|周)(?:前|\s*ago)$/i.test(text)) return true;
+  if (/^(?:刚刚|刚才|今天|昨天|前天|just\s*now|now|\d{1,2}:\d{2})$/i.test(text)) return true;
+  return false;
+}
+
+function isWeiboLikesToken(raw) {
+  const text = String(raw ?? '').trim().replace(/\++$/, '');
+  if (!text || isWeiboRelativeTimeToken(text)) return false;
+  return /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?$/.test(text);
 }
 
 function normalizeWeiboLikesToken(raw) {
@@ -780,6 +830,12 @@ function parseWeiboCommentRowCols(cols, { postMap = null, activePostId = '' } = 
   }
 
   if (rest.length === 0) return [];
+
+  if (rest.length >= 4 && isWeiboRelativeTimeToken(rest[2])) {
+    rest = [rest[0], rest[1], ...rest.slice(3)];
+  } else if (rest.length >= 3 && isWeiboRelativeTimeToken(rest[1])) {
+    rest = [rest[0], ...rest.slice(2)];
+  }
 
   const authorName = stripWeiboLeadMarkers(rest[0]) || '吃瓜路人';
   let badgeText = '';
@@ -1311,7 +1367,7 @@ export function buildWeiboMemorySummary(weiboState, userName = '玩家') {
   const mainTitle = mainAcc.verifyLabel ? `（${mainAcc.verifyLabel}）` : '';
   const deltaText = mainAcc.followerDeltaText ? `，近期涨掉粉 ${mainAcc.followerDeltaText}` : '';
   lines.push(
-    `- 玩家微博大号（main，公开实名/本人账号）：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 9999999999, 0)}${deltaText}；匿名吃瓜小号（alt，陌生路人马甲，角色与外界绝对不知皮下是玩家）：@${altHandle}`
+    `- 玩家微博大号（main，公开实名/本人账号）：@${mainHandle}${mainTitle}，粉丝 ${clampInt(mainAcc.followers, 0, 9999999999, 0, { allowLowerM: true })}${deltaText}；匿名吃瓜小号（alt，陌生路人马甲，角色与外界绝对不知皮下是玩家）：@${altHandle}`
   );
 
   if (hotSearches.length > 0) {

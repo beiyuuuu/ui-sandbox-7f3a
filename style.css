@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.14');
-@import url('./src/ui/facebook.css?v=0.7.14');
-@import url('./src/ui/live.css?v=0.7.14');
-@import url('./src/ui/x.css?v=0.7.14');
-@import url('./src/ui/wechat.css?v=0.7.14');
-@import url('./src/ui/contacts.css?v=0.7.14');
-@import url('./src/ui/ai.css?v=0.7.14');
-@import url('./src/ui/notes.css?v=0.7.14');
-@import url('./src/ui/camera.css?v=0.7.14');
-@import url('./src/ui/photos.css?v=0.7.14');
+@import url('./src/ui/reddit.css?v=0.7.15');
+@import url('./src/ui/facebook.css?v=0.7.15');
+@import url('./src/ui/live.css?v=0.7.15');
+@import url('./src/ui/x.css?v=0.7.15');
+@import url('./src/ui/wechat.css?v=0.7.15');
+@import url('./src/ui/contacts.css?v=0.7.15');
+@import url('./src/ui/ai.css?v=0.7.15');
+@import url('./src/ui/notes.css?v=0.7.15');
+@import url('./src/ui/camera.css?v=0.7.15');
+@import url('./src/ui/photos.css?v=0.7.15');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -1514,7 +1514,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-seg--sm .st-cp-seg__btn { min-height: 28px; padding: 0 9px; font-size: 12px; }
 #st-cyber-phone-root .st-cp-seg--block { display: flex; width: 100%; }
-#st-cyber-phone-root .st-cp-seg--block .st-cp-seg__btn { flex: 1 1 0; }
+#st-cyber-phone-root .st-cp-seg--block .st-cp-seg__btn { flex: 1 1 auto; min-width: 0; padding: 0 8px; }
 #st-cyber-phone-root .st-cp-seg--account .st-cp-seg__btn { padding: 0 10px; }
 #st-cyber-phone-root .st-cp-seg--account .st-cp-seg__btn.is-active { color: var(--st-cp-accent-ink); }
 
@@ -5345,6 +5345,11 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   gap: 5px;
 }
 #st-cyber-phone-root .st-cp-wb-search {
+  --cp-inp-bg: var(--st-cp-card2);
+  --cp-inp-border: 0.5px solid var(--st-cp-sep);
+  --cp-inp-radius: 8px;
+  --cp-inp-fg: var(--st-cp-text);
+  --cp-inp-ph: var(--st-cp-text3);
   width: 100%;
   height: 30px;
   padding: 0 10px;
@@ -5356,6 +5361,9 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   outline: none;
 }
 #st-cyber-phone-root .st-cp-wb-search:focus {
+  --cp-inp-bg: var(--st-cp-card);
+  --cp-inp-border: 1px solid #007AFF;
+  --cp-inp-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.14);
   border-color: #007AFF;
 }
 #st-cyber-phone-root[data-cp-theme="night"] .st-cp-wb-pill--before { background: rgba(10, 132, 255, 0.24); color: #64B5FF; }
@@ -6753,7 +6761,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   gap: 3px;
   width: 100%;
   padding: 8px 10px;
-  border: 0.5px solid var(--st-cp-line);
+  border: 0.5px solid var(--st-cp-sep);
   border-radius: 10px;
   background: var(--st-cp-fill2);
   color: var(--st-cp-text);
@@ -6822,7 +6830,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   overflow-y: auto;
   padding: 9px 11px;
   border-radius: 9px;
-  border: 0.5px solid var(--st-cp-line);
+  border: 0.5px solid var(--st-cp-sep);
   background: var(--st-cp-fill2);
   color: var(--st-cp-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -6839,7 +6847,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   width: 100%;
   padding: 10px;
   border-radius: 11px;
-  border: 0.5px solid var(--st-cp-line);
+  border: 0.5px solid var(--st-cp-sep);
   background: var(--st-cp-fill2);
 }
 
@@ -6921,7 +6929,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   padding: 14px 12px;
   border-radius: 16px;
   background: var(--st-cp-card);
-  border: 0.5px solid var(--st-cp-line);
+  border: 0.5px solid var(--st-cp-sep);
   text-align: center;
 }
 
@@ -6969,7 +6977,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   padding: 9px 11px;
   border-radius: 10px;
   background: var(--st-cp-fill2);
-  border: 0.5px solid var(--st-cp-line);
+  border: 0.5px solid var(--st-cp-sep);
   color: var(--st-cp-text);
   font-size: 13px;
   line-height: 1.54;
@@ -7524,7 +7532,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--st-cp-muted);
+  color: var(--st-cp-text3);
   opacity: 0.66;
   cursor: pointer;
   transition: background-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
@@ -7553,7 +7561,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--st-cp-muted);
+  color: var(--st-cp-text3);
   font-size: 11px;
   line-height: 1.4;
   opacity: 0.68;
@@ -7893,7 +7901,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-changelog-more {
   flex-shrink: 0;
-  color: var(--st-cp-muted);
+  white-space: nowrap;
+  color: var(--st-cp-text3);
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -7908,19 +7917,24 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-changelog-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
 
 #st-cyber-phone-root .st-cp-changelog-badges {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 5px;
+  min-width: 0;
 }
 
 #st-cyber-phone-root .st-cp-changelog-ver {
+  flex-shrink: 0;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -7943,6 +7957,8 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-changelog-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   padding: 1.5px 6px;
@@ -7959,7 +7975,9 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-changelog-date {
-  color: var(--st-cp-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--st-cp-text3);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -8030,7 +8048,7 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 }
 
 #st-cyber-phone-root .st-cp-changelog-item {
-  color: var(--st-cp-sub, var(--st-cp-muted));
+  color: var(--st-cp-text2);
   font-size: 12px;
   line-height: 1.5;
 }

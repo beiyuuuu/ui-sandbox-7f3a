@@ -1475,6 +1475,7 @@
 
 #st-cyber-phone-root .st-cp-cam-stepgroup--nested .st-cp-cam-stepper__btn,
 #st-cyber-phone-root .st-cp-cam-stepgroup--nested .st-cp-cam-stepper__val {
+  --cp-inp-bg: var(--cam-card2);
   background: var(--cam-card2);
 }
 

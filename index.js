@@ -45,6 +45,7 @@ import {
   buildStandaloneFacebookPrompt,
 } from './src/core/facebook-protocol.js';
 import {
+  normalizeLiveState,
   extractLivePayload,
   hasLiveBlockMarkup,
   stripLiveBlockForDisplay,
@@ -774,6 +775,7 @@ async function prepareAppPromptContext(
     notesContext = null,
     mediaTaggerContext = null,
     avatarStudioContext = null,
+    liveStateSnapshot = null,
   } = {}
 ) {
   const isAiUserScope = appId === 'ai_user';
@@ -844,7 +846,7 @@ async function prepareAppPromptContext(
     const activeLivePlan = resolveActiveImagePlan(camCfg, 'live');
     const imgStatus = probeImageBackendStatus({ globalObj: globalThis, context });
     runtimeState.imageStatus = imgStatus;
-    const lv = runtimeState.chatState.apps?.live || {};
+    const lv = liveStateSnapshot || runtimeState.chatState.apps?.live || {};
     const lvRoom = (Array.isArray(lv.rooms) ? lv.rooms : []).find((r) => r && r.id === lv.activeRoomId) || null;
     const lvScenes = Array.isArray(lv.scenes) && lv.scenes.length > 0
       ? lv.scenes
@@ -2292,7 +2294,10 @@ async function generateLiveFrameForCurrentScene({
       kind: 'social',
       appId: 'live',
       postId: targetRoomId || 'live_room',
-      currentUrl: roomObj?.frameUrl || lv.frameUrl || '',
+      currentUrl:
+        targetRoomId && targetRoomId !== lv.activeRoomId
+          ? (roomObj?.frameUrl || '')
+          : (roomObj?.frameUrl || lv.frameUrl || ''),
     });
     if (cachedSpec) {
       genSpec = {
@@ -2489,10 +2494,24 @@ async function runSilentLiveUpdate({
 } = {}) {
   const context = getHostContext();
   const startChatKey = getChatKey(context);
-  if (runtimeState.isGenerating) {
+  if (runtimeState.isGenerating || runtimeState.liveFrameGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
+
+  // Pin target room & immutable snapshot synchronously before any `await` so leaving to lobby
+  // or switching to another room mid-refresh never loses or cross-pollutes the refreshed content.
+  const snapshotLiveState = normalizeLiveState(
+    runtimeState.chatState.apps.live,
+    getCharName(context)
+  );
+  const snapshotActiveRoom = snapshotLiveState.activeRoomId
+    ? (snapshotLiveState.rooms.find((r) => r && r.id === snapshotLiveState.activeRoomId) || null)
+    : null;
+  const targetRoomId = String(snapshotLiveState.activeRoomId || snapshotActiveRoom?.id || '').trim();
+  const targetHostName = String(
+    snapshotActiveRoom?.hostName || snapshotLiveState.streamerName || ''
+  ).trim();
 
   runtimeState.isGenerating = true;
   runtimeState.generatingLabel = label;
@@ -2500,18 +2519,17 @@ async function runSilentLiveUpdate({
   renderAll();
 
   try {
-    const liveNow = runtimeState.chatState.apps.live || {};
-    const activeRoom = (liveNow.rooms || []).find((r) => r && r.id === liveNow.activeRoomId) || null;
     const liveFocusText = [
-      liveNow.hostName,
-      activeRoom?.hostName,
-      activeRoom?.title,
+      snapshotLiveState.streamerName,
+      snapshotActiveRoom?.hostName,
+      snapshotActiveRoom?.title || snapshotLiveState.title,
       playerInteraction?.text,
-      playerInteraction?.giftName,
+      playerInteraction?.gift?.name || playerInteraction?.giftName,
     ].filter(Boolean).join('\n');
     const ctxPack = await prepareAppPromptContext('live', context, {
       extraActionText: liveFocusText,
       isInteractiveAction: Boolean(action === 'interact' && playerInteraction),
+      liveStateSnapshot: snapshotLiveState,
     });
     const { charName, userName } = ctxPack;
 
@@ -2520,7 +2538,7 @@ async function runSilentLiveUpdate({
       userName,
       userPersona: ctxPack.userPersona,
       recentMessages: [],
-      liveState: runtimeState.chatState.apps.live,
+      liveState: snapshotLiveState,
       action,
       playerInteraction,
       worldbookText: ctxPack.worldbookText,
@@ -2570,6 +2588,8 @@ async function runSilentLiveUpdate({
     const merged = mergeLiveUpdate(runtimeState.chatState, extracted, fingerprint, {
       charName,
       userName,
+      targetRoomId,
+      targetHostName,
       isOpen: runtimeState.isOpen,
       activeScreen: runtimeState.activeScreen,
     });
@@ -2579,18 +2599,24 @@ async function runSilentLiveUpdate({
     syncExtensionPrompt();
     renderAll();
 
+    const effectiveFrameRoomId =
+      merged.targetRoomId || targetRoomId || runtimeState.chatState.apps.live?.activeRoomId || '';
     if (
-      isLiveImagePresetEnabled(runtimeState.presets)
-      && runtimeState.chatState.apps.live?.viewMode === 'room'
+      merged.applied
+      && isLiveImagePresetEnabled(runtimeState.presets)
+      && (effectiveFrameRoomId || runtimeState.chatState.apps.live?.viewMode === 'room')
     ) {
       runtimeState.liveFrameGenerating = true;
-      runtimeState.generatingLabel = '正在渲染直播实时画面…';
+      runtimeState.generatingLabel = targetHostName
+        ? `正在渲染「${targetHostName}」直播画面…`
+        : '正在渲染直播实时画面…';
       renderAll();
       try {
         const frameRes = await generateLiveFrameForCurrentScene({
-          roomId: runtimeState.chatState.apps.live?.activeRoomId || '',
+          roomId: effectiveFrameRoomId,
           inlineRawText: rawText,
         });
+        if (getChatKey(getHostContext()) !== startChatKey) return;
         if (frameRes?.ok) {
           const okMsg = merged.addedGifts > 0
             ? `直播间收到 ${merged.addedGifts} 份礼物，实时画面已同步显影`
@@ -2620,6 +2646,7 @@ async function runSilentLiveUpdate({
     setStatusBanner(okMsg, 'success', 3000);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.live.lastError = errMsg;
     saveChatState(context, runtimeState.chatState);
@@ -3320,7 +3347,7 @@ async function runSilentAiChat({
 async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
   const context = getHostContext();
   const startChatKey = getChatKey(context);
-  if (runtimeState.isGenerating) {
+  if (runtimeState.isGenerating || runtimeState.liveFrameGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
@@ -3394,6 +3421,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.live.lastError = errMsg;
     saveChatState(context, runtimeState.chatState);
@@ -6080,6 +6108,7 @@ function createUICallbacks() {
       runtimeState.chatState = res.state;
       saveChatState(context, runtimeState.chatState);
       renderAll();
+      return true;
     },
 
     onFetchApiCatalog: async ({ target = 'phone', proxyPreset = '', forceRefresh = false } = {}) => {
@@ -6741,8 +6770,12 @@ function createUICallbacks() {
             url: uploaded.url,
           });
         } else if (appId === 'live') {
+          const pinnedLiveRoomId =
+            (resolvedPostId && resolvedPostId !== 'live_room' ? resolvedPostId : payload.postId) ||
+            runtimeState.chatState.apps.live?.activeRoomId ||
+            '';
           runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
-            roomId: payload.postId || runtimeState.chatState.apps.live?.activeRoomId || '',
+            roomId: pinnedLiveRoomId,
             url: uploaded.url,
           });
         }

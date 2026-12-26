@@ -99,13 +99,13 @@
   pointer-events: none;
 }
 
-#st-cyber-phone-root .st-cp-wx button {
+#st-cyber-phone-root .st-cp-wx :where(button) {
   font: inherit;
   color: inherit;
   cursor: pointer;
 }
 
-#st-cyber-phone-root .st-cp-wx button:disabled {
+#st-cyber-phone-root .st-cp-wx :where(button:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1173,7 +1173,7 @@
   border-radius: 999px;
   border: 1px solid var(--wx-border);
   background: var(--wx-surface);
-  color: var(--wx-ink);
+  color: var(--wx-text);
   font-size: 12px;
   cursor: pointer;
 }

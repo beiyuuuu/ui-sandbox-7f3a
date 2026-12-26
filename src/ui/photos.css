@@ -1122,12 +1122,9 @@
 }
 
 #st-cyber-phone-root .st-cp-ph-viewer__headmeta {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: calc(100% - 192px);
-  max-width: calc(100% - 192px);
+  flex: 1 1 auto;
   min-width: 0;
+  padding: 0 6px;
   text-align: center;
   pointer-events: none;
 }
@@ -1142,7 +1139,7 @@
 }
 
 #st-cyber-phone-root .st-cp-ph-viewer__subtitle {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ph-text3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1162,10 +1159,10 @@
   white-space: nowrap;
   border: 0;
   border-radius: 999px;
-  padding: 5px 11px;
+  padding: 4px 9px;
   background: var(--ph-blue);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
 }

@@ -170,9 +170,14 @@ function parseSocialCountWithFallback(rawVal) {
     const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
-  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
-  if (wan4) {
-    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+  const wan34 = cleaned.match(/^([+-]?\d+)(?:万|[wW])(\d{3,4})$/);
+  if (wan34) {
+    const parsed = Math.round((Math.abs(Number(wan34[1])) * 1e4 + Number(wan34[2])) * signOf(wan34[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const yiOmittedWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d{2,4})$/);
+  if (yiOmittedWan) {
+    const parsed = Math.round((Math.abs(Number(yiOmittedWan[1])) * 1e8 + Number(yiOmittedWan[2]) * 1e4) * signOf(yiOmittedWan[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
 
@@ -217,7 +222,7 @@ function parseSocialCountWithFallback(rawVal) {
   if (direct !== null) return direct;
   if (typeof rawVal === 'string') {
     const compact = rawVal.replace(/[,，\s]+/g, '');
-    const emb = compact.match(/[+-]?\d+(?:\.\d+)?(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?/);
+    const emb = compact.match(/[+-]?\d+(?:\.\d+)?(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿\d{2,4})|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:(?:万|[wW])\d{3,4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?/);
     if (emb && emb[0]) {
       const sub = parseCore(emb[0]);
       if (sub !== null) return sub;

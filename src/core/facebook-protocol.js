@@ -145,9 +145,81 @@ function clean(value, limit = 160) {
   return String(value).replace(EXCLUDED_CHARS, '').trim().slice(0, limit);
 }
 
-function clampCount(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(0, Math.min(999999999, Math.round(n))) : 0;
+function parseFacebookSocialCount(rawVal) {
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+    return Math.round(rawVal);
+  }
+  if (typeof rawVal !== 'string') return null;
+  const cleaned = rawVal
+    .replace(/[,，\s]+/g, '')
+    .replace(/^(?:约|大概|超|超过|近|~|≈)+/, '')
+    .replace(/\++$/, '')
+    .replace(/(?:人|赞|点赞|分享|转发|评论|likes?|shares?|reactions?|comments?)\+*$/i, '')
+    .replace(/\++$/, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const signOf = (s) => (String(s).startsWith('-') ? -1 : 1);
+  const yiSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d+(?:\.\d+)?)(千万|百万|万|[wW]|千|[kK])$/);
+  if (yiSub) {
+    const subMap = { '千万': 1e7, '百万': 1e6, '万': 1e4, w: 1e4, W: 1e4, '千': 1e3, k: 1e3, K: 1e3 };
+    const parsed = Math.round((Math.abs(Number(yiSub[1])) * 1e8 + Number(yiSub[2]) * subMap[yiSub[3]]) * signOf(yiSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanSub = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])(\d+(?:\.\d+)?)(千|[kK]|百)$/);
+  if (wanSub) {
+    const subMap = { '千': 1e3, k: 1e3, K: 1e3, '百': 1e2 };
+    const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wan34 = cleaned.match(/^([+-]?\d+)(?:万|[wW])(\d{3,4})$/);
+  if (wan34) {
+    const parsed = Math.round((Math.abs(Number(wan34[1])) * 1e4 + Number(wan34[2])) * signOf(wan34[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const yiOmittedWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d{2,4})$/);
+  if (yiOmittedWan) {
+    const parsed = Math.round((Math.abs(Number(yiOmittedWan[1])) * 1e8 + Number(yiOmittedWan[2]) * 1e4) * signOf(yiOmittedWan[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const yiShort = cleaned.match(/^([+-]?\d+)亿([1-9])$/);
+  if (yiShort) {
+    const parsed = Math.round((Math.abs(Number(yiShort[1])) + Number(yiShort[2]) / 10) * 1e8 * signOf(yiShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const wanShort = cleaned.match(/^([+-]?\d+)(?:万|[wW])([1-9])$/);
+  if (wanShort) {
+    const parsed = Math.round((Math.abs(Number(wanShort[1])) + Number(wanShort[2]) / 10) * 1e4 * signOf(wanShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const qianShort = cleaned.match(/^([+-]?\d+)千([1-9])$/);
+  if (qianShort) {
+    const parsed = Math.round((Math.abs(Number(qianShort[1])) + Number(qianShort[2]) / 10) * 1e3 * signOf(qianShort[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const unitRules = [
+    [/^([+-]?\d+(?:\.\d+)?)(?:十亿|[bB])$/, 1e9],
+    [/^([+-]?\d+(?:\.\d+)?)亿$/, 1e8],
+    [/^([+-]?\d+(?:\.\d+)?)千万$/, 1e7],
+    [/^([+-]?\d+(?:\.\d+)?)(?:百万|[mM])$/, 1e6],
+    [/^([+-]?\d+(?:\.\d+)?)(?:万|[wW])$/, 1e4],
+    [/^([+-]?\d+(?:\.\d+)?)(?:千|[kK])$/, 1e3],
+  ];
+  for (const [re, factor] of unitRules) {
+    const m = cleaned.match(re);
+    if (m) {
+      const parsed = Math.round(Number(m[1]) * factor);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+function clampCount(value, max = 999999999) {
+  const n = parseFacebookSocialCount(value);
+  return n !== null && Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
 }
 
 function safeColor(value) {
@@ -1538,10 +1610,10 @@ function addPostInternal(state, actor, data, { automatic = true, strict = false,
   }
 
   const initialLikes = !strict && data.likes !== undefined && data.likes !== ''
-    ? Math.max(0, Math.min(9999999, Math.round(Number(data.likes) || 0)))
+    ? clampCount(data.likes, 999999999)
     : 0;
   const initialShares = !strict && data.shares !== undefined && data.shares !== ''
-    ? Math.max(0, Math.min(9999999, Math.round(Number(data.shares) || 0)))
+    ? clampCount(data.shares, 999999999)
     : 0;
 
   const post = {
@@ -1584,7 +1656,7 @@ function addCommentInternal(state, post, parentId, actor, data, { automatic = tr
   if (!body && !image) fail('A comment requires text or an image.');
 
   const initialLikes = !strict && data.likes !== undefined && data.likes !== ''
-    ? Math.max(0, Math.min(9999999, Math.round(Number(data.likes) || 0)))
+    ? clampCount(data.likes, 999999999)
     : 0;
   const row = {
     id: allocateId(state, 'c'),

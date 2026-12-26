@@ -814,13 +814,23 @@ export function createRedditSubApp({ getDoc, getWin, notifyIsland } = {}) {
                 url: sanitizeGeneratedImageUrl(toDisplayImageUrl(rawU) || rawU),
               };
             });
+            const activePlayerSlug = str(lastVm?.chatState?.apps?.forum?.playerHandle || lastVm?.forum?.playerHandle || '')
+              .trim()
+              .replace(/^u\//i, '')
+              .toLowerCase();
+            const postAuthorSlug = shortAuthor(post.author).toLowerCase();
+            const isPlayerRedditPost = Boolean(
+              post.isPlayerPost
+              || str(post.id).startsWith('fp_')
+              || (activePlayerSlug && postAuthorSlug === activePlayerSlug)
+            );
             lastCallbacks.onOpenMediaLightbox({
               appId: 'forum',
               postId: post.id,
               authorName: shortAuthor(post.author),
               authorHandle: post.author || '',
               time: post.time || '',
-              isPlayerPost: false,
+              isPlayerPost: isPlayerRedditPost,
               isAltAccount: false,
               mediaIndex: currentPhotoIdx,
               totalMediaCount: Math.max(1, items.length),

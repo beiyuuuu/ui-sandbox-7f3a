@@ -145,7 +145,7 @@ export const DEFAULT_IMESSAGE_SUMMARY_THRESHOLD = 24;
 const MAX_IMESSAGE_MEMORY_ENTRIES = 500;
 const MAX_IMESSAGE_OPEN_MATTERS = 200;
 const MAX_CUSTOM_AVATARS = 80;
-const MAX_CUSTOM_AVATAR_DATA_URL_LEN = 120000;
+const MAX_CUSTOM_AVATAR_DATA_URL_LEN = 4000000;
 const MAX_WALLPAPER_DATA_URL_LEN = 420000;
 const VALID_WALLPAPER_TEXT_MODES = new Set(['auto', 'light', 'dark']);
 const VALID_WALLPAPER_AUTO_TONES = new Set(['light', 'dark']);
@@ -217,9 +217,14 @@ function parseStorageSocialNumber(value) {
     const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
-  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
-  if (wan4) {
-    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+  const wan34 = cleaned.match(/^([+-]?\d+)(?:万|[wW])(\d{3,4})$/);
+  if (wan34) {
+    const parsed = Math.round((Math.abs(Number(wan34[1])) * 1e4 + Number(wan34[2])) * signOf(wan34[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const yiOmittedWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d{2,4})$/);
+  if (yiOmittedWan) {
+    const parsed = Math.round((Math.abs(Number(yiOmittedWan[1])) * 1e8 + Number(yiOmittedWan[2]) * 1e4) * signOf(yiOmittedWan[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
 
@@ -5517,8 +5522,18 @@ export function setFacebookMediaUrl(chatState, { postId = '', commentId = '', me
   const post = (next.apps.facebook?.posts || []).find((p) => p && p.id === pid);
   if (post) {
     if (cid && Array.isArray(post.comments)) {
-      const c = post.comments.find((x) => x && x.id === cid);
-      if (c) c.imageUrl = cleanUrl;
+      const findCmt = (list, depth = 0) => {
+        if (!Array.isArray(list) || depth > 32) return null;
+        for (const x of list) {
+          if (!x) continue;
+          if (x.id === cid) return x;
+          const sub = findCmt(x.replies, depth + 1);
+          if (sub) return sub;
+        }
+        return null;
+      };
+      const c = findCmt(post.comments);
+      if (c) c.image = cleanUrl;
       return next;
     }
     if (Array.isArray(post.images) && post.images[idx]) {

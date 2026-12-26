@@ -288,9 +288,13 @@ function humanizeUsageLabels(rawUsages) {
     else if (s.startsWith('朋友圈:')) label = '微信朋友圈';
     else if (s.startsWith('X:')) label = 'X 推文配图';
     else if (s.startsWith('Facebook评论:')) label = 'Facebook 评论配图';
+    else if (s.startsWith('Facebook快拍:')) label = 'Facebook 快拍';
     else if (s.startsWith('Facebook:')) label = 'Facebook 动态配图';
     else if (s.startsWith('Reddit:')) label = 'Reddit 帖子配图';
-    else if (s.startsWith('iMessage:')) {
+    else if (s.startsWith('TikTok直播:')) {
+      const rest = s.slice('TikTok直播:'.length).split('/')[0];
+      label = rest ? `TikTok 直播 · ${rest}` : 'TikTok 直播画面';
+    } else if (s.startsWith('iMessage:')) {
       const rest = s.slice('iMessage:'.length).split('/')[0];
       label = rest ? `信息 · ${rest}` : '信息聊天图片';
     } else {
@@ -343,15 +347,46 @@ function computeFastUsageStamp(chatState) {
     }
   }
   const fb = Array.isArray(apps.facebook?.posts) ? apps.facebook.posts : [];
-  parts.push(`fb:${fb.length}`);
+  const fbStories = Array.isArray(apps.facebook?.stories) ? apps.facebook.stories : [];
+  parts.push(`fb:${fb.length}:${fbStories.length}`);
+  const pushFbCmtStamp = (list, prefix, depth = 0) => {
+    if (!Array.isArray(list) || depth > 32) return;
+    for (let j = 0; j < list.length; j += 1) {
+      const c = list[j];
+      const cu = c?.image || c?.imageUrl || '';
+      if (cu) parts.push(`${prefix}_${j}:${String(cu).slice(-20)}`);
+      if (Array.isArray(c?.replies) && c.replies.length) pushFbCmtStamp(c.replies, `${prefix}_${j}r`, depth + 1);
+    }
+  };
   for (let i = 0; i < fb.length; i += 1) {
     const p = fb[i];
     if (Array.isArray(p?.images) && p.images.length) {
       parts.push(`f${i}:${p.images.map((x) => String(x?.url || '').slice(-20)).join(',')}`);
     }
     if (Array.isArray(p?.comments) && p.comments.length) {
-      for (let j = 0; j < p.comments.length; j += 1) {
-        if (p.comments[j]?.imageUrl) parts.push(`fc${i}_${j}:${String(p.comments[j].imageUrl).slice(-20)}`);
+      pushFbCmtStamp(p.comments, `fc${i}`);
+    }
+  }
+  for (let i = 0; i < fbStories.length; i += 1) {
+    const su = fbStories[i]?.image?.url || '';
+    if (su) parts.push(`fs${i}:${String(su).slice(-20)}`);
+  }
+  if (apps.live && typeof apps.live === 'object') {
+    const lv = apps.live;
+    if (lv.frameUrl) parts.push(`lvf:${String(lv.frameUrl).slice(-20)}`);
+    const lvs = Array.isArray(lv.scenes) ? lv.scenes : [];
+    for (let i = 0; i < lvs.length; i += 1) {
+      if (lvs[i]?.imageUrl) parts.push(`lvs${i}:${String(lvs[i].imageUrl).slice(-20)}`);
+    }
+    const lvr = Array.isArray(lv.rooms) ? lv.rooms : [];
+    parts.push(`lvr:${lvr.length}`);
+    for (let i = 0; i < lvr.length; i += 1) {
+      const r = lvr[i];
+      if (!r) continue;
+      if (r.frameUrl) parts.push(`lvrf${i}:${String(r.frameUrl).slice(-20)}`);
+      const rs = Array.isArray(r.scenes) ? r.scenes : [];
+      for (let j = 0; j < rs.length; j += 1) {
+        if (rs[j]?.imageUrl) parts.push(`lvrs${i}_${j}:${String(rs[j].imageUrl).slice(-20)}`);
       }
     }
   }
@@ -1212,7 +1247,7 @@ export function createPhotosSubApp(host = {}) {
         continue;
       }
       parts.push(
-        `${r.id || ''}:${r.favorite ? 1 : 0}:${String(r.url || '').slice(-24)}:${String(r.thumbUrl || '').slice(-20)}:${r.title || ''}:${r.byteSize || 0}`
+        `${r.id || ''}:${r.favorite ? 1 : 0}:${String(r.url || '').slice(-24)}:${String(r.thumbUrl || '').slice(-20)}:${r.title || ''}:${r.byteSize || 0}:${r.size || ''}:${r.width || 0}x${r.height || 0}`
       );
     }
     const sig = parts.join('|');
@@ -1857,8 +1892,12 @@ export function createPhotosSubApp(host = {}) {
     exif.appendChild(exifHead);
 
     const specStrip = makeEl(doc, 'div', 'st-cp-ph-exif__specs');
+    const baseSizeText = SIZE_LABELS[detail.size] || (detail.isUploaded ? '原始画幅' : '1:1 正方形');
+    const dimText = (Number(detail.width) > 0 && Number(detail.height) > 0)
+      ? `${baseSizeText} (${detail.width}×${detail.height})`
+      : baseSizeText;
     const specs = [
-      SIZE_LABELS[detail.size] || (detail.isUploaded ? '原始画幅' : '1:1 正方形'),
+      dimText,
       detail.byteSize > 0 ? formatBytesMB(detail.byteSize) : '',
       detail.seed !== null && detail.seed !== undefined ? `Seed ${detail.seed}` : '',
       timeStr || '',
@@ -3153,6 +3192,45 @@ export function createPhotosSubApp(host = {}) {
     }
   }
 
+  function releaseRuntimeResources() {
+    disconnectTileObserver();
+    local.optimisticFavs.clear();
+    local.selectedIds.clear();
+    local.selectMode = false;
+    local.detailId = '';
+    local.pendingOpenDetailId = '';
+    local.prevDetailId = '';
+    local.infoOpen = false;
+    local.chromeHidden = false;
+    local.shareMenuOpen = false;
+    local.confirmDelete = null;
+    local.openAlbumId = '';
+    local.moreMenuOpen = false;
+    runtimeThumbQueue.length = 0;
+    runtimeThumbPending.clear();
+    runtimeThumbFailed.clear();
+    for (const entry of runtimeThumbMap.values()) {
+      if (entry?.isObjectUrl && entry.url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(entry.url); } catch { /* ignore */ }
+      }
+    }
+    runtimeThumbMap.clear();
+    tileRecords.clear();
+    viewerDom = null;
+    slots = null;
+    rootEl = null;
+    rootDoc = null;
+    lastVm = null;
+    lastCb = null;
+    lastComputedModel = null;
+    lastScrollerSig = '';
+    lastNavSig = '';
+    lastPopMenuSig = '';
+    lastScopeSig = '';
+    lastBottomSig = '';
+    lastActionSheetSig = '';
+  }
+
   return {
     render(vm, callbacks) {
       lastVm = vm;
@@ -3165,5 +3243,7 @@ export function createPhotosSubApp(host = {}) {
       paintInto(rootEl, vm, lastCb);
       return rootEl;
     },
+    resetState: releaseRuntimeResources,
+    destroy: releaseRuntimeResources,
   };
 }

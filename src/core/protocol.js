@@ -72,9 +72,14 @@ export function parseHumanSocialCount(value, { allowLowerM = false } = {}) {
     const parsed = Math.round((Math.abs(Number(wanSub[1])) * 1e4 + Number(wanSub[2]) * subMap[wanSub[3]]) * signOf(wanSub[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
-  const wan4 = cleaned.match(/^([+-]?\d+)万(\d{4})$/);
-  if (wan4) {
-    const parsed = Math.round((Math.abs(Number(wan4[1])) * 1e4 + Number(wan4[2])) * signOf(wan4[1]));
+  const wan34 = cleaned.match(/^([+-]?\d+)(?:万|[wW])(\d{3,4})$/);
+  if (wan34) {
+    const parsed = Math.round((Math.abs(Number(wan34[1])) * 1e4 + Number(wan34[2])) * signOf(wan34[1]));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const yiOmittedWan = cleaned.match(/^([+-]?\d+(?:\.\d+)?)亿(\d{2,4})$/);
+  if (yiOmittedWan) {
+    const parsed = Math.round((Math.abs(Number(yiOmittedWan[1])) * 1e8 + Number(yiOmittedWan[2]) * 1e4) * signOf(yiOmittedWan[1]));
     if (Number.isFinite(parsed)) return parsed;
   }
 
@@ -575,15 +580,78 @@ function extractInlineTopicTag(text) {
   return m ? `#${m[1].trim()}#` : '';
 }
 
+function stripThousandCommasInCountToken(token) {
+  return String(token ?? '').trim().replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1');
+}
+
+function splitCommaCountsRespectingThousands(text) {
+  // 1. Explicit Chinese comma `，` or comma-followed-by-whitespace `, ` unambiguously separates tuple items
+  if (/，|,\s+/.test(text)) {
+    return text.split(/(?:，|,\s+)/).map((s) => s.trim()).filter(Boolean);
+  }
+  // 2. Spaceless ASCII commas: keep `<= 3` parts directly (`12,34,56`), or group `1,234` thousand chunks when `> 3` (`120,350,1,240`, `1,200,3,450,56,780`)
+  const rawSegs = text.split(',').map((s) => s.trim());
+  if (rawSegs.length <= 3) return rawSegs;
+  const unitTail = '(?:(?:亿\\d+(?:\\.\\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿\\d{2,4})|(?:亿[1-9])|(?:(?:万|[wW])\\d+(?:\\.\\d+)?(?:千|[kK]|百))|(?:(?:万|[wW])\\d{3,4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\\+*';
+  const chunkRe = new RegExp(`^(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?\\s*${unitTail}$`);
+  if (rawSegs.length <= 12) {
+    let bestTriple = null;
+    let bestScore = -1;
+    for (let i = 1; i < rawSegs.length - 1; i += 1) {
+      const a = rawSegs.slice(0, i).join(',');
+      if (!chunkRe.test(a)) continue;
+      for (let j = i + 1; j < rawSegs.length; j += 1) {
+        const b = rawSegs.slice(i, j).join(',');
+        if (!chunkRe.test(b)) continue;
+        const c = rawSegs.slice(j).join(',');
+        if (!chunkRe.test(c)) continue;
+        const na = parseHumanSocialCount(stripThousandCommasInCountToken(a), { allowLowerM: true }) ?? 0;
+        const nb = parseHumanSocialCount(stripThousandCommasInCountToken(b), { allowLowerM: true }) ?? 0;
+        const nc = parseHumanSocialCount(stripThousandCommasInCountToken(c), { allowLowerM: true }) ?? 0;
+        const score = (nc >= nb && nc >= na ? 40 : 0) + (nc >= na ? 20 : 0) + (nb >= na ? 10 : 0) + i;
+        if (score > bestScore) {
+          bestScore = score;
+          bestTriple = [a, b, c];
+        }
+      }
+    }
+    if (bestTriple) return bestTriple;
+  }
+  const groupedRe = new RegExp(`^(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?\\s*${unitTail}`);
+  const grouped = [];
+  let rest = text;
+  while (rest.length > 0 && grouped.length <= 4) {
+    const m = rest.match(groupedRe);
+    if (!m || !m[0]) return rawSegs;
+    grouped.push(m[0].trim());
+    rest = rest.slice(m[0].length).trim();
+    if (rest.startsWith(',')) {
+      rest = rest.slice(1).trim();
+      if (!rest) return rawSegs;
+    } else if (rest.length > 0) {
+      return rawSegs;
+    }
+  }
+  return grouped;
+}
+
 function parseCountsTuple(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
-  const parts = text.split(/[,，/]/).map((s) => s.trim());
+  let rawParts;
+  if (text.includes('/')) {
+    rawParts = text.split('/').map((s) => s.trim());
+  } else if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?\s*(?:十亿|亿|千万|百万|万|千|[bBMwWkK])?\+*$/.test(text)) {
+    rawParts = [text];
+  } else {
+    rawParts = splitCommaCountsRespectingThousands(text);
+  }
+  const parts = rawParts.map(stripThousandCommasInCountToken);
   if (parts.length < 1 || parts.length > 3) return null;
   // Single-token tuples must not confuse relative time labels like "2m" / "15m" (minutes) with "M" (millions).
   const tokenRe = parts.length === 1
-    ? /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?\+?$/
-    : /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\+?$/;
+    ? /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿\d{2,4})|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:(?:万|[wW])\d{3,4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?\+*$/
+    : /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿\d{2,4})|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:(?:万|[wW])\d{3,4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBmMwWkK])?\+*$/;
   if (!parts.every((p) => tokenRe.test(p))) {
     return null;
   }
@@ -665,13 +733,15 @@ function isWeiboRelativeTimeToken(raw) {
 }
 
 function isWeiboLikesToken(raw) {
-  const text = String(raw ?? '').trim().replace(/\++$/, '');
+  const rawTrimmed = String(raw ?? '').trim();
+  if (!rawTrimmed || isWeiboRelativeTimeToken(rawTrimmed)) return false;
+  const text = stripThousandCommasInCountToken(rawTrimmed).replace(/\++$/, '');
   if (!text || isWeiboRelativeTimeToken(text)) return false;
-  return /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:万\d{4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?$/.test(text);
+  return /^\d+(?:\.\d+)?\s*(?:(?:亿\d+(?:\.\d+)?(?:千万|百万|万|[wW]|千|[kK]))|(?:亿\d{2,4})|(?:亿[1-9])|(?:(?:万|[wW])\d+(?:\.\d+)?(?:千|[kK]|百))|(?:(?:万|[wW])\d{3,4})|(?:(?:万|[wW])[1-9])|(?:千[1-9])|十亿|亿|千万|百万|万|千|[bBMwWkK])?$/.test(text);
 }
 
 function normalizeWeiboLikesToken(raw) {
-  return String(raw ?? '').trim().replace(/\s+/g, '').replace(/\+$/, '').replace(/[wW]$/i, '万');
+  return stripThousandCommasInCountToken(raw).replace(/\s+/g, '').replace(/\++$/, '').replace(/[wW]$/i, '万');
 }
 
 function isExplicitWeiboPostIdToken(raw, postMap) {
@@ -1163,11 +1233,21 @@ function tryParseWeiboPipeBlock(rawBlock) {
         const id = cols[1] || `p_${payload.newPosts.length + 1}`;
         const authorName = cols[2] || '微博观察员';
         let idx = 3;
-        let verifyType = 'passerby';
-        if (POST_VERIFY_TYPES.has((cols[idx] || '').toLowerCase())) {
-          verifyType = cols[idx].toLowerCase();
+        let authorHandle = '';
+        if (idx < cols.length - 2 && /^@[A-Za-z0-9_.一-龥-]{1,36}$/.test((cols[idx] || '').trim())) {
+          authorHandle = (cols[idx] || '').trim();
           idx += 1;
-        } else if ((cols[idx] || '').toLowerCase() === 'none') {
+        }
+        let verifyType = 'passerby';
+        const vLower = (cols[idx] || '').trim().toLowerCase();
+        const CN_VERIFY_ALIASES = { '金v': 'gold_v', '蓝v': 'blue_v', '官方蓝v': 'blue_v', '红v': 'red_v', '营销号': 'marketing', '路人': 'passerby', '普通': 'passerby' };
+        if (POST_VERIFY_TYPES.has(vLower)) {
+          verifyType = vLower;
+          idx += 1;
+        } else if (CN_VERIFY_ALIASES[vLower]) {
+          verifyType = CN_VERIFY_ALIASES[vLower];
+          idx += 1;
+        } else if (vLower === 'none') {
           verifyType = 'passerby';
           idx += 1;
         }
@@ -1196,6 +1276,7 @@ function tryParseWeiboPipeBlock(rawBlock) {
         postObj = {
           id,
           authorName,
+          ...(authorHandle ? { authorHandle } : {}),
           verifyType,
           badgeText,
           createdAtLabel,

@@ -1,3 +1,4 @@
+import { parseHumanSocialCount } from './protocol.js';
 export const WECHAT_TAG_OPEN = '<wechat-moments>';
 export const WECHAT_TAG_CLOSE = '</wechat-moments>';
 
@@ -238,9 +239,9 @@ function safeColor(value) {
   return /^#[0-9a-f]{3,8}$/i.test(v) || /^rgba?\([^()]{1,40}\)$/i.test(v) ? v : '';
 }
 
-function parseNumericCount(value, fallback = 0, min = 0, max = 999999) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
+function parseNumericCount(value, fallback = 0, min = 0, max = 999999999) {
+  const n = parseHumanSocialCount(value, { allowLowerM: true });
+  if (n === null || !Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 

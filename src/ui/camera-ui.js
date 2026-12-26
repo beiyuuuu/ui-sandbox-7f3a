@@ -520,10 +520,11 @@ export function createCameraSubApp(host = {}) {
       } else if (!local.drawerSubTab[item.key]) {
         local.drawerSubTab[item.key] = 'direction';
       }
-      if (appInfo.supportsAppearance && !local.appearanceDrafts[item.key]) {
+      if (appInfo.supportsAppearance && (!local.appearanceDrafts[item.key] || !local.appearanceDrafts[item.key].dirty)) {
         local.appearanceDrafts[item.key] = {
           tag: appInfo.chatEntry?.tag || '',
           nl: appInfo.chatEntry?.nl || '',
+          dirty: false,
         };
       }
     }
@@ -1230,10 +1231,14 @@ export function createCameraSubApp(host = {}) {
             dirBox.appendChild(dirFoot);
             drawer.appendChild(dirBox);
           } else {
-            const draft = local.appearanceDrafts[item.key] || {
-              tag: appInfo.chatEntry?.tag || '',
-              nl: appInfo.chatEntry?.nl || '',
-            };
+            const prevDraft = local.appearanceDrafts[item.key];
+            const draft = prevDraft && prevDraft.dirty
+              ? prevDraft
+              : {
+                  tag: appInfo.chatEntry?.tag || '',
+                  nl: appInfo.chatEntry?.nl || '',
+                  dirty: false,
+                };
             local.appearanceDrafts[item.key] = draft;
 
             const appBox = makeEl(doc, 'div', 'st-cp-cam-drawer__pane');
@@ -1267,6 +1272,7 @@ export function createCameraSubApp(host = {}) {
             tagArea.setAttribute('data-cam-input-id', `apptag:${item.key}`);
             tagArea.addEventListener('input', () => {
               draft.tag = tagArea.value;
+              draft.dirty = true;
             });
             appBox.appendChild(tagArea);
 
@@ -1278,6 +1284,7 @@ export function createCameraSubApp(host = {}) {
             nlInput.setAttribute('data-cam-input-id', `appnl:${item.key}`);
             nlInput.addEventListener('input', () => {
               draft.nl = nlInput.value;
+              draft.dirty = true;
             });
             appBox.appendChild(nlInput);
 
@@ -1294,7 +1301,7 @@ export function createCameraSubApp(host = {}) {
               clearBtn.type = 'button';
               clearBtn.addEventListener('click', () => {
                 armOrExecute(clrKey, () => {
-                  local.appearanceDrafts[item.key] = { tag: '', nl: '' };
+                  local.appearanceDrafts[item.key] = { tag: '', nl: '', dirty: false };
                   emit('onDeleteChatAppearance', {
                     key: appInfo.appearanceKey,
                     name: item.name,
@@ -1315,6 +1322,7 @@ export function createCameraSubApp(host = {}) {
             saveAppBtn.addEventListener('click', () => {
               const cleanTag = String(draft.tag || '').trim();
               const cleanNl = String(draft.nl || '').trim();
+              draft.dirty = false;
               if (!cleanTag && !cleanNl) {
                 emit('onDeleteChatAppearance', {
                   key: appInfo.appearanceKey,
@@ -3116,7 +3124,22 @@ export function createCameraSubApp(host = {}) {
     }
   }
 
+  function resetState() {
+    local.openDrawers.clear();
+    local.drawerSubTab = {};
+    local.directions = {};
+    local.appearanceDrafts = {};
+    local.previewZoom = null;
+    local.armedAction = '';
+    local.armedUntil = 0;
+    local.searchQuery = '';
+    local.studioFilter = 'all';
+    local.lastScrollTop = 0;
+    local.lastSheetScrollTop = 0;
+  }
+
   return {
+    resetState,
     setTab(tab) {
       if (tab === 'studio' || tab === 'settings') {
         local.tab = tab;

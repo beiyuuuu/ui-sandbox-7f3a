@@ -2955,7 +2955,7 @@
 /* v0.5.7: Facebook post & comment delete controls */
 #st-cyber-phone-root .st-cp-fb-post-del {
   opacity: 0.68;
-  color: var(--fb-muted, #65676b);
+  color: var(--fb-secondary);
 }
 
 #st-cyber-phone-root .st-cp-fb-post-del:hover,
@@ -2966,7 +2966,7 @@
 }
 
 #st-cyber-phone-root .st-cp-fb-comment-action--danger {
-  color: var(--fb-muted, #65676b);
+  color: var(--fb-secondary);
   opacity: 0.78;
 }
 

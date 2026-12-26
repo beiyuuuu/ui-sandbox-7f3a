@@ -517,7 +517,7 @@ export function createCyberPhoneUI(callbacks) {
           const outMap = {};
           for (const [k, v] of Object.entries(rawMap)) {
             const ck = normalizeCustomAvatarKey(k);
-            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 4000000 });
             if (ck && cv) outMap[ck] = cv;
           }
           return outMap;
@@ -527,7 +527,7 @@ export function createCyberPhoneUI(callbacks) {
           const outMap = {};
           for (const [k, v] of Object.entries(rawMap)) {
             const ck = normalizeCustomAvatarKey(k);
-            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+            const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 4000000 });
             if (ck && cv) outMap[ck] = cv;
           }
           return outMap;
@@ -570,7 +570,7 @@ export function createCyberPhoneUI(callbacks) {
         const outMap = {};
         for (const [k, v] of Object.entries(rawMap)) {
           const ck = normalizeCustomAvatarKey(k);
-          const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 120000 });
+          const cv = sanitizeCustomMediaUrl(v, { maxDataLen: 4000000 });
           if (ck && cv) outMap[ck] = cv;
         }
         return outMap;
@@ -1081,6 +1081,7 @@ export function createCyberPhoneUI(callbacks) {
       commentReplyTargets: {},
       commentDelivery: {},
     },
+    chatEpoch: 0,
     pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, hostWbSync: false, presetImport: false, dataImport: false, dataExport: false },
     walletTab: 'phone',
     localCatalog: { source: '', currentModel: '', models: [], proxyPresets: [], byPreset: {} },
@@ -1172,6 +1173,10 @@ export function createCyberPhoneUI(callbacks) {
   let composingEl = null;
   let replyDockPointerHold = false;
   let replyDockFocusEpoch = 0;
+  let screenPointerDown = false;
+  function isScreenPointerActive() {
+    return Boolean(screenPointerDown || timers.screenPointerHold);
+  }
   let deferred = false;
   let isFullscreen = false;
   let shellPos = null;
@@ -2249,34 +2254,44 @@ export function createCyberPhoneUI(callbacks) {
     const accountMode = vm.weibo.activeAccount;
     const target = relationTarget(contact.relation);
     if (deliveryMode !== 'local' && vm.isGenerating) { notifyIsland('上一轮还在刷，稍等一下', 'info'); return; }
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.relation.add(contact.id);
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onUpdateRelation', { contactId: contact.id, accountMode, nextRelation: target.next, deliveryMode });
+      if (ui.chatEpoch !== reqChatEpoch) return;
       if (ui.relationEditing === contact.id) ui.relationEditing = '';
       if (ui.islandSeq === seq) notifyIsland(`已${target.verb} @${contact.name}`, 'success');
     } catch (err) {
-      notifyIsland(errText(err, `${target.verb}没成功，稍后再试`), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, `${target.verb}没成功，稍后再试`), 'error');
     } finally {
-      ui.pending.relation.delete(contact.id);
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.relation.delete(contact.id);
+        paint(true);
+      }
     }
   }
   async function syncContacts() {
-    if (ui.pending.sync || vm.isGenerating) return;
+    if (ui.pending.sync || vm.isGenerating) {
+      notifyIsland(vm.generatingLabel || '上一轮后台请求仍在进行中，请稍候…', 'info');
+      return;
+    }
     const accountMode = vm.weibo.activeAccount;
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.sync = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onSyncContacts', { accountMode });
-      if (ui.islandSeq === seq) notifyIsland(accountMode === 'alt' ? '小号人脉同步好了' : '圈内人脉同步好了', 'success');
+      if (ui.chatEpoch === reqChatEpoch && ui.islandSeq === seq) notifyIsland(accountMode === 'alt' ? '小号人脉同步好了' : '圈内人脉同步好了', 'success');
     } catch (err) {
-      notifyIsland(errText(err, '人脉同步失败，稍后再试'), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, '人脉同步失败，稍后再试'), 'error');
     } finally {
-      ui.pending.sync = false;
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.sync = false;
+        paint(true);
+      }
     }
   }
   function newAddDraft() {
@@ -2391,7 +2406,15 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   async function refreshSquare(topicOverride = '') {
-    if (ui.pending.refresh || vm.isGenerating) return;
+    if (ui.pending.refresh || vm.isGenerating) {
+      notifyIsland(vm.generatingLabel || '上一轮后台刷新仍在进行中，请稍候…', 'info');
+      return;
+    }
+    if (ui.activeReplyPostId) {
+      replyDockFocusEpoch += 1;
+      ui.activeReplyPostId = '';
+    }
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.refresh = true;
     const seq = ui.islandSeq;
     const overrideStr = typeof topicOverride === 'string' ? topicOverride.trim() : '';
@@ -2405,17 +2428,19 @@ export function createCyberPhoneUI(callbacks) {
       if (topicTag) payload.topicTag = topicTag;
       if (isFollowingFeed) payload.feedScope = 'following';
       await callAsync('onRefreshSquare', payload);
-      if (ui.islandSeq === seq) {
+      if (ui.chatEpoch === reqChatEpoch && ui.islandSeq === seq) {
         notifyIsland(
           topicTag ? `${topicTag} 刷新好了` : (feedScope === 'following' ? '关注流刷新好了' : '广场刷新好了'),
           'success'
         );
       }
     } catch (err) {
-      notifyIsland(errText(err, '刷新失败了，稍后再试试'), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, '刷新失败了，稍后再试试'), 'error');
     } finally {
-      ui.pending.refresh = false;
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.refresh = false;
+        paint(true);
+      }
     }
   }
 
@@ -2429,11 +2454,13 @@ export function createCyberPhoneUI(callbacks) {
     const topicTag = composerTopic();
     const accountMode = vm.weibo.activeAccount;
     const deliveryMode = 'silent_refresh';
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.post = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onCreatePost', { content, topicTag, accountMode, deliveryMode });
+      if (ui.chatEpoch !== reqChatEpoch) return;
       if (ui.drafts.post.trim() === content) {
         ui.drafts.post = '';
         ui.drafts.customTopic = '';
@@ -2448,10 +2475,12 @@ export function createCyberPhoneUI(callbacks) {
         );
       }
     } catch (err) {
-      notifyIsland(errText(err, '没发出去，草稿帮你留着'), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, '没发出去，草稿帮你留着'), 'error');
     } finally {
-      ui.pending.post = false;
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.post = false;
+        paint(true);
+      }
     }
   }
   async function submitComment(postId) {
@@ -2460,6 +2489,7 @@ export function createCyberPhoneUI(callbacks) {
     const accountMode = vm.weibo.activeAccount;
     const deliveryMode = 'silent_refresh';
     const replyTarget = ui.drafts.commentReplyTargets[postId] || null;
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.comments.add(postId);
     const seq = ui.islandSeq;
     paint(true);
@@ -2472,6 +2502,7 @@ export function createCyberPhoneUI(callbacks) {
         replyToCommentId: replyTarget ? str(replyTarget.commentId) : '',
         replyToAuthor: replyTarget ? str(replyTarget.authorName) : '',
       });
+      if (ui.chatEpoch !== reqChatEpoch) return;
       if (str(ui.drafts.comments[postId]).trim() === content) delete ui.drafts.comments[postId];
       if (replyTarget && ui.drafts.commentReplyTargets[postId]?.commentId === replyTarget.commentId) {
         delete ui.drafts.commentReplyTargets[postId];
@@ -2486,10 +2517,12 @@ export function createCyberPhoneUI(callbacks) {
         );
       }
     } catch (err) {
-      notifyIsland(errText(err, '评论没发出去，草稿帮你留着'), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, '评论没发出去，草稿帮你留着'), 'error');
     } finally {
-      ui.pending.comments.delete(postId);
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.comments.delete(postId);
+        paint(true);
+      }
     }
   }
 
@@ -2941,6 +2974,40 @@ export function createCyberPhoneUI(callbacks) {
     on(root, 'compositionstart', (e) => { composing = true; composingEl = e.target || null; });
     on(root, 'compositionend', () => { composing = false; composingEl = null; scheduleFlush(); });
     on(root, 'compositioncancel', () => { composing = false; composingEl = null; scheduleFlush(); });
+    const beginScreenPointerHold = () => {
+      screenPointerDown = true;
+      if (timers.screenPointerHold && win) {
+        win.clearTimeout(timers.screenPointerHold);
+        timers.screenPointerHold = 0;
+      }
+      if (win && typeof win.setTimeout === 'function') {
+        timers.screenPointerHold = win.setTimeout(() => {
+          screenPointerDown = false;
+          timers.screenPointerHold = 0;
+        }, 1200);
+      }
+    };
+    const endScreenPointerHold = (holdMs = 150) => {
+      screenPointerDown = false;
+      if (timers.screenPointerHold && win) {
+        win.clearTimeout(timers.screenPointerHold);
+        timers.screenPointerHold = 0;
+      }
+      if (holdMs > 0 && win && typeof win.setTimeout === 'function') {
+        timers.screenPointerHold = win.setTimeout(() => {
+          timers.screenPointerHold = 0;
+        }, holdMs);
+      }
+    };
+    on(screen, 'pointerdown', beginScreenPointerHold, true);
+    on(screen, 'mousedown', beginScreenPointerHold, true);
+    on(screen, 'touchstart', beginScreenPointerHold, { capture: true, passive: true });
+    on(doc, 'pointerup', () => { if (screenPointerDown) endScreenPointerHold(150); }, true);
+    on(doc, 'mouseup', () => { if (screenPointerDown) endScreenPointerHold(150); }, true);
+    on(doc, 'touchend', () => { if (screenPointerDown) endScreenPointerHold(240); }, { capture: true, passive: true });
+    on(doc, 'pointercancel', () => { if (screenPointerDown) endScreenPointerHold(0); }, true);
+    on(doc, 'touchcancel', () => { if (screenPointerDown) endScreenPointerHold(0); }, { capture: true, passive: true });
+    on(screen, 'click', () => { endScreenPointerHold(0); }, false);
     on(root, 'focusout', () => scheduleFlush());
     on(root, 'blur', () => scheduleFlush(), true);
     on(root, 'wheel', (e) => e.stopPropagation(), { passive: true });
@@ -2997,6 +3064,10 @@ export function createCyberPhoneUI(callbacks) {
     if (timers.flush) win.clearTimeout(timers.flush);
     timers.flush = win.setTimeout(() => {
       timers.flush = 0;
+      if (isScreenPointerActive()) {
+        scheduleFlush();
+        return;
+      }
       syncComposingLiveness();
       if (deferred && !composing && !isTypingInPhone()) paint(true);
     }, 260);
@@ -3010,7 +3081,7 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function rotateTicker() {
-    if (vm.activeScreen !== 'home') return;
+    if (vm.activeScreen !== 'weibo') return;
     if (!vm.isOpen || !refs.ticker || !refs.ticker.isConnected) return;
     const list = vm.weibo.hotSearches;
     if (list.length < 2) return;
@@ -3912,8 +3983,19 @@ export function createCyberPhoneUI(callbacks) {
       const p = arr(vm.facebook.posts).find((x) => x && x.id === lb.postId);
       if (p) {
         if (lb.commentId && Array.isArray(p.comments)) {
-          const c = p.comments.find((x) => x && x.id === lb.commentId);
-          if (c?.imageUrl) return sanitizeGeneratedImageUrl(c.imageUrl);
+          const findFbCmt = (list, depth = 0) => {
+            if (!Array.isArray(list) || depth > 32) return null;
+            for (const x of list) {
+              if (!x) continue;
+              if (x.id === lb.commentId) return x;
+              const hit = findFbCmt(x.replies, depth + 1);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          const c = findFbCmt(p.comments);
+          const cUrl = c?.image || c?.imageUrl || '';
+          if (cUrl) return sanitizeGeneratedImageUrl(toDisplayImageUrl(cUrl) || cUrl);
         }
         if (Array.isArray(p.images) && p.images[idx]?.url) {
           return sanitizeGeneratedImageUrl(p.images[idx].url);
@@ -3949,9 +4031,14 @@ export function createCyberPhoneUI(callbacks) {
   function findLatestPhotoForLightbox(lb, mediaIdx) {
     if (!lb) return null;
     const pid = String(lb.messageId || lb.postId || '');
+    const cid = str(lb.commentId);
     const idx = Math.max(0, Number(mediaIdx) || 0);
     return arr(vm.photos?.items).find((it) => (
-      it && it.sourceApp === lb.appId && it.sourcePostId === pid && Number(it.mediaIndex || 0) === idx
+      it
+      && it.sourceApp === lb.appId
+      && it.sourcePostId === pid
+      && str(it.sourceCommentId) === cid
+      && Number(it.mediaIndex || 0) === idx
     )) || null;
   }
 
@@ -4530,7 +4617,8 @@ export function createCyberPhoneUI(callbacks) {
           type: 'button',
           class: 'st-cp-banner__action',
           disabled: vm.isGenerating || ui.pending.refresh ? true : null,
-          onclick: refreshSquare,
+          onmousedown: (e) => e.preventDefault(),
+          onclick: () => refreshSquare(),
         }, '重试')));
     }
     return out;
@@ -4846,7 +4934,7 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   function attachCustomAvatarImg(el, url) {
-    const clean = sanitizeCustomMediaUrl(url, { maxDataLen: 120000 });
+    const clean = sanitizeCustomMediaUrl(url, { maxDataLen: 4000000 });
     if (!clean || !el) return el;
     const img = h('img', {
       class: 'st-cp-custom-avatar-img',
@@ -4879,7 +4967,7 @@ export function createCyberPhoneUI(callbacks) {
       for (const [rk, rv] of Object.entries(p.avatarPatch)) {
         const ck = normalizeCustomAvatarKey(rk);
         if (!ck) continue;
-        const cv = sanitizeCustomMediaUrl(rv, { maxDataLen: 120000 });
+        const cv = sanitizeCustomMediaUrl(rv, { maxDataLen: 4000000 });
         if (cv) nextMap[ck] = cv;
         else delete nextMap[ck];
       }
@@ -4901,7 +4989,7 @@ export function createCyberPhoneUI(callbacks) {
       reader.onload = () => {
         const rawDataUrl = String(reader.result || '');
         if (!win || typeof win.Image !== 'function' || !doc) {
-          const clean = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 120000 });
+          const clean = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 4000000 });
           if (clean) resolve(clean);
           else reject(new Error('头像体积过大，请换一张小一点的图片'));
           return;
@@ -4921,7 +5009,7 @@ export function createCyberPhoneUI(callbacks) {
             canvas.height = side;
             const ctx = canvas.getContext && canvas.getContext('2d');
             if (!ctx) {
-              const fallback = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 120000 });
+              const fallback = sanitizeCustomMediaUrl(rawDataUrl, { maxDataLen: 4000000 });
               if (fallback) resolve(fallback);
               else reject(new Error('浏览器无法处理头像画布'));
               return;
@@ -4944,7 +5032,7 @@ export function createCyberPhoneUI(callbacks) {
                 if (out.length <= 115000) break;
               }
             }
-            const clean = sanitizeCustomMediaUrl(out, { maxDataLen: 120000 });
+            const clean = sanitizeCustomMediaUrl(out, { maxDataLen: 4000000 });
             if (clean) resolve(clean);
             else reject(new Error('压缩后头像仍过大，请换一张图片'));
           } catch (err) {
@@ -5143,10 +5231,11 @@ export function createCyberPhoneUI(callbacks) {
   function buildWeibo() {
     const wb = vm.weibo;
     const acc = activeAccount();
-    const busy = vm.isGenerating || ui.pending.refresh;
     if (!WEIBO_TABS.includes(ui.weiboTab)) ui.weiboTab = 'feed';
     const tab = ui.weiboTab;
     const visitor = ui.weiboVisitor;
+    const isMutualTab = !visitor && tab === 'mutual';
+    const busy = vm.isGenerating || ui.pending.refresh || (isMutualTab && ui.pending.sync);
     const canGoBackInWeibo = Boolean(visitor || ui.weiboNavStack.length > 0);
     const nextAcctMode = wb.activeAccount === 'main' ? 'alt' : 'main';
     const acctShort = wb.activeAccount === 'alt' ? '小号' : '大号';
@@ -5197,11 +5286,14 @@ export function createCyberPhoneUI(callbacks) {
         h('button', {
           type: 'button',
           class: `st-cp-iconbtn${busy ? ' is-spinning' : ''}`,
-          'aria-label': visitor ? `刷新 ${visitor.name} 相关动态` : (ui.topicFilter ? `刷新话题 ${ui.topicFilter}` : '刷新广场'),
-          title: '刷新',
+          'aria-label': isMutualTab
+            ? '同步人脉'
+            : (visitor ? `刷新 ${visitor.name} 相关动态` : (ui.topicFilter ? `刷新话题 ${ui.topicFilter}` : '刷新广场')),
+          title: isMutualTab ? '同步人脉' : '刷新',
           'data-cp-focus': 'wb-refresh',
           disabled: busy ? true : null,
-          onclick: () => refreshSquare(),
+          onmousedown: (e) => e.preventDefault(),
+          onclick: () => (isMutualTab ? syncContacts() : refreshSquare()),
         }, icon('refresh')),
         closeBtn()),
       busy ? h('div', { class: 'st-cp-progress', role: 'progressbar', 'aria-label': vm.generatingLabel || '正在刷新' }) : null);
@@ -5347,7 +5439,7 @@ export function createCyberPhoneUI(callbacks) {
       out.push(h('div', { class: 'st-cp-filterbar' },
         h('span', { class: 'st-cp-filterbar__label', text: '正在围观' }),
         h('span', { class: 'st-cp-filterbar__tag', text: filter }),
-        h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'filter-refresh', onclick: refreshSquare }, '刷这个话题'),
+        h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'filter-refresh', onmousedown: (e) => e.preventDefault(), onclick: () => refreshSquare() }, '刷这个话题'),
         h('button', { type: 'button', class: 'st-cp-chip', 'aria-label': '清除话题筛选', 'data-cp-focus': 'filter-clear', onclick: () => { ui.topicFilter = ''; paint(true); } }, '全部', icon('close'))));
     }
 
@@ -5951,11 +6043,15 @@ export function createCyberPhoneUI(callbacks) {
     inputEl.addEventListener('blur', () => {
       if (!win || typeof win.setTimeout !== 'function') return;
       const blurEpoch = replyDockFocusEpoch;
-      win.setTimeout(() => {
+      const checkReplyDockClose = () => {
         if (destroyed || !mounted) return;
         if (replyDockFocusEpoch !== blurEpoch) return;
         if (ui.activeReplyPostId !== pid) return;
-        if (replyDockPointerHold || ui.pending.comments.has(pid) || composing) return;
+        if (replyDockPointerHold || ui.pending.comments.has(pid) || ui.pending.refresh || composing) return;
+        if (isScreenPointerActive()) {
+          win.setTimeout(checkReplyDockClose, 120);
+          return;
+        }
         const liveDock = refs.screen && typeof refs.screen.querySelector === 'function'
           ? refs.screen.querySelector('.st-cp-wb-replydock')
           : null;
@@ -5963,7 +6059,8 @@ export function createCyberPhoneUI(callbacks) {
         if (liveDock && activeEl && liveDock.contains(activeEl)) return;
         ui.activeReplyPostId = '';
         paint(true);
-      }, 170);
+      };
+      win.setTimeout(checkReplyDockClose, 180);
     });
 
     const headEl = h('div', { class: 'st-cp-wb-replydock__head' },
@@ -6025,7 +6122,7 @@ export function createCyberPhoneUI(callbacks) {
       h('div', null,
         h('div', { class: 'st-cp-hothead__title', text: '微博热搜榜' }),
         h('div', { class: 'st-cp-hothead__sub', text: busy ? (vm.generatingLabel || '正在刷新热搜…') : '实时更新 · 点词条看广场热议' })),
-      h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'hot-refresh', onclick: refreshSquare }, icon('refresh'), '刷新'));
+      h('button', { type: 'button', class: 'st-cp-chip st-cp-chip--accent', disabled: busy ? true : null, 'data-cp-focus': 'hot-refresh', onmousedown: (e) => e.preventDefault(), onclick: () => refreshSquare() }, icon('refresh'), '刷新'));
     if (!wb.hotSearches.length) {
       return [head, busy ? skeletonCards(2) : emptyState('热搜榜暂时空空如也', '刷新一下，让热搜飞一会儿', '刷新热搜', refreshSquare, busy)];
     }
@@ -6229,15 +6326,18 @@ export function createCyberPhoneUI(callbacks) {
       relation: 'following',
       followers: info.followers,
     };
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.relation.add(pendingKey);
     paint(true);
     try {
       await callAsync('onAddContact', payload);
     } catch (err) {
-      notifyIsland(errText(err, '关注没成功，稍后再试'), 'error');
+      if (ui.chatEpoch === reqChatEpoch) notifyIsland(errText(err, '关注没成功，稍后再试'), 'error');
     } finally {
-      ui.pending.relation.delete(pendingKey);
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.relation.delete(pendingKey);
+        paint(true);
+      }
     }
   }
 
@@ -7589,17 +7689,20 @@ export function createCyberPhoneUI(callbacks) {
     draft.text = '';
     draft.parts = [];
     draft.replyQuote = null;
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.imessage = true;
     ui.imAutoScroll = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onSendIMessage', { contactName, parts, deliveryMode });
+      if (ui.chatEpoch !== reqChatEpoch) return;
       ui.imAutoScroll = true;
       if (ui.islandSeq === seq) {
         notifyIsland('已发送', 'success');
       }
     } catch (err) {
+      if (ui.chatEpoch !== reqChatEpoch) return;
       const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
       const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
       if (afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
@@ -7609,8 +7712,10 @@ export function createCyberPhoneUI(callbacks) {
       }
       notifyIsland(errText(err, '消息没发出去，稍后再试'), 'error');
     } finally {
-      ui.pending.imessage = false;
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.imessage = false;
+        paint(true);
+      }
     }
   }
   async function submitIMessageFaceTime(contactName) {
@@ -7626,17 +7731,20 @@ export function createCyberPhoneUI(callbacks) {
       draft.text = '';
       draft.parts = [];
     }
+    const reqChatEpoch = ui.chatEpoch;
     ui.pending.imessage = true;
     ui.imAutoScroll = true;
     const seq = ui.islandSeq;
     paint(true);
     try {
       await callAsync('onSendIMessageFaceTime', { contactName, parts, deliveryMode });
+      if (ui.chatEpoch !== reqChatEpoch) return;
       ui.imAutoScroll = true;
       if (ui.islandSeq === seq) {
         notifyIsland(`已向 ${contactName} 发起 FaceTime`, 'info');
       }
     } catch (err) {
+      if (ui.chatEpoch !== reqChatEpoch) return;
       const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
       const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
       if (parts.length && afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
@@ -7645,8 +7753,10 @@ export function createCyberPhoneUI(callbacks) {
       }
       notifyIsland(errText(err, 'FaceTime 没发出去，稍后再试'), 'error');
     } finally {
-      ui.pending.imessage = false;
-      paint(true);
+      if (ui.chatEpoch === reqChatEpoch) {
+        ui.pending.imessage = false;
+        paint(true);
+      }
     }
   }
 
@@ -12764,6 +12874,18 @@ export function createCyberPhoneUI(callbacks) {
     vm = normalizeVM(next === undefined ? safeGetState() : next);
     const chatChanged = prevChatKey !== vm.chatKey;
     if (chatChanged) {
+      ui.chatEpoch = (ui.chatEpoch || 0) + 1;
+      screenPointerDown = false;
+      if (timers.screenPointerHold && win) {
+        win.clearTimeout(timers.screenPointerHold);
+        timers.screenPointerHold = 0;
+      }
+      ui.pending.refresh = false;
+      ui.pending.post = false;
+      ui.pending.sync = false;
+      ui.pending.imessage = false;
+      ui.pending.comments.clear();
+      ui.pending.relation.clear();
       ui.activeReplyPostId = '';
       ui.weiboVisitor = null;
       ui.weiboNavStack = [];
@@ -12773,6 +12895,46 @@ export function createCyberPhoneUI(callbacks) {
       ui.relationEditing = '';
       ui.mediaLightbox = null;
       ui.shareSheet = null;
+      ui.drafts = {
+        post: '',
+        postTopic: '',
+        customTopic: '',
+        postDelivery: 'silent_refresh',
+        composerOpen: false,
+        comments: {},
+        commentReplyTargets: {},
+        commentDelivery: {},
+      };
+      ui.imDrafts = {};
+      ui.expanded.clear();
+      ui.addContactOpen = false;
+      ui.addDraft = null;
+      ui.editingProfile = false;
+      ui.profileDraft = null;
+      ui.imLightbox = null;
+      ui.imFilterMenu = false;
+      ui.imMoreMenu = false;
+      ui.imComposeOpen = false;
+      ui.imComposeMode = 'direct';
+      ui.imNewContact = '';
+      ui.imGroupNameDraft = '';
+      ui.imGroupMembersDraft = [];
+      ui.imGroupMemberInput = '';
+      ui.imGroupDetailAddInput = '';
+      ui.imDetailOpen = false;
+      ui.imProfileEditing = false;
+      ui.imProfileDraft = '';
+      ui.imProfileRevision = '';
+      ui.imMemorySearch = '';
+      ui.imMemorySummaryFocus = '';
+      ui.imRelationshipEditing = false;
+      ui.imRelationshipDraft = '';
+      ui.imMemoryEntryForm = null;
+      ui.imMatterDraft = '';
+      ui.imMatterEditing = null;
+      ui.imRenameDraft = '';
+      ui.confirmClearData = false;
+      ui.scroll = {};
       ui.imSelectMode = false;
       ui.imSelectedIds.clear();
       ui.imActionBubble = null;
@@ -12784,6 +12946,8 @@ export function createCyberPhoneUI(callbacks) {
       try { contactsSubApp.resetState(); } catch (_) { /* ignore */ }
       try { aiSubApp.resetState(); } catch (_) { /* ignore */ }
       try { notesSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { cameraSubApp.resetState(); } catch (_) { /* ignore */ }
+      try { photosSubApp.resetState(); } catch (_) { /* ignore */ }
     }
     const nextAiSig = computeAiStreamSig(vm);
     const forceAiPaint =
@@ -12859,6 +13023,7 @@ export function createCyberPhoneUI(callbacks) {
     }
     for (const el of [refs.root, refs.orb]) if (el && el.parentNode) el.parentNode.removeChild(el);
     for (const k of Object.keys(refs)) delete refs[k];
+    screenPointerDown = false;
     mounted = false;
   }
 
@@ -12872,6 +13037,8 @@ export function createCyberPhoneUI(callbacks) {
     try { contactsSubApp.resetState(); } catch (_) { /* ignore */ }
     try { aiSubApp.resetState(); } catch (_) { /* ignore */ }
     try { notesSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { cameraSubApp.resetState(); } catch (_) { /* ignore */ }
+    try { photosSubApp.destroy(); } catch (_) { /* ignore */ }
     hideNotesCloseToast();
     teardownDom();
     destroyed = true;

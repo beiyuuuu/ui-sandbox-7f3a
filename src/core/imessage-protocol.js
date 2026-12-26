@@ -39,7 +39,7 @@ function hashString(text) {
   return (hash >>> 0).toString(36);
 }
 
-const MAX_IMESSAGE_DATA_URL_LEN = 65536;
+const MAX_IMESSAGE_DATA_URL_LEN = 8000000;
 const MAX_IMESSAGE_HTTP_URL_LEN = 2048;
 
 export const VALID_IMESSAGE_CURRENCIES = ['¥', '$', '€', '£'];
@@ -293,7 +293,7 @@ export function parseIMessageMoneyReceipt(text) {
 /**
  * Strictly allow-lists safe iMessage photo URLs:
  * - http(s):// URLs (<= 2048 chars)
- * - base64 data:image/(jpeg|png|webp|gif) URLs (<= 65536 chars)
+ * - base64 data:image/(jpeg|png|webp|gif) URLs (<= 8000000 chars)
  * Rejects svg, javascript:, html, or oversized payloads.
  */
 export function sanitizeIMessageImageUrl(url) {
@@ -308,7 +308,7 @@ export function sanitizeIMessageImageUrl(url) {
 
   if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
     if (trimmed.includes('..') || trimmed.length > 1024) return '';
-    return trimmed;
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
   }
 
   if (/^https?:\/\/[^\s"'<>`()\\]+$/i.test(trimmed)) {

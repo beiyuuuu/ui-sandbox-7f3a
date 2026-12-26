@@ -459,8 +459,11 @@ export function buildCrossAppContextForSocialApp(
     const c = imContacts[idx];
     if (!c || !c.name) continue;
     const msgs = (Array.isArray(c.messages) ? c.messages : []).filter((m) => m && String(m.original || '').trim());
-    const openMatters = Array.isArray(c.memory?.openMatters) ? c.memory.openMatters.filter(Boolean) : [];
-    const relSummary = cleanOneLine(c.memory?.relationship || '', 48);
+    const openMatters = (Array.isArray(c.memory?.openMatters) ? c.memory.openMatters : [])
+      .filter((m) => m && !(typeof m === 'object' && m.done === true))
+      .map((m) => cleanOneLine(typeof m === 'object' ? (m.text ?? m.content ?? '') : m, 36))
+      .filter(Boolean);
+    const relSummary = cleanOneLine(c.memory?.relationshipStatus || c.memory?.relationship || '', 48);
     if (msgs.length === 0 && openMatters.length === 0 && !relSummary) continue;
 
     const groupMembers = c.isGroup && Array.isArray(c.members) ? c.members.filter(Boolean) : [];
@@ -473,10 +476,10 @@ export function buildCrossAppContextForSocialApp(
         if (wbc.handle) seedHandles.push(wbc.handle);
       }
     }
-    let matchedXProf = null;
+    let isInXPrivCircle = false;
     for (const xp of xProfiles) {
       if (xp && preMatch(xp.name, xp.handle)) {
-        matchedXProf = xp;
+        if (xp.followsViewer || xp.following) isInXPrivCircle = true;
         if (xp.name) seeds.push(xp.name);
         if (xp.handle) seedHandles.push(xp.handle);
       }
@@ -495,12 +498,12 @@ export function buildCrossAppContextForSocialApp(
       }
     }
 
-    // On X `priv` locked account, untargeted subtweets are only visible to contacts in the locked circle
+    // On X `priv` locked account, untargeted subtweets are strictly restricted to 1-on-1 contacts inside the player's X circle
     const allowedUntargetedSubtweet =
       isInteractiveAction
       && !isWeiboAlt
       && targetAppId !== 'live'
-      && (!isXPriv || !matchedXProf || matchedXProf.followsViewer || matchedXProf.following);
+      && (!isXPriv || (!c.isGroup && isInXPrivCircle));
 
     if (!isTargeted && !allowedUntargetedSubtweet) continue;
 
@@ -540,7 +543,7 @@ export function buildCrossAppContextForSocialApp(
         : `玩家刚刚在 iMessage 私聊过的「${cName}」（供识别玩家的隔空喊话/暗戳戳动态）`);
     const metaBits = [
       item.relSummary ? `关系：${item.relSummary}` : '',
-      item.openMatters.length > 0 ? `约定/待办：${item.openMatters.slice(0, 2).map((x) => cleanOneLine(x, 36)).join('；')}` : '',
+      item.openMatters.length > 0 ? `约定/待办：${item.openMatters.slice(0, 2).join('；')}` : '',
     ].filter(Boolean);
     imBridgeLines.push(`- ${headerTag}${metaBits.length ? `（${metaBits.join(' ｜ ')}）` : ''}：`);
     for (const b of recentBubbles) {

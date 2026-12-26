@@ -4,6 +4,27 @@
 
 ---
 
+## v0.7.16（2026-12-27）
+**全链路切卡防串写与图片引用保护 · 微博防失焦吞刷新 · 跨应用桥接与后台采样加固**
+
+### 新增
+- **相册全平台引用保护、真实分辨率提取与资源生命周期回收**：
+  - `collectReferencedImageUrls`、`removePhotoRecords`、`reapplyPhotoRecord` 与 `photos-ui` 完整纳入 TikTok LIVE 房间封面及场景历史图、Facebook 24h 快拍与递归楼中楼评论图片（修正为 `comment.image`）；新增纯二进制头嗅探 `sniffImageDimensionsFromDataUrl` 在 EXIF 抽屉精准展示导入原图像素尺寸（`宽 × 高` / `原始画幅`），并在切卡与销毁时主动断开 `IntersectionObserver` 及回收内存 `blob:` 缩略图。
+- **全平台切卡防串写守卫、后台采样托底与按压态防吞点击保护**：
+  - 为微博、iMessage（消息/档案/记忆）、Facebook、X、朋友圈、通讯录、备忘录、AI 助手及相机头像工坊（单拍/批量拍）全量补齐 `startChatKey` 切卡拦截、`CHAT_CHANGED` 自动中止与 `resolveSafeBackgroundSampling(..., 8192)` 采样防截断托底；手机屏幕交互层新增按压态失焦重绘延后保护，并将微博「互关」页右上角 `↻` 联动为同步人脉。
+
+### 修正
+- **修复多处图片误删、字段错位、编辑抹空与磁盘孤儿文件泄漏**：
+  - 修复相册清理未引用备选误删直播间画面与 Facebook 快拍、Facebook 评论显影图写入 `c.imageUrl` 导致不显示的问题；修复编辑微信朋友圈配图文案时误将已显影 `img.url` 清空的问题；对齐 iMessage（8MB）与专属头像（4MB）离线回退 DataURL 容量上限及前导 `/` 归一化；点击「清空当前小手机数据」时自动回收本分支原生磁盘图片与缩略图（保留父分支共享原图）。
+- **修复微博底部评论栏失焦重绘吞掉右上角 `↻` 主动刷新点击与热搜条不轮播**：
+  - 根治评论输入框展开聚焦时点击顶栏 `↻`、热搜刷新或话题刷新因 `blur` 触发整屏 `replaceChildren` 在松手 `click` 前销毁按钮导致不发请求的问题，补齐后台繁忙时的灵动岛状态提示，并修正 `rotateTicker` 误判 `activeScreen !== 'home'` 导致微博热搜词条不轮播的问题。
+- **修复跨应用桥接锁推隐私泄露、`[object Object]` 提示词污染与 `api-engine` 盲目双倍重试**：
+  - 修正 `cross-app-bridge.js` 中 X `priv` 锁推小号对无 X 账号联系人的短路泄露条件，将 `c.memory.openMatters` 过滤未完结项后提取 `.text`（消除 `[object Object]` 注入）并修正 `c.memory.relationshipStatus` 字段读取；为 `api-engine` 增加 `shouldFallbackWithoutSamplingPatch` 错误甄别，严禁在 429/超时/网络报错时盲目二次重发整轮大模型请求。
+- **修复 `.st-cp-textarea` 透明无边框、千分位计数拆裂与多处 UI/交互细节**：
+  - 补齐全局 `.st-cp-textarea` 多行文本框样式及 Reddit/直播昵称框 `--cp-inp-*` 变量，清理残余失效 CSS 变量；优化窄屏直播顶栏主播昵称空间（宽屏全屏模式保留榜二头像）与相册看图器顶栏副标题宽度；支持微博 `120/350/1,240` 千分位计数、`1亿2000` / `2万500` 复合数字及 Facebook/微信社媒计数解析；修复 Reddit 玩家自发帖显影写死非玩家与相机首拍自动锁定外貌后空草稿不回填的问题。
+
+---
+
 ## v0.7.15（2026-12-27）
 **TikTok LIVE 后台切房防丢与显影隔离 · 全平台中文复合计数解析升级 · iMessage 与多应用 UI 精修**
 

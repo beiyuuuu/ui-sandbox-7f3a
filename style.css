@@ -1,13 +1,13 @@
-@import url('./src/ui/reddit.css?v=0.7.15');
-@import url('./src/ui/facebook.css?v=0.7.15');
-@import url('./src/ui/live.css?v=0.7.15');
-@import url('./src/ui/x.css?v=0.7.15');
-@import url('./src/ui/wechat.css?v=0.7.15');
-@import url('./src/ui/contacts.css?v=0.7.15');
-@import url('./src/ui/ai.css?v=0.7.15');
-@import url('./src/ui/notes.css?v=0.7.15');
-@import url('./src/ui/camera.css?v=0.7.15');
-@import url('./src/ui/photos.css?v=0.7.15');
+@import url('./src/ui/reddit.css?v=0.7.16');
+@import url('./src/ui/facebook.css?v=0.7.16');
+@import url('./src/ui/live.css?v=0.7.16');
+@import url('./src/ui/x.css?v=0.7.16');
+@import url('./src/ui/wechat.css?v=0.7.16');
+@import url('./src/ui/contacts.css?v=0.7.16');
+@import url('./src/ui/ai.css?v=0.7.16');
+@import url('./src/ui/notes.css?v=0.7.16');
+@import url('./src/ui/camera.css?v=0.7.16');
+@import url('./src/ui/photos.css?v=0.7.16');
 
 /* ==========================================================================
    赛博小手机 (Cyber Phone) · 样式
@@ -1545,17 +1545,18 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
 
 #st-cyber-phone-root .st-cp-switch.is-on .st-cp-switch__knob { transform: translateX(20px); }
 
-/* ---------- 输入框 ---------- */
-#st-cyber-phone-root .st-cp-input {
+/* ---------- 输入框与多行文本域 ---------- */
+#st-cyber-phone-root .st-cp-input,
+#st-cyber-phone-root .st-cp-textarea {
   --cp-inp-bg: var(--st-cp-fill);
-  --cp-inp-border: 1px solid transparent;
+  --cp-inp-border: 1px solid rgba(120, 120, 128, 0.16);
   --cp-inp-radius: 12px;
   --cp-inp-fg: var(--st-cp-text);
   --cp-inp-ph: var(--st-cp-text3);
   display: block;
   width: 100%;
   padding: 9px 12px;
-  border: 1px solid transparent;
+  border: 1px solid rgba(120, 120, 128, 0.16);
   border-radius: 12px;
   background: var(--st-cp-fill);
   color: var(--st-cp-text);
@@ -1565,9 +1566,17 @@ html body #st-cyber-phone-root .st-cp-shell textarea::placeholder {
   transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
-#st-cyber-phone-root .st-cp-input::placeholder { color: var(--st-cp-text3); opacity: 1; }
+#st-cyber-phone-root .st-cp-textarea {
+  font-size: 13.5px;
+  line-height: 1.52;
+  resize: vertical;
+}
 
-#st-cyber-phone-root .st-cp-input:focus {
+#st-cyber-phone-root .st-cp-input::placeholder,
+#st-cyber-phone-root .st-cp-textarea::placeholder { color: var(--st-cp-text3); opacity: 1; }
+
+#st-cyber-phone-root .st-cp-input:focus,
+#st-cyber-phone-root .st-cp-textarea:focus {
   --cp-inp-border: 1px solid var(--st-cp-accent);
   --cp-inp-bg: var(--st-cp-card);
   --cp-inp-shadow: 0 0 0 3px var(--st-cp-accent-soft);

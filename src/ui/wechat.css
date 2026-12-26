@@ -1179,8 +1179,8 @@
 }
 
 #st-cyber-phone-root .st-cp-wx-mention-chip.is-active {
-  border-color: var(--wx-accent, #07c160);
-  color: var(--wx-accent, #07c160);
+  border-color: var(--wx-green);
+  color: var(--wx-green);
   font-weight: 600;
 }
 

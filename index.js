@@ -305,6 +305,8 @@ import {
   generateImageViaBridge,
   compressGeneratedImageDataUrl,
   generatePhotoThumbnailDataUrl,
+  sniffImageDimensionsFromDataUrl,
+  classifyStandardPhotoAspect,
   uploadCyberPhoneImage,
   deleteCyberPhoneImage,
   extractEmbeddedPngMetadata,
@@ -346,17 +348,26 @@ async function buildUploadedThumbnailFields({
   sourceByteSize = 0,
   allowOfflineInline = false,
 } = {}) {
-  if (!sourceDataUrl) return { thumbUrl: '', thumbDiskPath: '' };
+  if (!sourceDataUrl) return { thumbUrl: '', thumbDiskPath: '', inferredSize: '', width: 0, height: 0 };
+  const sniffed = sniffImageDimensionsFromDataUrl(sourceDataUrl);
+  let naturalW = sniffed.width || 0;
+  let naturalH = sniffed.height || 0;
   try {
     const thumb = await generatePhotoThumbnailDataUrl(sourceDataUrl, {
       maxEdge: 320,
       quality: 0.8,
     });
+    if (!naturalW && Number(thumb?.naturalWidth) > 0) naturalW = Number(thumb.naturalWidth);
+    if (!naturalH && Number(thumb?.naturalHeight) > 0) naturalH = Number(thumb.naturalHeight);
+    const dimW = naturalW || Number(thumb?.width) || 0;
+    const dimH = naturalH || Number(thumb?.height) || 0;
+    const inferredSize = classifyStandardPhotoAspect(dimW, dimH);
+    const baseDims = { inferredSize, width: naturalW, height: naturalH };
     if (!thumb || !thumb.ok || !thumb.base64) {
-      return { thumbUrl: '', thumbDiskPath: '' };
+      return { thumbUrl: '', thumbDiskPath: '', ...baseDims };
     }
     if (sourceByteSize > 0 && thumb.byteSize >= sourceByteSize * 0.82) {
-      return { thumbUrl: '', thumbDiskPath: '' };
+      return { thumbUrl: '', thumbDiskPath: '', ...baseDims };
     }
     const upThumb = await uploadCyberPhoneImage({
       context,
@@ -369,18 +380,27 @@ async function buildUploadedThumbnailFields({
       return {
         thumbUrl: upThumb.url,
         thumbDiskPath: upThumb.diskPath || '',
+        ...baseDims,
       };
     }
     if (allowOfflineInline && thumb.dataUrl && thumb.dataUrl.length <= 48000) {
       return {
         thumbUrl: thumb.dataUrl,
         thumbDiskPath: '',
+        ...baseDims,
       };
     }
+    return { thumbUrl: '', thumbDiskPath: '', ...baseDims };
   } catch {
     // Non-fatal: Photos falls back smoothly to runtime lazy thumbnail or original URL
   }
-  return { thumbUrl: '', thumbDiskPath: '' };
+  return {
+    thumbUrl: '',
+    thumbDiskPath: '',
+    inferredSize: classifyStandardPhotoAspect(naturalW, naturalH),
+    width: naturalW,
+    height: naturalH,
+  };
 }
 
 function scheduleLiveLikeSave() {
@@ -402,6 +422,7 @@ const runtimeState = {
   presets: createDefaultOnlinePresets(),
   isOpen: false,
   activeScreen: 'home',
+  genEpoch: 0,
   isGenerating: false,
   liveFrameGenerating: false,
   generatingLabel: '',
@@ -427,6 +448,30 @@ const runtimeState = {
     abortController: null,
   },
 };
+
+function acquireGenerationLock(label = '') {
+  runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1;
+  runtimeState.isGenerating = true;
+  runtimeState.generatingLabel = label;
+  return runtimeState.genEpoch;
+}
+
+function releaseGenerationLock(epoch, { resetLiveFrame = false } = {}) {
+  if (runtimeState.genEpoch !== epoch) return false;
+  runtimeState.isGenerating = false;
+  if (resetLiveFrame) runtimeState.liveFrameGenerating = false;
+  runtimeState.generatingLabel = '';
+  return true;
+}
+
+function cleanupOrphanUploadedDiskPaths(context, ...diskPaths) {
+  const liveCtx = getHostContext() || context;
+  for (const dp of diskPaths) {
+    if (typeof dp === 'string' && dp.trim()) {
+      void deleteCyberPhoneImage({ context: liveCtx, diskPath: dp.trim() }).catch(() => {});
+    }
+  }
+}
 
 function getHostContext() {
   try {
@@ -1410,13 +1455,13 @@ async function runSilentWeiboUpdate({
   label = '正在刷热搜广场…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.weibo.lastError = null;
   renderAll();
 
@@ -1441,6 +1486,7 @@ async function runSilentWeiboUpdate({
       activeAccountMode: wbActiveMode,
       isInteractiveAction: Boolean(playerAction && (playerAction.type === 'post' || playerAction.type === 'comment')),
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneSquarePrompt({
@@ -1466,16 +1512,18 @@ async function runSilentWeiboUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'weibo'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractWeiboPayload(rawText);
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的微博数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.weibo.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('刷帖解析失败，请查看提示', 'error');
       return;
@@ -1490,7 +1538,7 @@ async function runSilentWeiboUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = playerAction?.type === 'sync_contacts' && merged.addedContacts > 0
@@ -1505,15 +1553,14 @@ async function runSilentWeiboUpdate({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.weibo.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('后台刷帖出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -1685,6 +1732,7 @@ async function generateIMessageContactProfileInternal({
   revisionPrompt = '',
   includePreviousProfile = true,
 } = {}) {
+  const startChatKey = getChatKey(context);
   const iso = buildIsolatedIMessageSnapshotContext(context, {
     contactId,
     contactName,
@@ -1701,6 +1749,9 @@ async function generateIMessageContactProfileInternal({
     imessageContactRecord: iso.targetContact,
     directoryContact: iso.matchedDir,
   });
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { state: runtimeState.chatState, applied: false, abortedByChatSwitch: true };
+  }
 
   const basePrompts = buildStandaloneIMessageProfilePrompt({
     charName: ctxPack.charName,
@@ -1739,6 +1790,10 @@ async function generateIMessageContactProfileInternal({
     tavernHelper: globalThis.TavernHelper,
   });
 
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { state: runtimeState.chatState, applied: false, abortedByChatSwitch: true };
+  }
+
   const extracted = extractIMessageContactProfilePayload(rawText);
   if (!extracted.ok || !extracted.content) {
     throw new Error(extracted.error || '未能从模型回复中提取有效的线上人物档案');
@@ -1751,7 +1806,7 @@ async function generateIMessageContactProfileInternal({
     revisionPrompt,
   });
   runtimeState.chatState = saved.state;
-  saveChatState(context, runtimeState.chatState);
+  saveChatState(getHostContext() || context, runtimeState.chatState);
   return saved;
 }
 
@@ -1762,6 +1817,7 @@ async function summarizeIMessageContactMemoryInternal({
   summaryFocus = '',
   fullResummarize = false,
 } = {}) {
+  const startChatKey = getChatKey(context);
   const iso = buildIsolatedIMessageSnapshotContext(context, {
     contactId,
     contactName,
@@ -1783,6 +1839,9 @@ async function summarizeIMessageContactMemoryInternal({
     extraActionText: [iso.resolvedName, ...(iso.isGroup ? iso.groupMembers : [])].filter(Boolean).join('\n'),
     imessageContext: iso.imessageContext,
   });
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { state: runtimeState.chatState, applied: false, abortedByChatSwitch: true };
+  }
 
   const basePrompts = buildStandaloneIMessageMemoryPrompt({
     userName: ctxPack.userName,
@@ -1821,6 +1880,10 @@ async function summarizeIMessageContactMemoryInternal({
     tavernHelper: globalThis.TavernHelper,
   });
 
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { state: runtimeState.chatState, applied: false, abortedByChatSwitch: true };
+  }
+
   const extracted = extractIMessageMemoryUpdatePayload(rawText);
   if (!extracted.found || !extracted.ok) {
     throw new Error(extracted.error || '未能从模型回复中解析 <imessage_memory_update> 记忆总结块');
@@ -1835,7 +1898,7 @@ async function summarizeIMessageContactMemoryInternal({
     replaceAll: fullResummarize,
   });
   runtimeState.chatState = applied.state;
-  saveChatState(context, runtimeState.chatState);
+  saveChatState(getHostContext() || context, runtimeState.chatState);
   return applied;
 }
 
@@ -1847,13 +1910,13 @@ async function runSilentIMessageUpdate({
   label = '正在等待对方回复…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.imessage.lastError = null;
   renderAll();
 
@@ -1882,6 +1945,7 @@ async function runSilentIMessageUpdate({
       } catch {
         // Non-fatal: continue sending the chat message even if background profile init fails
       }
+      if (getChatKey(getHostContext()) !== startChatKey) return;
       runtimeState.generatingLabel = label;
       renderAll();
     }
@@ -1909,6 +1973,7 @@ async function runSilentIMessageUpdate({
       imessageContactRecord: iso.targetContact,
       directoryContact: iso.matchedDir,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     // 严格只传入当前联系人的隔离数据，绝不传整个 imessageState 或其他联系人摘要
@@ -1942,16 +2007,18 @@ async function runSilentIMessageUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractIMessagePayload(rawText, { userName });
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <imessage-app> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.imessage.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('iMessage 解析失败，请查看提示', 'error');
       return;
@@ -1967,7 +2034,7 @@ async function runSilentIMessageUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     // 检查是否达到自动增量总结阈值
@@ -1992,6 +2059,7 @@ async function runSilentIMessageUpdate({
         } catch {
           // Non-fatal: keep new chat messages intact even if auto-summary fails
         }
+        if (getChatKey(getHostContext()) !== startChatKey) return;
       }
     }
 
@@ -2001,15 +2069,14 @@ async function runSilentIMessageUpdate({
     setStatusBanner(okMsg, 'success', 3000);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.imessage.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('iMessage 后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2025,8 +2092,7 @@ async function runSilentRedditUpdate({
   }
 
   const startChatKey = getChatKey(context);
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.forum.lastError = null;
   renderAll();
 
@@ -2048,6 +2114,7 @@ async function runSilentRedditUpdate({
     const ctxPack = await prepareAppPromptContext('forum', context, {
       extraActionText: rdFocusText,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneRedditPrompt({
@@ -2071,7 +2138,7 @@ async function runSilentRedditUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'forum'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -2101,7 +2168,7 @@ async function runSilentRedditUpdate({
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <reddit_home> / <reddit_post> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.forum.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('论坛解析失败，请查看提示', 'error');
       return;
@@ -2118,7 +2185,7 @@ async function runSilentRedditUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.updatedDetailPosts > 0
@@ -2129,15 +2196,14 @@ async function runSilentRedditUpdate({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.forum.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('论坛后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2146,13 +2212,13 @@ async function runSilentFacebookUpdate({
   label = '正在刷新 Facebook…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.facebook.lastError = null;
   renderAll();
 
@@ -2174,6 +2240,7 @@ async function runSilentFacebookUpdate({
       extraActionText: fbFocusText,
       isInteractiveAction: Boolean(request && (request.kind === 'publish' || request.kind === 'comment')),
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneFacebookPrompt({
@@ -2197,10 +2264,12 @@ async function runSilentFacebookUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'facebook'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     let extracted = extractFacebookPayload(rawText);
     if ((!extracted.found || !extracted.ok) && typeof rawText === 'string' && rawText.trim()) {
@@ -2218,7 +2287,7 @@ async function runSilentFacebookUpdate({
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <facebook> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.facebook.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('Facebook 解析失败，请查看提示', 'error');
       return;
@@ -2232,7 +2301,7 @@ async function runSilentFacebookUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.addedPosts.length > 0
@@ -2245,15 +2314,14 @@ async function runSilentFacebookUpdate({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.facebook.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('Facebook 后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2347,6 +2415,9 @@ async function generateLiveFrameForCurrentScene({
       includeContactsByDefault: false,
       mediaTaggerContext,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) {
+      return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+    }
     const basePrompts = buildStandaloneMediaTaggerPrompt({
       sceneKind: mediaTaggerContext.sceneKind,
       targetCaption: mediaTaggerContext.targetCaption,
@@ -2384,11 +2455,11 @@ async function generateLiveFrameForCurrentScene({
       baseAppearances: genSpec.baseAppearances,
       characters: genSpec.characters,
       baibaiCharacters: imageStatus.baibaiCharacters,
-      userName: getUserName(context),
+      userName: getUserName(getHostContext() || context),
     });
     if (autoApp.changed) {
       runtimeState.chatState = autoApp.state;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
     }
   }
 
@@ -2408,6 +2479,10 @@ async function generateLiveFrameForCurrentScene({
     context,
   });
 
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
+  }
+
   const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
     compressionMode: camCfg.compressionMode,
     isAvatar: false,
@@ -2424,6 +2499,7 @@ async function generateLiveFrameForCurrentScene({
   }
 
   if (getChatKey(getHostContext()) !== startChatKey) {
+    cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath);
     return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
   }
 
@@ -2437,6 +2513,7 @@ async function generateLiveFrameForCurrentScene({
     : { thumbUrl: '', thumbDiskPath: '' };
 
   if (getChatKey(getHostContext()) !== startChatKey) {
+    cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath, liveThumbFields.thumbDiskPath);
     return { ok: false, error: '已切换聊天角色卡，放弃写入旧直播画面' };
   }
 
@@ -2451,7 +2528,7 @@ async function generateLiveFrameForCurrentScene({
     diskPath: uploaded.diskPath,
     thumbUrl: liveThumbFields.thumbUrl,
     thumbDiskPath: liveThumbFields.thumbDiskPath,
-    originChatKey: getChatKey(context),
+    originChatKey: startChatKey,
     kind: 'social',
     sourceApp: 'live',
     sourcePostId: targetRoomId || 'live_room',
@@ -2473,7 +2550,7 @@ async function generateLiveFrameForCurrentScene({
     createdAt: Date.now(),
   });
   runtimeState.chatState = appended.state;
-  saveChatState(context, runtimeState.chatState);
+  saveChatState(getHostContext() || context, runtimeState.chatState);
 
   return {
     ok: true,
@@ -2513,8 +2590,7 @@ async function runSilentLiveUpdate({
     snapshotActiveRoom?.hostName || snapshotLiveState.streamerName || ''
   ).trim();
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.live.lastError = null;
   renderAll();
 
@@ -2531,6 +2607,7 @@ async function runSilentLiveUpdate({
       isInteractiveAction: Boolean(action === 'interact' && playerInteraction),
       liveStateSnapshot: snapshotLiveState,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLivePrompt({
@@ -2578,7 +2655,7 @@ async function runSilentLiveUpdate({
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <live-room> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.live.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('直播间解析失败，请查看提示', 'error');
       return;
@@ -2595,7 +2672,7 @@ async function runSilentLiveUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
     renderAll();
 
@@ -2629,11 +2706,14 @@ async function runSilentLiveUpdate({
           notifyIsland(`直播文字已更新，实时画面未出图：${imgErr}`, 'info');
         }
       } catch (frameError) {
+        if (getChatKey(getHostContext()) !== startChatKey) return;
         const imgErr = frameError instanceof Error ? frameError.message : String(frameError);
         setStatusBanner(`直播文字已更新，实时画面未出图：${imgErr}`, 'info', 5000);
         notifyIsland(`直播文字已更新，实时画面未出图：${imgErr}`, 'info');
       } finally {
-        runtimeState.liveFrameGenerating = false;
+        if (runtimeState.genEpoch === genEpoch) {
+          runtimeState.liveFrameGenerating = false;
+        }
       }
       return;
     }
@@ -2649,14 +2729,11 @@ async function runSilentLiveUpdate({
     if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.live.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('直播间后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.liveFrameGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch, { resetLiveFrame: true })) renderAll();
   }
 }
 
@@ -2665,13 +2742,13 @@ async function runSilentXUpdate({
   label = '正在刷新 X 时间线…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.x.lastError = null;
   renderAll();
 
@@ -2694,6 +2771,7 @@ async function runSilentXUpdate({
       activeAccountMode: xActiveMode,
       isInteractiveAction: Boolean(action && (action.kind === 'publish' || action.kind === 'reply')),
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneXPrompt({
@@ -2717,16 +2795,18 @@ async function runSilentXUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'x'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractXPayload(rawText);
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <x-app> 数据块，请重试或检查刷帖模型设置。';
       runtimeState.chatState.apps.x.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('X 解析失败，请查看提示', 'error');
       return;
@@ -2741,7 +2821,7 @@ async function runSilentXUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.addedPosts > 0
@@ -2754,15 +2834,14 @@ async function runSilentXUpdate({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.x.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('X 后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2771,13 +2850,13 @@ async function runSilentWeChatUpdate({
   label = '正在刷新微信朋友圈…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.wechat.lastError = null;
   renderAll();
 
@@ -2796,6 +2875,7 @@ async function runSilentWeChatUpdate({
       extraActionText: wxFocusText,
       isInteractiveAction: Boolean(action && (action.kind === 'publish' || action.kind === 'comment')),
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneWeChatPrompt({
@@ -2819,16 +2899,18 @@ async function runSilentWeChatUpdate({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'wechat'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractWeChatPayload(rawText);
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <wechat-moments> 数据块，请重试或检查钱包中的 API 设置。';
       runtimeState.chatState.apps.wechat.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('朋友圈解析失败，请查看提示', 'error');
       return;
@@ -2843,7 +2925,7 @@ async function runSilentWeChatUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.addedMoments > 0
@@ -2856,15 +2938,14 @@ async function runSilentWeChatUpdate({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.wechat.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('朋友圈后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2873,18 +2954,19 @@ async function runSilentContactsSync({
   label = '正在从最近剧情提取联系人…',
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = label;
+  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.contacts.lastError = null;
   renderAll();
 
   try {
     const ctxPack = await prepareAppPromptContext('contacts', context);
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneContactsPrompt({
@@ -2908,16 +2990,18 @@ async function runSilentContactsSync({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'contacts'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const extracted = extractContactsPayload(rawText);
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <contacts-app> 数据块，请重试或检查钱包中的 API 设置。';
       runtimeState.chatState.apps.contacts.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('通讯录提取失败，请查看提示', 'error');
       return;
@@ -2932,7 +3016,7 @@ async function runSilentContactsSync({
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.addedCount > 0
@@ -2943,15 +3027,14 @@ async function runSilentContactsSync({
     setStatusBanner(okMsg, 'success', 3500);
     notifyIsland(okMsg, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.contacts.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('通讯录后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -2980,12 +3063,16 @@ function readCharacterSourceForDossier(context) {
 }
 
 async function distillAiPublicDossierIfNeeded({ context = getHostContext(), force = false } = {}) {
+  const startChatKey = getChatKey(context);
   const existing = String(runtimeState.chatState.apps.ai?.publicDossier?.text || '').trim();
   if (!force && existing) {
     return { distilled: false, text: existing, skippedReason: 'cached' };
   }
 
   const ctxPack = await prepareAppPromptContext('ai_dossier', context, { enabledForContext: true });
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { distilled: false, text: '', skippedReason: 'chat_switched' };
+  }
   const { charDescription, scenario } = readCharacterSourceForDossier(context);
   const snap = ctxPack.memorySnapshot || {};
   const historyText = String(
@@ -3030,9 +3117,13 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
     tavernHelper: globalThis.TavernHelper,
   });
 
+  if (getChatKey(getHostContext()) !== startChatKey) {
+    return { distilled: false, text: '', skippedReason: 'chat_switched' };
+  }
+
   const saved = savePlayerAiPublicDossier(runtimeState.chatState, { text: rawDossier });
   runtimeState.chatState = saved.state;
-  saveChatState(context, runtimeState.chatState);
+  saveChatState(getHostContext() || context, runtimeState.chatState);
   return {
     distilled: Boolean(saved.publicDossier.text),
     text: saved.publicDossier.text,
@@ -3042,6 +3133,7 @@ async function distillAiPublicDossierIfNeeded({ context = getHostContext(), forc
 
 async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
@@ -3100,8 +3192,7 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
     };
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = regenerateNoteId ? '备忘录正在重新总结…' : '备忘录正在整理本段增量…';
+  const genEpoch = acquireGenerationLock(regenerateNoteId ? '备忘录正在重新总结…' : '备忘录正在整理本段增量…');
   runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: null });
   renderAll();
 
@@ -3110,6 +3201,7 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
       includeContactsByDefault: true,
       notesContext,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const basePrompts = buildStandaloneNotesDigestTriggerPrompt({
       floorSpanText,
       includedAppLabels,
@@ -3136,6 +3228,8 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
       tavernHelper: globalThis.TavernHelper,
     });
 
+    if (getChatKey(getHostContext()) !== startChatKey) return;
+
     const parsed = extractNotesDigestPayload(rawText, {
       fallbackFloorSpan: existingNote
         ? (existingNote.floorEnd > 0 ? `第 ${existingNote.floorEnd} 楼后` : '开局期间')
@@ -3144,7 +3238,7 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
     if (!parsed.ok) {
       const errMsg = parsed.error || '未能解析出有效的备忘录总结';
       runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: errMsg });
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       notifyIsland(errMsg, 'error');
       return;
     }
@@ -3171,33 +3265,33 @@ async function runSilentNotesDigest({ focusText = '', regenerateNoteId = '' } = 
       notifyIsland('已生成备忘录（待带入下一层正戏）', 'success');
     }
 
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps.notes, { lastError: errMsg });
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 5500);
     notifyIsland('备忘录总结失败', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
 async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   if (runtimeState.isGenerating) {
     if (!silentIfNoSource) notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
     return;
   }
   const brandLabel = getAiBrandLabel();
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = `${brandLabel} 正在蒸馏世界公共常识…`;
+  const genEpoch = acquireGenerationLock(`${brandLabel} 正在蒸馏世界公共常识…`);
   renderAll();
   try {
     const res = await distillAiPublicDossierIfNeeded({ context, force: !silentIfNoSource });
+    if (res.skippedReason === 'chat_switched' || getChatKey(getHostContext()) !== startChatKey) return;
     if (res.distilled) {
       notifyIsland('AI 公共常识档案已缓存就绪', 'success');
     } else if (!silentIfNoSource) {
@@ -3209,15 +3303,14 @@ async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}
       );
     }
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     if (!silentIfNoSource) {
       const errMsg = error instanceof Error ? error.message : String(error);
       setStatusBanner(errMsg, 'error', 5500);
       notifyIsland('刷新 AI 常识档案失败', 'error');
     }
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -3230,6 +3323,7 @@ async function runSilentAiChat({
   regenerate = false,
 } = {}) {
   const context = getHostContext();
+  const startChatKey = getChatKey(context);
   const cleanText = String(text || '').trim();
   if (!regenerate && !cleanText) {
     throw new Error('先输入想问的内容吧');
@@ -3253,7 +3347,7 @@ async function runSilentAiChat({
     }
     runtimeState.chatState = appended.state;
     targetThreadId = appended.threadId;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
   } else {
     const aiState = runtimeState.chatState.apps.ai;
     const found = aiState.threads.find((t) => t.id === (targetThreadId || aiState.activeThreadId));
@@ -3261,8 +3355,7 @@ async function runSilentAiChat({
     targetThreadId = found.id;
   }
 
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`;
+  const genEpoch = acquireGenerationLock(regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`);
   runtimeState.chatState.apps.ai.lastError = null;
   renderAll();
 
@@ -3280,6 +3373,7 @@ async function runSilentAiChat({
       } catch {
         // Non-fatal: proceed with User-mode chat even if background dossier distillation failed.
       }
+      if (getChatKey(getHostContext()) !== startChatKey) return;
       runtimeState.generatingLabel = regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`;
       renderAll();
     }
@@ -3290,6 +3384,7 @@ async function runSilentAiChat({
       enabledForContext: isUserMode ? true : useContext,
       incognitoNoPersona: isUserMode && !useContext,
     });
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
     const baseOrderedPrompts = buildStandaloneAiPrompt({
       mode: thread.mode,
@@ -3316,10 +3411,12 @@ async function runSilentAiChat({
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, presetScopeId),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
+
+    if (getChatKey(getHostContext()) !== startChatKey) return;
 
     const replyPayload = { threadId: thread.id, content: rawText };
     const result = regenerate
@@ -3329,18 +3426,17 @@ async function runSilentAiChat({
       throw new Error(`${brandLabel} 这次没有返回内容，请再试一次或到钱包检查 AI 助手模型设置。`);
     }
     runtimeState.chatState = result.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     notifyIsland(regenerate ? `${brandLabel} 已重新生成` : `${brandLabel} 已回复`, 'success');
   } catch (error) {
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState = setAiChatError(runtimeState.chatState, errMsg);
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland(`${brandLabel} 回复出错`, 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -3353,16 +3449,18 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
   }
 
   const cleanDirection = String(direction || '').trim().slice(0, 160);
-  runtimeState.isGenerating = true;
-  runtimeState.generatingLabel = cleanDirection
-    ? `正在按「${cleanDirection.slice(0, 14)}」刷直播大厅…`
-    : '正在刷新 TikTok 直播大厅…';
+  const genEpoch = acquireGenerationLock(
+    cleanDirection
+      ? `正在按「${cleanDirection.slice(0, 14)}」刷直播大厅…`
+      : '正在刷新 TikTok 直播大厅…'
+  );
   runtimeState.chatState.apps.live.lastError = null;
   runtimeState.chatState.apps.live.directionDraft = cleanDirection;
   renderAll();
 
   try {
     const ctxPack = await prepareAppPromptContext('live', context);
+    if (getChatKey(getHostContext()) !== startChatKey) return;
     const { charName, userName } = ctxPack;
 
     const baseOrderedPrompts = buildStandaloneLiveLobbyPrompt({
@@ -3386,7 +3484,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     const rawText = await runBackgroundGeneration({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'live'),
-      sampling: presetApplied.sampling,
+      sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -3397,7 +3495,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     if (!extracted.found || !extracted.ok) {
       const errMsg = extracted.error || '后台模型未返回可解析的 <live-lobby> 数据块，请重试或到钱包检查刷帖模型设置。';
       runtimeState.chatState.apps.live.lastError = errMsg;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       setStatusBanner(errMsg, 'error', 6500);
       notifyIsland('直播大厅解析失败，请查看提示', 'error');
       return;
@@ -3412,7 +3510,7 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     });
 
     runtimeState.chatState = merged.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
     const okMsg = merged.addedRooms > 0
@@ -3424,13 +3522,11 @@ async function runSilentLiveLobbyRefresh({ direction = '' } = {}) {
     if (getChatKey(getHostContext()) !== startChatKey) return;
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState.apps.live.lastError = errMsg;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     setStatusBanner(errMsg, 'error', 6500);
     notifyIsland('直播大厅后台生成出错', 'error');
   } finally {
-    runtimeState.isGenerating = false;
-    runtimeState.generatingLabel = '';
-    renderAll();
+    if (releaseGenerationLock(genEpoch)) renderAll();
   }
 }
 
@@ -3510,7 +3606,7 @@ function createUICallbacks() {
         defaultLanguage: lang,
       });
       runtimeState.chatState = resetAllIMessageTranslations(runtimeState.chatState);
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       notifyIsland(lang === 'zh' ? '默认显示语言已切换为中文' : '默认显示语言已切换为英文', 'info');
       renderAll();
     },
@@ -4415,13 +4511,13 @@ function createUICallbacks() {
       includePreviousProfile = true,
     } = {}) => {
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       if (runtimeState.isGenerating) {
         notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
         return { ok: false };
       }
       const targetLabel = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '联系人').trim();
-      runtimeState.isGenerating = true;
-      runtimeState.generatingLabel = `正在生成 ${targetLabel} 的线上人物档案…`;
+      const genEpoch = acquireGenerationLock(`正在生成 ${targetLabel} 的线上人物档案…`);
       runtimeState.chatState.apps.imessage.lastError = null;
       renderAll();
       try {
@@ -4432,19 +4528,19 @@ function createUICallbacks() {
           revisionPrompt,
           includePreviousProfile: includePreviousProfile !== false,
         });
+        if (saved?.abortedByChatSwitch || getChatKey(getHostContext()) !== startChatKey) return { ok: false };
         notifyIsland(`已更新 ${targetLabel} 的线上人物档案（v${saved.profile?.version || 1}）`, 'success');
         return { ok: true, profile: saved.profile };
       } catch (error) {
+        if (getChatKey(getHostContext()) !== startChatKey) return { ok: false };
         const errMsg = error instanceof Error ? error.message : String(error);
         runtimeState.chatState.apps.imessage.lastError = errMsg;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         setStatusBanner(errMsg, 'error', 6500);
         notifyIsland('生成线上人物档案失败', 'error');
         return { ok: false, message: errMsg };
       } finally {
-        runtimeState.isGenerating = false;
-        runtimeState.generatingLabel = '';
-        renderAll();
+        if (releaseGenerationLock(genEpoch)) renderAll();
       }
     },
 
@@ -4455,13 +4551,13 @@ function createUICallbacks() {
       fullResummarize = false,
     } = {}) => {
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       if (runtimeState.isGenerating) {
         notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
         return { ok: false };
       }
       const targetLabel = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '联系人').trim();
-      runtimeState.isGenerating = true;
-      runtimeState.generatingLabel = `正在总结与 ${targetLabel} 的私聊记忆…`;
+      const genEpoch = acquireGenerationLock(`正在总结与 ${targetLabel} 的私聊记忆…`);
       runtimeState.chatState.apps.imessage.lastError = null;
       renderAll();
       try {
@@ -4472,6 +4568,7 @@ function createUICallbacks() {
           summaryFocus,
           fullResummarize: Boolean(fullResummarize),
         });
+        if (res?.abortedByChatSwitch || getChatKey(getHostContext()) !== startChatKey) return { ok: false };
         if (!res.applied && res.reason === 'no_unsummarized') {
           notifyIsland('当前没有新增未总结的私聊消息', 'info');
           return { ok: false, reason: 'no_unsummarized' };
@@ -4482,16 +4579,15 @@ function createUICallbacks() {
         );
         return { ok: true, memory: res.memory };
       } catch (error) {
+        if (getChatKey(getHostContext()) !== startChatKey) return { ok: false };
         const errMsg = error instanceof Error ? error.message : String(error);
         runtimeState.chatState.apps.imessage.lastError = errMsg;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         setStatusBanner(errMsg, 'error', 6500);
         notifyIsland('私聊记忆总结失败', 'error');
         return { ok: false, message: errMsg };
       } finally {
-        runtimeState.isGenerating = false;
-        runtimeState.generatingLabel = '';
-        renderAll();
+        if (releaseGenerationLock(genEpoch)) renderAll();
       }
     },
 
@@ -4500,7 +4596,7 @@ function createUICallbacks() {
       const res = saveIMessageRelationshipStatus(runtimeState.chatState, { contactId, contactName, relationshipStatus });
       if (res.saved) {
         runtimeState.chatState = res.state;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         notifyIsland('当前关系状态已保存', 'success');
         renderAll();
       }
@@ -4511,7 +4607,7 @@ function createUICallbacks() {
       const res = upsertIMessageMemoryEntry(runtimeState.chatState, { contactId, contactName, entryId, tag, content });
       if (res.saved) {
         runtimeState.chatState = res.state;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         notifyIsland(entryId ? '长期记忆已修改' : '已新增长期记忆', 'success');
         renderAll();
       }
@@ -4523,7 +4619,7 @@ function createUICallbacks() {
       const res = deleteIMessageMemoryEntry(runtimeState.chatState, { contactId, contactName, entryId });
       if (res.deleted) {
         runtimeState.chatState = res.state;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         notifyIsland('已删除该条长期记忆', 'info');
         renderAll();
       }
@@ -5341,7 +5437,9 @@ function createUICallbacks() {
         notifyIsland('后台正在生成中，请稍候', 'info');
         return { ok: false, error: '后台正在生成中，请稍候' };
       }
+      const startChatKey = getChatKey(getHostContext());
       const isRerollOnly = Boolean(rerollImageOnly);
+      const frameEpoch = (runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1);
       runtimeState.liveFrameGenerating = true;
       runtimeState.generatingLabel = isRerollOnly ? '正在用原提示词重Roll直播画面…' : '正在渲染当前直播画面…';
       renderAll();
@@ -5352,6 +5450,9 @@ function createUICallbacks() {
           inlineRawText: '',
           rerollImageOnly: isRerollOnly,
         });
+        if (getChatKey(getHostContext()) !== startChatKey) {
+          return { ok: false, abortedByChatSwitch: true };
+        }
         if (res.ok) {
           notifyIsland(
             isRerollOnly && res.usedCachedSpec
@@ -5366,14 +5467,19 @@ function createUICallbacks() {
         }
         return res;
       } catch (err) {
+        if (getChatKey(getHostContext()) !== startChatKey) {
+          return { ok: false, abortedByChatSwitch: true };
+        }
         const msg = err instanceof Error ? err.message : String(err);
         setStatusBanner(msg || '生成直播画面失败', 'error', 5500);
         notifyIsland(msg || '生成直播画面失败', 'error');
         return { ok: false, error: msg || '生成直播画面失败' };
       } finally {
-        runtimeState.liveFrameGenerating = false;
-        runtimeState.generatingLabel = '';
-        renderAll();
+        if (runtimeState.genEpoch === frameEpoch) {
+          runtimeState.liveFrameGenerating = false;
+          runtimeState.generatingLabel = '';
+          renderAll();
+        }
       }
     },
 
@@ -6275,6 +6381,15 @@ function createUICallbacks() {
 
     onClearPhoneData: () => {
       const context = getHostContext();
+      const currentChatKey = getChatKey(context);
+      const existingPhotos = Array.isArray(runtimeState.chatState?.apps?.photos?.items)
+        ? runtimeState.chatState.apps.photos.items
+        : [];
+      const allPhotoIds = existingPhotos.map((it) => it?.id).filter(Boolean);
+      const diskPathsToPurge = allPhotoIds.length > 0
+        ? removePhotoRecords(runtimeState.chatState, allPhotoIds, { currentChatKey }).diskPathsToDeleteLocal
+        : [];
+
       runtimeState.chatState = clearPhoneChatData(runtimeState.chatState, { keepDesktop: true });
       runtimeState.lastPromptTrace = null;
       saveChatState(context, runtimeState.chatState, { immediate: true });
@@ -6282,7 +6397,13 @@ function createUICallbacks() {
       setStatusBanner('已清空当前聊天的小手机数据，主聊天注入已归零', 'info', 4000);
       notifyIsland('已清空当前小手机数据', 'info');
       renderAll();
-      return { ok: true };
+
+      if (diskPathsToPurge.length > 0) {
+        void Promise.allSettled(
+          diskPathsToPurge.map((dp) => deleteCyberPhoneImage({ context, diskPath: dp }))
+        );
+      }
+      return { ok: true, purgedDiskFiles: diskPathsToPurge.length };
     },
 
     onToggleNotesDeltaApp: ({ appId, selected } = {}) => {
@@ -6414,7 +6535,17 @@ function createUICallbacks() {
     },
 
     onGenerateAvatar: async ({ targetKey = '__self__', targetMeta = {}, userDirection = '', styleMode = '', rerollImageOnly = false } = {}) => {
+      if (
+        runtimeState.isGenerating
+        || runtimeState.liveFrameGenerating
+        || runtimeState.cameraTask.batchRunning
+        || runtimeState.cameraTask.activeTargetKey
+      ) {
+        notifyIsland('上一轮后台请求或头像拍摄仍在进行中，请稍候', 'info');
+        return { ok: false, busy: true };
+      }
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
       const effectiveStyle = styleMode || camCfg.avatarStyleMode || 'realistic_vibe';
       const cleanKey = normalizeCustomAvatarKey(targetKey);
@@ -6425,15 +6556,17 @@ function createUICallbacks() {
       const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       runtimeState.cameraTask.activeTargetKey = cleanKey;
       runtimeState.cameraTask.abortController = abortCtrl;
-      runtimeState.isGenerating = true;
-      runtimeState.generatingLabel = isRerollOnly
-        ? `正在用原提示词重Roll「${targetName}」头像…`
-        : `正在为「${targetName}」生成头像…`;
+      const genEpoch = acquireGenerationLock(
+        isRerollOnly
+          ? `正在用原提示词重Roll「${targetName}」头像…`
+          : `正在为「${targetName}」生成头像…`
+      );
       renderAll();
 
       try {
         const res = await generateSingleAvatarFlow({
           context,
+          expectedChatKey: startChatKey,
           targetKey: cleanKey,
           targetMeta,
           userDirection,
@@ -6441,6 +6574,9 @@ function createUICallbacks() {
           rerollImageOnly: isRerollOnly,
           signal: abortCtrl?.signal,
         });
+        if (getChatKey(getHostContext()) !== startChatKey || res?.abortedByChatSwitch) {
+          return { ok: false, abortedByChatSwitch: true };
+        }
         if (res.ok) {
           notifyIsland(
             isRerollOnly && res.usedCachedSpec
@@ -6453,17 +6589,30 @@ function createUICallbacks() {
         }
         return res;
       } finally {
-        runtimeState.cameraTask.activeTargetKey = '';
-        runtimeState.cameraTask.abortController = null;
-        runtimeState.isGenerating = false;
-        runtimeState.generatingLabel = '';
-        renderAll();
+        let shouldRender = false;
+        if (runtimeState.cameraTask.abortController === abortCtrl) {
+          runtimeState.cameraTask.activeTargetKey = '';
+          runtimeState.cameraTask.abortController = null;
+          shouldRender = true;
+        }
+        if (releaseGenerationLock(genEpoch)) shouldRender = true;
+        if (shouldRender) renderAll();
       }
     },
 
     onBatchGenerateAvatars: async ({ targets = [], styleMode = '' } = {}) => {
-      if (runtimeState.cameraTask.batchRunning || !Array.isArray(targets) || targets.length === 0) return;
+      if (!Array.isArray(targets) || targets.length === 0) return;
+      if (
+        runtimeState.isGenerating
+        || runtimeState.liveFrameGenerating
+        || runtimeState.cameraTask.batchRunning
+        || runtimeState.cameraTask.activeTargetKey
+      ) {
+        notifyIsland('上一轮后台请求或头像拍摄仍在进行中，请稍候', 'info');
+        return;
+      }
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
       const effectiveStyle = styleMode || camCfg.avatarStyleMode || 'realistic_vibe';
       const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -6472,13 +6621,18 @@ function createUICallbacks() {
       runtimeState.cameraTask.batchDone = 0;
       runtimeState.cameraTask.batchTotal = targets.length;
       runtimeState.cameraTask.abortController = abortCtrl;
-      runtimeState.isGenerating = true;
+      const genEpoch = acquireGenerationLock('');
       renderAll();
 
       let successCount = 0;
       let failCount = 0;
+      let switchedChat = false;
       try {
         for (let i = 0; i < targets.length; i += 1) {
+          if (getChatKey(getHostContext()) !== startChatKey) {
+            switchedChat = true;
+            break;
+          }
           if (abortCtrl?.signal?.aborted) break;
           const t = targets[i];
           const cleanKey = normalizeCustomAvatarKey(t?.targetKey);
@@ -6492,32 +6646,42 @@ function createUICallbacks() {
 
           const res = await generateSingleAvatarFlow({
             context,
+            expectedChatKey: startChatKey,
             targetKey: cleanKey,
             targetMeta: t?.targetMeta || {},
             userDirection: t?.userDirection || '',
             styleMode: effectiveStyle,
             signal: abortCtrl?.signal,
           });
+          if (res?.abortedByChatSwitch || getChatKey(getHostContext()) !== startChatKey) {
+            switchedChat = true;
+            break;
+          }
           if (res.ok) successCount += 1;
           else failCount += 1;
         }
-        const cancelled = Boolean(abortCtrl?.signal?.aborted);
-        notifyIsland(
-          cancelled
-            ? `已取消批量头像生成（已完成 ${successCount} 张）`
-            : `全员头像生成完成：成功 ${successCount} 张${failCount > 0 ? `，失败 ${failCount} 张` : ''}`,
-          failCount > 0 && successCount === 0 ? 'error' : 'success'
-        );
+        if (!switchedChat && getChatKey(getHostContext()) === startChatKey) {
+          const cancelled = Boolean(abortCtrl?.signal?.aborted);
+          notifyIsland(
+            cancelled
+              ? `已取消批量头像生成（已完成 ${successCount} 张）`
+              : `全员头像生成完成：成功 ${successCount} 张${failCount > 0 ? `，失败 ${failCount} 张` : ''}`,
+            failCount > 0 && successCount === 0 ? 'error' : 'success'
+          );
+        }
       } finally {
-        runtimeState.cameraTask.batchRunning = false;
-        runtimeState.cameraTask.batchDone = 0;
-        runtimeState.cameraTask.batchTotal = 0;
-        runtimeState.cameraTask.batchLabel = '';
-        runtimeState.cameraTask.activeTargetKey = '';
-        runtimeState.cameraTask.abortController = null;
-        runtimeState.isGenerating = false;
-        runtimeState.generatingLabel = '';
-        renderAll();
+        let shouldRender = false;
+        if (runtimeState.cameraTask.abortController === abortCtrl) {
+          runtimeState.cameraTask.batchRunning = false;
+          runtimeState.cameraTask.batchDone = 0;
+          runtimeState.cameraTask.batchTotal = 0;
+          runtimeState.cameraTask.batchLabel = '';
+          runtimeState.cameraTask.activeTargetKey = '';
+          runtimeState.cameraTask.abortController = null;
+          shouldRender = true;
+        }
+        if (releaseGenerationLock(genEpoch)) shouldRender = true;
+        if (shouldRender) renderAll();
       }
     },
 
@@ -6654,6 +6818,9 @@ function createUICallbacks() {
             includeContactsByDefault: false,
             mediaTaggerContext,
           });
+          if (getChatKey(getHostContext()) !== chatKey) {
+            return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+          }
           const basePrompts = buildStandaloneMediaTaggerPrompt({
             sceneKind: mediaTaggerContext.sceneKind,
             targetCaption: mediaTaggerContext.targetCaption,
@@ -6687,11 +6854,11 @@ function createUICallbacks() {
             baseAppearances: parsed.baseAppearances,
             characters: parsed.characters,
             baibaiCharacters: imageStatus.baibaiCharacters,
-            userName: getUserName(context),
+            userName: getUserName(getHostContext() || context),
           });
           if (autoApp.changed) {
             runtimeState.chatState = autoApp.state;
-            saveChatState(context, runtimeState.chatState);
+            saveChatState(getHostContext() || context, runtimeState.chatState);
           }
         }
 
@@ -6711,6 +6878,10 @@ function createUICallbacks() {
           context,
         });
 
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+        }
+
         const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
           compressionMode: camCfg.compressionMode,
           isAvatar: false,
@@ -6727,57 +6898,8 @@ function createUICallbacks() {
         }
 
         if (getChatKey(getHostContext()) !== chatKey) {
-          return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
-        }
-
-        // Write URL back to the target post / message
-        if (appId === 'weibo') {
-          runtimeState.chatState = setWeiboPostGeneratedImage(runtimeState.chatState, {
-            postId: payload.postId,
-            mediaIndex,
-            url: uploaded.url,
-          });
-        } else if (appId === 'wechat') {
-          runtimeState.chatState = setWeChatMomentImageUrl(runtimeState.chatState, {
-            momentId: payload.postId,
-            mediaIndex,
-            url: uploaded.url,
-          });
-        } else if (appId === 'x') {
-          runtimeState.chatState = setXPostMediaUrl(runtimeState.chatState, {
-            postId: payload.postId,
-            mediaIndex,
-            url: uploaded.url,
-          });
-        } else if (appId === 'facebook') {
-          runtimeState.chatState = setFacebookMediaUrl(runtimeState.chatState, {
-            postId: payload.postId,
-            commentId: payload.commentId || '',
-            mediaIndex,
-            url: uploaded.url,
-          });
-        } else if (appId === 'forum') {
-          runtimeState.chatState = setRedditPostGeneratedMedia(runtimeState.chatState, {
-            postId: payload.postId,
-            mediaIndex,
-            url: uploaded.url,
-          });
-        } else if (appId === 'imessage') {
-          runtimeState.chatState = setIMessageGeneratedImage(runtimeState.chatState, {
-            contactId: payload.contactId || '',
-            contactName: payload.contactName || '',
-            messageId: payload.messageId || payload.postId,
-            url: uploaded.url,
-          });
-        } else if (appId === 'live') {
-          const pinnedLiveRoomId =
-            (resolvedPostId && resolvedPostId !== 'live_room' ? resolvedPostId : payload.postId) ||
-            runtimeState.chatState.apps.live?.activeRoomId ||
-            '';
-          runtimeState.chatState = setLiveRoomFrameUrl(runtimeState.chatState, {
-            roomId: pinnedLiveRoomId,
-            url: uploaded.url,
-          });
+          cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath);
+          return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧画面' };
         }
 
         const mediaThumbFields = (camCfg.compressionMode === 'original_png' || (compressed.byteSize || 0) > 72 * 1024)
@@ -6789,11 +6911,63 @@ function createUICallbacks() {
             })
           : { thumbUrl: '', thumbDiskPath: '' };
         if (getChatKey(getHostContext()) !== chatKey) {
-          return { ok: false, error: '已切换聊天角色卡，放弃写入旧画面' };
+          cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath, mediaThumbFields.thumbDiskPath);
+          return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧画面' };
+        }
+
+        // Synchronously commit URL + Photos record together after all awaits & chatKey verification pass
+        let nextState = runtimeState.chatState;
+        if (appId === 'weibo') {
+          nextState = setWeiboPostGeneratedImage(nextState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'wechat') {
+          nextState = setWeChatMomentImageUrl(nextState, {
+            momentId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'x') {
+          nextState = setXPostMediaUrl(nextState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'facebook') {
+          nextState = setFacebookMediaUrl(nextState, {
+            postId: payload.postId,
+            commentId: payload.commentId || '',
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'forum') {
+          nextState = setRedditPostGeneratedMedia(nextState, {
+            postId: payload.postId,
+            mediaIndex,
+            url: uploaded.url,
+          });
+        } else if (appId === 'imessage') {
+          nextState = setIMessageGeneratedImage(nextState, {
+            contactId: payload.contactId || '',
+            contactName: payload.contactName || '',
+            messageId: payload.messageId || payload.postId,
+            url: uploaded.url,
+          });
+        } else if (appId === 'live') {
+          const pinnedLiveRoomId =
+            (resolvedPostId && resolvedPostId !== 'live_room' ? resolvedPostId : payload.postId) ||
+            nextState.apps.live?.activeRoomId ||
+            '';
+          nextState = setLiveRoomFrameUrl(nextState, {
+            roomId: pinnedLiveRoomId,
+            url: uploaded.url,
+          });
         }
 
         // Always append to current chat Photos (never auto-delete previous re-rolls)
-        const appended = appendPhotoRecord(runtimeState.chatState, {
+        const appended = appendPhotoRecord(nextState, {
           url: uploaded.url,
           diskPath: uploaded.diskPath,
           thumbUrl: mediaThumbFields.thumbUrl,
@@ -6823,7 +6997,7 @@ function createUICallbacks() {
           createdAt: Date.now(),
         });
         runtimeState.chatState = appended.state;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(getHostContext() || context, runtimeState.chatState);
         notifyIsland(
           rerollImageOnly && usedCachedSpec
             ? '已用原提示词重Roll新图，并存入相册'
@@ -6843,6 +7017,9 @@ function createUICallbacks() {
           usedCachedSpec,
         };
       } catch (err) {
+        if (getChatKey(getHostContext()) !== chatKey) {
+          return { ok: false, abortedByChatSwitch: true };
+        }
         const msg = err instanceof Error ? err.message : String(err);
         notifyIsland(msg || '配图显影失败', 'error');
         return { ok: false, error: msg || '配图显影失败' };
@@ -6854,7 +7031,7 @@ function createUICallbacks() {
       const chatKey = getChatKey(context);
       const removed = removePhotoRecords(runtimeState.chatState, photoIds, { currentChatKey: chatKey });
       runtimeState.chatState = removed.state;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
 
       const diskTargets = [
         ...removed.diskPathsToDeleteLocal,
@@ -6882,7 +7059,7 @@ function createUICallbacks() {
         return;
       }
       runtimeState.chatState = res.state;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       notifyIsland(res.message || '已重新应用', 'success');
       renderAll();
     },
@@ -6894,7 +7071,7 @@ function createUICallbacks() {
       const res = togglePhotoRecordsFavorite(runtimeState.chatState, ids, favorite);
       if (res.changedCount <= 0) return;
       runtimeState.chatState = res.state;
-      saveChatState(context, runtimeState.chatState);
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       notifyIsland(
         ids.length > 1
           ? (res.favorite ? `已将 ${ids.length} 张照片加入个人收藏` : `已取消 ${ids.length} 张照片的收藏`)
@@ -6912,8 +7089,8 @@ function createUICallbacks() {
 
       const context = getHostContext();
       const chatKey = getChatKey(context);
-      const importedIds = [];
-      let recognizedMetaCount = 0;
+      const batchUploadedDiskPaths = [];
+      const stagedPhotoPayloads = [];
 
       for (const file of list) {
         if (!file || typeof file !== 'object') continue;
@@ -6932,8 +7109,12 @@ function createUICallbacks() {
           dataUrl: safeDataUrl,
           filenamePrefix: 'cp_upload',
         });
+        if (uploaded?.diskPath) {
+          batchUploadedDiskPaths.push(uploaded.diskPath);
+        }
 
         if (getChatKey(getHostContext()) !== chatKey) {
+          cleanupOrphanUploadedDiskPaths(context, ...batchUploadedDiskPaths);
           return { ok: false, importedIds: [], error: '已切换聊天角色卡，已中止导入' };
         }
         if (!uploaded.ok || !uploaded.url) continue;
@@ -6958,44 +7139,65 @@ function createUICallbacks() {
           sourceByteSize: byteSize,
           allowOfflineInline: Boolean(uploaded.offlineFallback),
         });
+        if (uploadThumbFields?.thumbDiskPath) {
+          batchUploadedDiskPaths.push(uploadThumbFields.thumbDiskPath);
+        }
         if (getChatKey(getHostContext()) !== chatKey) {
+          cleanupOrphanUploadedDiskPaths(context, ...batchUploadedDiskPaths);
           return { ok: false, importedIds: [], error: '已切换聊天角色卡，已中止导入' };
         }
 
-        const appended = appendPhotoRecord(runtimeState.chatState, {
-          url: uploaded.url,
-          diskPath: uploaded.diskPath,
-          thumbUrl: uploadThumbFields.thumbUrl,
-          thumbDiskPath: uploadThumbFields.thumbDiskPath,
-          originChatKey: chatKey,
-          kind: 'upload',
-          sourceApp: 'upload',
-          title: cleanTitle,
-          prompt: meta.prompt || '',
-          rawPrompt: meta.prompt || '',
-          negative: meta.negative || '',
-          rawNegative: '',
-          characters: meta.characters || [],
-          seed: meta.seed,
-          backend: meta.backend || '本地导入',
-          format: uploaded.format || fmt,
-          size: meta.size || 'portrait',
-          byteSize,
-          createdAt: Date.now(),
+        stagedPhotoPayloads.push({
+          hasEmbeddedMetadata: Boolean(meta.hasEmbeddedMetadata),
+          record: {
+            url: uploaded.url,
+            diskPath: uploaded.diskPath,
+            thumbUrl: uploadThumbFields.thumbUrl,
+            thumbDiskPath: uploadThumbFields.thumbDiskPath,
+            originChatKey: chatKey,
+            kind: 'upload',
+            sourceApp: 'upload',
+            title: cleanTitle,
+            prompt: meta.prompt || '',
+            rawPrompt: meta.prompt || '',
+            negative: meta.negative || '',
+            rawNegative: '',
+            characters: meta.characters || [],
+            seed: meta.seed,
+            backend: meta.backend || '本地导入',
+            format: uploaded.format || fmt,
+            size: meta.size || uploadThumbFields.inferredSize || '',
+            width: uploadThumbFields.width || meta.width || 0,
+            height: uploadThumbFields.height || meta.height || 0,
+            byteSize,
+            createdAt: Date.now(),
+          },
         });
-        runtimeState.chatState = appended.state;
-        if (appended.item?.id) {
-          importedIds.push(appended.item.id);
-          if (meta.hasEmbeddedMetadata) recognizedMetaCount += 1;
-        }
       }
 
-      if (importedIds.length === 0) {
+      if (getChatKey(getHostContext()) !== chatKey) {
+        cleanupOrphanUploadedDiskPaths(context, ...batchUploadedDiskPaths);
+        return { ok: false, importedIds: [], error: '已切换聊天角色卡，已中止导入' };
+      }
+
+      if (stagedPhotoPayloads.length === 0) {
         notifyIsland('未能导入有效图片（仅支持 PNG / JPG / WebP / GIF）', 'error');
         return { ok: false, importedIds: [], count: 0, recognizedMetaCount: 0, error: '未能导入有效图片' };
       }
 
-      saveChatState(context, runtimeState.chatState);
+      const importedIds = [];
+      let recognizedMetaCount = 0;
+      let nextState = runtimeState.chatState;
+      for (const item of stagedPhotoPayloads) {
+        const appended = appendPhotoRecord(nextState, item.record);
+        nextState = appended.state;
+        if (appended.item?.id) {
+          importedIds.push(appended.item.id);
+          if (item.hasEmbeddedMetadata) recognizedMetaCount += 1;
+        }
+      }
+      runtimeState.chatState = nextState;
+      saveChatState(getHostContext() || context, runtimeState.chatState);
       renderAll();
       notifyIsland(
         recognizedMetaCount > 0
@@ -7015,6 +7217,7 @@ function createUICallbacks() {
 
 async function generateSingleAvatarFlow({
   context,
+  expectedChatKey = '',
   targetKey,
   targetMeta = {},
   userDirection = '',
@@ -7025,7 +7228,7 @@ async function generateSingleAvatarFlow({
   const camCfg = sanitizeCameraConfig(runtimeState.prefs.cameraConfig);
   const imageStatus = probeImageBackendStatus({ globalObj: globalThis, context });
   runtimeState.imageStatus = imageStatus;
-  const chatKey = getChatKey(context);
+  const chatKey = String(expectedChatKey || getChatKey(context));
   const targetName = String(targetMeta?.name || targetKey).trim();
 
   try {
@@ -7072,6 +7275,9 @@ async function generateSingleAvatarFlow({
         includeContactsByDefault: false,
         avatarStudioContext,
       });
+      if (getChatKey(getHostContext()) !== chatKey) {
+        return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧头像' };
+      }
       const basePrompts = buildStandaloneAvatarStudioPrompt({
         targetName,
         styleMode,
@@ -7099,18 +7305,22 @@ async function generateSingleAvatarFlow({
         return { ok: false, error: parsed.error || '未能解析出 <cp_avatar_gen> 头像提示词' };
       }
 
+      if (getChatKey(getHostContext()) !== chatKey) {
+        return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧外貌锚点' };
+      }
       // Auto-lock newly generated base appearance into chatState.appearances
+      const liveCtxForApp = getHostContext() || context;
       const autoApp = applyAutoAppearancesFromParsed(runtimeState.chatState, {
         baseAppearances: parsed.baseAppearances,
         characters: parsed.characters,
         baibaiCharacters: imageStatus.baibaiCharacters,
         fallbackTargetKey: targetKey,
         fallbackTargetName: targetName,
-        userName: getUserName(context),
+        userName: getUserName(liveCtxForApp),
       });
       if (autoApp.changed) {
         runtimeState.chatState = autoApp.state;
-        saveChatState(context, runtimeState.chatState);
+        saveChatState(liveCtxForApp, runtimeState.chatState);
       }
 
       usedSpec = parsed;
@@ -7133,6 +7343,9 @@ async function generateSingleAvatarFlow({
       signal,
     });
     if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
+    if (getChatKey(getHostContext()) !== chatKey) {
+      return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧头像' };
+    }
 
     const compressed = await compressGeneratedImageDataUrl(imgRes.dataUrl, {
       compressionMode: camCfg.compressionMode,
@@ -7148,6 +7361,14 @@ async function generateSingleAvatarFlow({
     if (!uploaded.ok || !uploaded.url) {
       return { ok: false, error: '头像保存失败' };
     }
+    if (getChatKey(getHostContext()) !== chatKey) {
+      cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath);
+      return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧头像' };
+    }
+    if (signal?.aborted) {
+      cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath);
+      return { ok: false, error: '已取消头像生成' };
+    }
 
     const avThumbFields = (camCfg.compressionMode === 'original_png' || (compressed.byteSize || 0) > 72 * 1024)
       ? await buildUploadedThumbnailFields({
@@ -7158,9 +7379,13 @@ async function generateSingleAvatarFlow({
         })
       : { thumbUrl: '', thumbDiskPath: '' };
 
-    if (signal?.aborted) return { ok: false, error: '已取消头像生成' };
     if (getChatKey(getHostContext()) !== chatKey) {
-      return { ok: false, error: '已切换聊天角色卡，放弃写入旧头像' };
+      cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath, avThumbFields.thumbDiskPath);
+      return { ok: false, abortedByChatSwitch: true, error: '已切换聊天角色卡，放弃写入旧头像' };
+    }
+    if (signal?.aborted) {
+      cleanupOrphanUploadedDiskPaths(context, uploaded.diskPath, avThumbFields.thumbDiskPath);
+      return { ok: false, error: '已取消头像生成' };
     }
 
     runtimeState.chatState = setChatAvatar(runtimeState.chatState, { key: targetKey, url: uploaded.url });
@@ -7190,7 +7415,7 @@ async function generateSingleAvatarFlow({
       createdAt: Date.now(),
     });
     runtimeState.chatState = appended.state;
-    saveChatState(context, runtimeState.chatState);
+    saveChatState(getHostContext() || context, runtimeState.chatState);
     renderAll();
     return { ok: true, url: uploaded.url, usedCachedSpec };
   } catch (err) {
@@ -7375,6 +7600,19 @@ function attachHostEvents(context) {
   subscribe(eventTypes.CHAT_CHANGED, () => {
     cancelPendingMetadataSave();
     cancelPendingLiveLikeSave();
+    runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1;
+    runtimeState.isGenerating = false;
+    runtimeState.liveFrameGenerating = false;
+    runtimeState.generatingLabel = '';
+    if (runtimeState.cameraTask?.abortController) {
+      try { runtimeState.cameraTask.abortController.abort(); } catch { /* ignore */ }
+    }
+    runtimeState.cameraTask.batchRunning = false;
+    runtimeState.cameraTask.batchDone = 0;
+    runtimeState.cameraTask.batchTotal = 0;
+    runtimeState.cameraTask.batchLabel = '';
+    runtimeState.cameraTask.activeTargetKey = '';
+    runtimeState.cameraTask.abortController = null;
     const ctx = getHostContext();
     runtimeState.activeHostGenType = '';
     runtimeState.chatState = loadChatState(ctx);

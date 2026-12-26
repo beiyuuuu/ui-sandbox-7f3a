@@ -17,6 +17,23 @@ export const VALID_IMAGE_CHANNELS = new Set(['baibai', 'chatu8']);
 export const VALID_COMPRESSION_MODES = new Set(['webp_light', 'original_png']);
 export const VALID_AVATAR_STYLE_MODES = new Set(['realistic_vibe', 'portrait_face']);
 export const VALID_IMAGE_SIZES = new Set(['square', 'portrait', 'landscape']);
+
+/**
+ * Classifies pixel dimensions into 'square' (1:1), 'portrait' (3:4), or 'landscape' (4:3)
+ * ONLY when `width / height` falls within ±6% relative tolerance of those exact ratios.
+ * Non-matching ratios (9:16, 16:9, 2:3 NAI 832×1216, panoramas, long screenshots) return `''`
+ * so uploaded images never misreport 9:16 / 16:9 as 3:4 / 4:3.
+ */
+export function classifyStandardPhotoAspect(width, height) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return '';
+  const ratio = w / h;
+  if (Math.abs(ratio - 1) <= 0.06) return 'square';
+  if (Math.abs(ratio - 0.75) / 0.75 <= 0.06) return 'portrait';
+  if (Math.abs(ratio - (4 / 3)) / (4 / 3) <= 0.06) return 'landscape';
+  return '';
+}
 export const MAX_CUSTOM_ARTIST_PRESETS = 50;
 export const MAX_PHOTOS_PER_CHAT = 300;
 export const MAX_NAI_ENDPOINTS = 20;
@@ -3035,6 +3052,8 @@ export async function generatePhotoThumbnailDataUrl(
           ...parts,
           width: targetW,
           height: targetH,
+          naturalWidth: w,
+          naturalHeight: h,
         });
       } catch {
         finish(emptyRes);
@@ -3047,6 +3066,123 @@ export async function generatePhotoThumbnailDataUrl(
       finish(emptyRes);
     }
   });
+}
+
+
+/**
+ * Extracts exact pixel `{ width, height }` from a base64 `data:image/...` header (PNG / GIF / WebP / JPEG)
+ * without requiring DOM Image / Canvas decoding.
+ */
+export function sniffImageDimensionsFromDataUrl(dataUrl) {
+  const empty = { width: 0, height: 0 };
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return empty;
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return empty;
+  // Read up to 256KB of base64 (~192KB binary) to cover Display P3 / AdobeRGB ICC & large XMP/EXIF JPEG headers,
+  // and align length down to a multiple of 4 so browser `globalThis.atob` never throws on line-wrapped Base64.
+  const rawHeadB64 = dataUrl.slice(commaIdx + 1, commaIdx + 1 + 262144).replace(/\s+/g, '');
+  const alignedLen = rawHeadB64.length - (rawHeadB64.length % 4);
+  const headB64 = alignedLen > 0 ? rawHeadB64.slice(0, alignedLen) : '';
+  if (headB64.length < 32) return empty;
+
+  let bytes = null;
+  try {
+    if (typeof Buffer === 'function') {
+      bytes = new Uint8Array(Buffer.from(headB64, 'base64'));
+    } else if (typeof globalThis.atob === 'function') {
+      const bin = globalThis.atob(headB64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    }
+  } catch {
+    return empty;
+  }
+  if (!bytes || bytes.length < 24) return empty;
+
+  const u16be = (o) => ((bytes[o] << 8) | bytes[o + 1]) >>> 0;
+  const u16le = (o) => (bytes[o] | (bytes[o + 1] << 8)) >>> 0;
+  const u24le = (o) => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16)) >>> 0;
+  const u32be = (o) => (((bytes[o] << 24) >>> 0) + ((bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3])) >>> 0;
+  const u32le = (o) => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | ((bytes[o + 3] << 24) >>> 0)) >>> 0;
+
+  // 1. PNG: 89 50 4E 47 0D 0A 1A 0A + len(4) + 'IHDR'(4) + width(4 BE) + height(4 BE)
+  if (
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
+  ) {
+    const w = u32be(16);
+    const h = u32be(20);
+    return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+  }
+
+  // 2. GIF87a / GIF89a: 'GIF8' + ('7'|'9') + 'a' + width(2 LE) + height(2 LE)
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 && bytes.length >= 10) {
+    const w = u16le(6);
+    const h = u16le(8);
+    return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+  }
+
+  // 3. RIFF....WEBP
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    && bytes.length >= 30
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X') {
+      const w = 1 + u24le(24);
+      const h = 1 + u24le(27);
+      return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+    }
+    if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      const w = u16le(26) & 0x3fff;
+      const h = u16le(28) & 0x3fff;
+      return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+    }
+    if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+      const bits = u32le(21);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >>> 14) & 0x3fff) + 1;
+      return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+    }
+  }
+
+  // 4. JPEG: FF D8 ... SOF markers (C0..C3, C5..C7, C9..CB, CD..CF)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let pos = 2;
+    while (pos + 9 < bytes.length) {
+      if (bytes[pos] !== 0xff) {
+        pos += 1;
+        continue;
+      }
+      while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+      if (pos >= bytes.length) break;
+      const marker = bytes[pos];
+      pos += 1;
+      if (marker === 0xda || marker === 0xd9) {
+        break;
+      }
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+        continue;
+      }
+      if (pos + 2 > bytes.length) break;
+      const segLen = u16be(pos);
+      if (segLen < 2) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3)
+        || (marker >= 0xc5 && marker <= 0xc7)
+        || (marker >= 0xc9 && marker <= 0xcb)
+        || (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && pos + 7 <= bytes.length) {
+        const h = u16be(pos + 3);
+        const w = u16be(pos + 5);
+        return w > 0 && h > 0 && w <= 32768 && h <= 32768 ? { width: w, height: h } : empty;
+      }
+      pos += segLen;
+    }
+  }
+
+  return empty;
 }
 
 function extractRawBase64Fast(input) {
@@ -4259,6 +4395,9 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     && cached.prompt === raw.prompt
     && cached.negative === raw.negative
     && cached.byteSize === raw.byteSize
+    && cached.size === raw.size
+    && cached.width === raw.width
+    && cached.height === raw.height
   ) {
     return cached.value;
   }
@@ -4315,7 +4454,11 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     seed,
     backend: clampString(raw.backend, 40, ''),
     format: clampString(raw.format, 16, 'webp'),
-    size: VALID_IMAGE_SIZES.has(raw.size) ? raw.size : 'square',
+    size: VALID_IMAGE_SIZES.has(raw.size)
+      ? raw.size
+      : ((kind === 'upload' || raw.sourceApp === 'upload') ? '' : 'square'),
+    width: Math.max(0, Math.min(32768, Math.round(Number(raw.width) || 0))),
+    height: Math.max(0, Math.min(32768, Math.round(Number(raw.height) || 0))),
     byteSize: Math.max(0, Math.round(Number(raw.byteSize) || 0)),
     favorite: Boolean(raw.favorite),
     createdAt: Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0
@@ -4335,6 +4478,9 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     prompt: raw.prompt,
     negative: raw.negative,
     byteSize: raw.byteSize,
+    size: raw.size,
+    width: raw.width,
+    height: raw.height,
     value: normalized,
   });
   PHOTO_ITEM_NORM_CACHE.set(normalized, {
@@ -4349,6 +4495,9 @@ export function normalizePhotoItem(raw, fallbackIdx = 0) {
     prompt: normalized.prompt,
     negative: normalized.negative,
     byteSize: normalized.byteSize,
+    size: normalized.size,
+    width: normalized.width,
+    height: normalized.height,
     value: normalized,
   });
 
@@ -4419,15 +4568,27 @@ export function collectReferencedImageUrls(chatState) {
     p.media.forEach((med, idx) => mark(med?.url, `X:${p.id}#${idx}`));
   }
 
-  // 5. Facebook posts images + comments imageUrl
+  // 5. Facebook posts images, recursive comments image, and 24h stories image
+  const walkFbCommentsForMark = (comments, postId, depth = 0) => {
+    if (!Array.isArray(comments) || depth > 32) return;
+    for (const c of comments) {
+      if (!c) continue;
+      mark(c.image || c.imageUrl, `Facebook评论:${postId}/${c.id}`);
+      if (Array.isArray(c.replies) && c.replies.length > 0) {
+        walkFbCommentsForMark(c.replies, postId, depth + 1);
+      }
+    }
+  };
   for (const p of (Array.isArray(apps.facebook?.posts) ? apps.facebook.posts : [])) {
     if (!p) continue;
     if (Array.isArray(p.images)) {
       p.images.forEach((img, idx) => mark(img?.url, `Facebook:${p.id}#${idx}`));
     }
-    if (Array.isArray(p.comments)) {
-      p.comments.forEach((c) => mark(c?.imageUrl, `Facebook评论:${p.id}/${c?.id}`));
-    }
+    walkFbCommentsForMark(p.comments, p.id);
+  }
+  for (const st of (Array.isArray(apps.facebook?.stories) ? apps.facebook.stories : [])) {
+    if (!st) continue;
+    mark(st.image?.url, `Facebook快拍:${st.id}`);
   }
 
   // 6. Reddit posts generatedMedia
@@ -4446,6 +4607,22 @@ export function collectReferencedImageUrls(chatState) {
   for (const c of (Array.isArray(apps.imessage?.contacts) ? apps.imessage.contacts : [])) {
     if (!c || !Array.isArray(c.messages)) continue;
     c.messages.forEach((m) => mark(m?.imageUrl, `iMessage:${c.name}/${m?.id}`));
+  }
+
+  // 8. TikTok LIVE room frames & scene snapshots (both active top-level and lobby rooms[])
+  if (isPlainObject(apps.live)) {
+    const lv = apps.live;
+    mark(lv.frameUrl, `TikTok直播:${lv.streamerName || lv.activeRoomId || '当前直播间'}`);
+    for (const sc of (Array.isArray(lv.scenes) ? lv.scenes : [])) {
+      if (sc?.imageUrl) mark(sc.imageUrl, `TikTok直播:${lv.streamerName || '场景'}/${sc.id}`);
+    }
+    for (const r of (Array.isArray(lv.rooms) ? lv.rooms : [])) {
+      if (!r) continue;
+      mark(r.frameUrl, `TikTok直播:${r.hostName || r.id}`);
+      for (const sc of (Array.isArray(r.scenes) ? r.scenes : [])) {
+        if (sc?.imageUrl) mark(sc.imageUrl, `TikTok直播:${r.hostName || r.id}/${sc.id}`);
+      }
+    }
   }
 
   return { urlSet, usageMap };
@@ -4537,7 +4714,18 @@ export function removePhotoRecords(chatState, photoIds = [], { currentChatKey = 
         if (med && urlsToUnbind.has(toDisplayImageUrl(med.url))) med.url = '';
       }
     }
-    // 5. Unbind Facebook posts & comments
+    // 5. Unbind Facebook posts, recursive comments, and 24h stories
+    const unbindFbComments = (comments, depth = 0) => {
+      if (!Array.isArray(comments) || depth > 32) return;
+      for (const c of comments) {
+        if (!c) continue;
+        if (c.image && urlsToUnbind.has(toDisplayImageUrl(c.image))) c.image = '';
+        if (c.imageUrl && urlsToUnbind.has(toDisplayImageUrl(c.imageUrl))) c.imageUrl = '';
+        if (Array.isArray(c.replies) && c.replies.length > 0) {
+          unbindFbComments(c.replies, depth + 1);
+        }
+      }
+    };
     for (const p of (Array.isArray(next.apps.facebook?.posts) ? next.apps.facebook.posts : [])) {
       if (!p) continue;
       if (Array.isArray(p.images)) {
@@ -4545,10 +4733,11 @@ export function removePhotoRecords(chatState, photoIds = [], { currentChatKey = 
           if (img && urlsToUnbind.has(toDisplayImageUrl(img.url))) img.url = '';
         }
       }
-      if (Array.isArray(p.comments)) {
-        for (const c of p.comments) {
-          if (c && urlsToUnbind.has(toDisplayImageUrl(c.imageUrl))) c.imageUrl = '';
-        }
+      unbindFbComments(p.comments);
+    }
+    for (const st of (Array.isArray(next.apps.facebook?.stories) ? next.apps.facebook.stories : [])) {
+      if (st?.image && urlsToUnbind.has(toDisplayImageUrl(st.image.url))) {
+        st.image.url = '';
       }
     }
     // 6. Unbind Reddit posts
@@ -4563,6 +4752,21 @@ export function removePhotoRecords(chatState, photoIds = [], { currentChatKey = 
       if (!c || !Array.isArray(c.messages)) continue;
       for (const m of c.messages) {
         if (m && urlsToUnbind.has(toDisplayImageUrl(m.imageUrl))) m.imageUrl = '';
+      }
+    }
+    // 8. Unbind TikTok LIVE frames & scene snapshots
+    if (isPlainObject(next.apps.live)) {
+      const lv = next.apps.live;
+      if (lv.frameUrl && urlsToUnbind.has(toDisplayImageUrl(lv.frameUrl))) lv.frameUrl = '';
+      for (const sc of (Array.isArray(lv.scenes) ? lv.scenes : [])) {
+        if (sc?.imageUrl && urlsToUnbind.has(toDisplayImageUrl(sc.imageUrl))) delete sc.imageUrl;
+      }
+      for (const r of (Array.isArray(lv.rooms) ? lv.rooms : [])) {
+        if (!r) continue;
+        if (r.frameUrl && urlsToUnbind.has(toDisplayImageUrl(r.frameUrl))) r.frameUrl = '';
+        for (const sc of (Array.isArray(r.scenes) ? r.scenes : [])) {
+          if (sc?.imageUrl && urlsToUnbind.has(toDisplayImageUrl(sc.imageUrl))) delete sc.imageUrl;
+        }
       }
     }
   }
@@ -4639,9 +4843,19 @@ export function reapplyPhotoRecord(chatState, photoId) {
     const p = (next.apps?.facebook?.posts || []).find((x) => x && x.id === pid);
     if (p) {
       if (item.sourceCommentId && Array.isArray(p.comments)) {
-        const c = p.comments.find((x) => x && x.id === item.sourceCommentId);
+        const findFbCmt = (list, depth = 0) => {
+          if (!Array.isArray(list) || depth > 32) return null;
+          for (const x of list) {
+            if (!x) continue;
+            if (x.id === item.sourceCommentId) return x;
+            const hit = findFbCmt(x.replies, depth + 1);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const c = findFbCmt(p.comments);
         if (c) {
-          c.imageUrl = item.url;
+          c.image = item.url;
           return { ok: true, state: next, message: '已将这张图重新贴回 Facebook 评论配图' };
         }
       }
@@ -5389,9 +5603,7 @@ export function extractEmbeddedPngMetadata(inputBytesOrDataUrl) {
         result.width = w;
         result.height = h;
         if (w > 0 && h > 0) {
-          if (h > w * 1.08) result.size = 'portrait';
-          else if (w > h * 1.08) result.size = 'landscape';
-          else result.size = 'square';
+          result.size = classifyStandardPhotoAspect(w, h);
         }
       } else if (type === 'tEXt') {
         const nulIdx = payload.indexOf(0);

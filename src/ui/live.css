@@ -13,6 +13,7 @@
   min-width: 0;
   overflow: hidden;
   contain: paint;
+  container: cp-live / inline-size;
   user-select: none;
   -webkit-user-select: none;
   touch-action: manipulation;
@@ -378,6 +379,11 @@
 }
 
 #st-cyber-phone-root .st-cp-live-handle-input {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: #ffffff;
+  --cp-inp-ph: rgba(255, 255, 255, 0.48);
   flex: 1 1 auto;
   min-width: 52px;
   width: 100%;
@@ -419,7 +425,7 @@
   background: rgba(255, 255, 255, 0.15);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -675,6 +681,92 @@
 #st-cyber-phone-root .st-cp-live-icon-btn svg {
   width: 13px;
   height: 13px;
+}
+
+/* 常规手机容器（<= 392px，覆盖 385px 默认桌面壳内宽 ~355px、375px 与 336px）紧凑顶栏，确保 4~8 字主播名与状态完整显示；宽屏全屏（> 392px）完整保留榜一榜二双头像与舒展按钮 */
+@container cp-live (max-width: 392px) {
+  #st-cyber-phone-root .st-cp-live-top {
+    left: 6px;
+    right: 6px;
+    gap: 3px;
+  }
+  #st-cyber-phone-root .st-cp-live-top-left {
+    gap: 3px;
+  }
+  #st-cyber-phone-root .st-cp-live-top-right {
+    gap: 2px;
+  }
+  #st-cyber-phone-root .st-cp-live-back-btn,
+  #st-cyber-phone-root .st-cp-live-refresh-btn,
+  #st-cyber-phone-root .st-cp-live-icon-btn {
+    min-width: 22px;
+    width: 22px;
+    height: 22px;
+  }
+  #st-cyber-phone-root .st-cp-live-back-btn svg,
+  #st-cyber-phone-root .st-cp-live-refresh-btn svg {
+    width: 13.5px;
+    height: 13.5px;
+  }
+  #st-cyber-phone-root .st-cp-live-icon-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+  #st-cyber-phone-root .st-cp-live-host-pill {
+    gap: 3px;
+    padding: 2px 3px 2px 2px;
+  }
+  #st-cyber-phone-root .st-cp-live-avatar {
+    width: 22px;
+    height: 22px;
+    font-size: 11px;
+  }
+  #st-cyber-phone-root .st-cp-live-host-name {
+    font-size: 11.5px;
+  }
+  #st-cyber-phone-root .st-cp-live-host-sub {
+    gap: 2.5px;
+    font-size: 9px;
+  }
+  #st-cyber-phone-root .st-cp-live-follow-btn {
+    padding: 2px 5px;
+    font-size: 9.5px;
+  }
+  #st-cyber-phone-root .st-cp-live-follow-btn.is-followed {
+    padding: 2px 4px;
+    font-size: 9px;
+  }
+  #st-cyber-phone-root .st-cp-live-viewers-pill {
+    height: 22px;
+    padding: 0 5px;
+    gap: 2px;
+    font-size: 9.5px;
+  }
+  #st-cyber-phone-root .st-cp-live-viewers-pill svg {
+    width: 9px;
+    height: 9px;
+  }
+  #st-cyber-phone-root .st-cp-live-rank-row {
+    padding: 0;
+  }
+  #st-cyber-phone-root .st-cp-live-rank-row .r2 {
+    display: none;
+  }
+}
+
+/* 超窄屏容器（<= 332px，覆盖 320px 窄屏视口内宽 ~298px~320px）：折叠装饰小头像与眼睛图标（点击人数胶囊仍打开贡献榜），保底留出 >= 73px 主播名宽度 */
+@container cp-live (max-width: 332px) {
+  #st-cyber-phone-root .st-cp-live-top {
+    left: 4px;
+    right: 4px;
+    gap: 2px;
+  }
+  #st-cyber-phone-root .st-cp-live-rank-row {
+    display: none;
+  }
+  #st-cyber-phone-root .st-cp-live-viewers-pill svg {
+    display: none;
+  }
 }
 
 /* 顶部下方副栏：房间标题 / AI 续写状态 / 错误提示 */

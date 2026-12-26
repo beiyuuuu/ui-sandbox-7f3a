@@ -182,16 +182,93 @@ function extractTextFromGenerationResult(result) {
   return '';
 }
 
+function isNonRetryableUpstreamApiError(msg) {
+  if (!msg) return true;
+  return (
+    /\b(401|402|403|404|408|409|413|429|500|502|503|504|520|522|524)\b/.test(msg)
+    || msg.includes('timeout')
+    || msg.includes('timed out')
+    || msg.includes('abort')
+    || msg.includes('cancel')
+    || msg.includes('rate limit')
+    || msg.includes('too many requests')
+    || msg.includes('quota')
+    || msg.includes('insufficient')
+    || msg.includes('credit balance')
+    || msg.includes('balance is too low')
+    || msg.includes('billing')
+    || msg.includes('payment required')
+    || msg.includes('unauthorized')
+    || msg.includes('forbidden')
+    || msg.includes('api key')
+    || msg.includes('authentication')
+    || msg.includes('network')
+    || msg.includes('failed to fetch')
+    || msg.includes('econnreset')
+    || msg.includes('econnrefused')
+    || msg.includes('socket hang up')
+    || msg.includes('overloaded')
+    || msg.includes('context_length')
+    || msg.includes('context length')
+    || msg.includes('maximum context')
+    || msg.includes('max context')
+    || msg.includes('prompt is too long')
+    || msg.includes('too many tokens')
+    || msg.includes('reduce the length')
+    || msg.includes('token limit')
+    || msg.includes('input length')
+    || msg.includes('exceeds the model')
+    || msg.includes('content_filter')
+    || msg.includes('content filter')
+    || msg.includes('content_policy')
+    || msg.includes('content policy')
+    || msg.includes('safety')
+    || msg.includes('moderation')
+    || msg.includes('blocked by')
+    || msg.includes('model_not_found')
+    || msg.includes('model not found')
+    || msg.includes('does not exist')
+    || msg.includes('unknown model')
+    || msg.includes('invalid model')
+    || msg.includes('no endpoints found')
+    || msg.includes('decommissioned')
+  );
+}
+
 function shouldRetryCustomModelWithSource(error) {
   const msg = String(error?.message || error || '').toLowerCase();
+  if (isNonRetryableUpstreamApiError(msg)) return false;
   return (
-    msg.includes('source')
-    || msg.includes('provider')
-    || msg.includes('chat_completion_source')
+    msg.includes('chat_completion_source')
     || msg.includes('api_source')
     || msg.includes('custom_api')
-    || msg.includes('required')
-    || msg.includes('missing')
+    || msg.includes('source')
+    || (msg.includes('provider') && (msg.includes('required') || msg.includes('missing') || msg.includes('invalid')))
+  );
+}
+
+function shouldFallbackWithoutSamplingPatch(error) {
+  const msg = String(error?.message || error || '').toLowerCase();
+  if (isNonRetryableUpstreamApiError(msg)) {
+    return false;
+  }
+  if (msg.includes('custom_api') || msg.includes('apiurl')) {
+    return true;
+  }
+  const mentionsSamplingField = /\b(max_tokens|temperature|top_p|frequency_penalty|presence_penalty)\b/.test(msg);
+  const hasParamRejectionQualifier =
+    /(unsupported|unknown|unrecognized|not\s+supported|not\s+permitted|not\s+allowed|does\s+not\s+support|extra\s+inputs|additional\s+properties|unexpected\s+(?:field|parameter|property|keyword|argument)|invalid\s+(?:parameter|field|option|argument|value))/.test(msg);
+  if (mentionsSamplingField && hasParamRejectionQualifier) {
+    return true;
+  }
+  return (
+    msg.includes('unsupported parameter')
+    || msg.includes('unknown parameter')
+    || msg.includes('unknown field')
+    || msg.includes('unrecognized field')
+    || msg.includes('unrecognized parameter')
+    || msg.includes('extra inputs are not permitted')
+    || msg.includes('additional properties are not allowed')
   );
 }
 
@@ -250,8 +327,11 @@ async function runViaHostMainModel(orderedPrompts, context, tavernHelper, sampli
           custom_api: { ...samplingPatch },
         });
         return extractTextFromGenerationResult(resWithSampling);
-      } catch {
-        // Fallback cleanly without sampling parameters if host TavernHelper rejects partial custom_api
+      } catch (samplingErr) {
+        // Only fall back without samplingPatch when TavernHelper/provider explicitly rejects sampling/custom_api fields
+        if (!shouldFallbackWithoutSamplingPatch(samplingErr)) {
+          throw samplingErr;
+        }
       }
     }
     const res = await tavernHelper.generateRaw({
@@ -394,7 +474,10 @@ export async function runBackgroundGeneration({
         if (samplingPatch) {
           try {
             return await runCustomModelOnce(samplingPatch);
-          } catch {
+          } catch (samplingErr) {
+            if (!shouldFallbackWithoutSamplingPatch(samplingErr)) {
+              throw samplingErr;
+            }
             return await runCustomModelOnce(null);
           }
         }

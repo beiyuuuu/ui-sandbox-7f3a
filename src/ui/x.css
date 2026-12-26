@@ -2046,7 +2046,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--x-sub, #71767b);
+  color: var(--x-secondary);
   opacity: 0.68;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
@@ -2060,7 +2060,7 @@
 }
 
 #st-cyber-phone-root .st-cp-x-action-btn--del {
-  color: var(--x-sub, #71767b);
+  color: var(--x-secondary);
   font-size: 12px;
   opacity: 0.78;
 }

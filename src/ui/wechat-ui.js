@@ -425,6 +425,7 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
         id: img.id,
         caption: img.caption || '',
         url: img.url || '',
+        origUrl: img.url || '',
       })),
       comments: moment.comments.map((c) => ({
         id: c.id,
@@ -1385,13 +1386,17 @@ export function createWeChatSubApp({ getDoc, getWin, notifyIsland } = {}) {
       inp.type = 'text';
       inp.value = img.caption || img.url || '';
       inp.addEventListener('input', () => {
-        const asUrl = safeWeChatUrl(inp.value);
+        const rawInput = inp.value;
+        const asUrl = safeWeChatUrl(rawInput);
         if (asUrl) {
           img.url = asUrl;
-          img.caption = '朋友圈配图';
+          img.origUrl = asUrl;
+          if (!img.caption || img.caption === rawInput.trim()) {
+            img.caption = '朋友圈配图';
+          }
         } else {
-          img.caption = inp.value;
-          img.url = '';
+          img.caption = rawInput;
+          img.url = img.origUrl ? img.origUrl : '';
         }
       });
       row.appendChild(inp);

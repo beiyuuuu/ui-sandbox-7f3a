@@ -206,6 +206,11 @@
 }
 
 #st-cyber-phone-root .st-cp-rd-handle-input {
+  --cp-inp-bg: transparent;
+  --cp-inp-border: 0;
+  --cp-inp-radius: 0;
+  --cp-inp-fg: var(--rd-text);
+  --cp-inp-ph: var(--rd-muted);
   flex: 1 1 auto;
   min-width: 56px;
   width: 100%;

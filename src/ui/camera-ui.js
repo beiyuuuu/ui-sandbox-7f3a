@@ -345,6 +345,7 @@ export function createCameraSubApp(host = {}) {
     lastChatKey: '',
     searchComposing: false,
     lastScrollTop: 0,
+    lastSheetScrollTop: 0,
   };
 
   let rootEl = null;
@@ -432,17 +433,21 @@ export function createCameraSubApp(host = {}) {
       : null;
     local.planEditorOpen = true;
     local.editingPlanId = '';
+    local.lastSheetScrollTop = 0;
+    const basePlan = createDefaultImagePlan({
+      name: `自建方案 ${(cameraConfig.plans || []).length + 1}`,
+      endpointId: cameraConfig.naiEndpoints?.[0]?.id || 'nai_official',
+      model: 'nai-diffusion-4-5-full',
+      artistMode: firstArtist ? 'baibai_ref' : 'custom',
+      baibaiArtistId: firstArtist ? firstArtist.id : '',
+      baibaiArtistSnapshot: firstArtist
+        ? { name: firstArtist.name, prompt: firstArtist.prompt, quality: firstArtist.quality, negative: firstArtist.negative }
+        : { name: '', prompt: '', quality: '', negative: '' },
+      seed: 0,
+    });
     local.planDraft = {
-      ...createDefaultImagePlan({
-        name: `自建方案 ${(cameraConfig.plans || []).length + 1}`,
-        endpointId: cameraConfig.naiEndpoints?.[0]?.id || 'nai_official',
-        model: 'nai-diffusion-4-5-full',
-        artistMode: firstArtist ? 'baibai_ref' : 'custom',
-        baibaiArtistId: firstArtist ? firstArtist.id : '',
-        baibaiArtistSnapshot: firstArtist
-          ? { name: firstArtist.name, prompt: firstArtist.prompt, quality: firstArtist.quality, negative: firstArtist.negative }
-          : { name: '', prompt: '', quality: '', negative: '' },
-      }),
+      ...basePlan,
+      seed: Number(basePlan?.seed) > 0 ? Math.floor(Number(basePlan.seed)) : 0,
     };
     rerender();
   }
@@ -450,7 +455,10 @@ export function createCameraSubApp(host = {}) {
   function openEditPlanEditor(plan) {
     local.planEditorOpen = true;
     local.editingPlanId = plan.id;
-    local.planDraft = JSON.parse(JSON.stringify(plan));
+    local.lastSheetScrollTop = 0;
+    const cloned = JSON.parse(JSON.stringify(plan));
+    cloned.seed = Number(plan?.seed) > 0 ? Math.floor(Number(plan.seed)) : 0;
+    local.planDraft = cloned;
     rerender();
   }
 
@@ -1437,9 +1445,16 @@ export function createCameraSubApp(host = {}) {
         const artistLabel = plan.artistMode === 'baibai_ref'
           ? `引用柏宝绘：${artistInfo.name || '未选'}${artistInfo.usedSnapshot ? '（快照）' : ''}`
           : (plan.artistMode === 'custom' ? '自定义画师串' : '无画师串');
-        const paramMeta = plan.model === 'nai-diffusion-5-full-medium'
-          ? `14步锁定 · CFG ${plan.scale}`
-          : `${plan.steps}步 · CFG ${plan.scale} · ${plan.sampler}`;
+        const paramParts = plan.model === 'nai-diffusion-5-full-medium'
+          ? ['14步锁定', `CFG ${plan.scale}`]
+          : [`${plan.steps}步`, `CFG ${plan.scale}`, plan.sampler];
+        if (Number(plan.cfgRescale) > 0) {
+          paramParts.push(`Rescale ${plan.cfgRescale}`);
+        }
+        if (Number(plan.seed) > 0) {
+          paramParts.push(`Seed ${Math.floor(Number(plan.seed))}`);
+        }
+        const paramMeta = paramParts.join(' · ');
         itemEl.appendChild(
           makeEl(
             doc,
@@ -1546,6 +1561,7 @@ export function createCameraSubApp(host = {}) {
       local.editingEpId = '';
       local.epDraftName = '';
       local.epDraftUrl = '';
+      local.lastSheetScrollTop = 0;
       rerender();
     });
     epHead.appendChild(addEpBtn);
@@ -1634,6 +1650,7 @@ export function createCameraSubApp(host = {}) {
             local.editingEpId = ep.id;
             local.epDraftName = ep.name;
             local.epDraftUrl = ep.url;
+            local.lastSheetScrollTop = 0;
             rerender();
           });
           epActs.appendChild(editEp);
@@ -1768,6 +1785,7 @@ export function createCameraSubApp(host = {}) {
       }
       local.planEditorOpen = false;
       local.planDraft = null;
+      local.lastSheetScrollTop = 0;
       emit('onUpdateCameraConfig', { plans: list });
       notify(`已保存方案「${name}」`, 'success');
     };
@@ -1776,6 +1794,7 @@ export function createCameraSubApp(host = {}) {
     mask.addEventListener('click', () => {
       local.planEditorOpen = false;
       local.planDraft = null;
+      local.lastSheetScrollTop = 0;
       rerender();
     });
 
@@ -1791,6 +1810,7 @@ export function createCameraSubApp(host = {}) {
     cancelBtn.addEventListener('click', () => {
       local.planEditorOpen = false;
       local.planDraft = null;
+      local.lastSheetScrollTop = 0;
       rerender();
     });
     head.appendChild(cancelBtn);
@@ -1965,6 +1985,8 @@ export function createCameraSubApp(host = {}) {
         body.appendChild(qfField);
       }
 
+      const cPromptField = makeEl(doc, 'label', 'st-cp-cam-field');
+      cPromptField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '正向画师串 (Artist Prefix)'));
       const cPrompt = doc.createElement('textarea');
       cPrompt.rows = 2;
       cPrompt.className = 'st-cp-cam-input st-cp-cam-textarea';
@@ -1972,26 +1994,36 @@ export function createCameraSubApp(host = {}) {
       cPrompt.value = d.customArtistPrompt || '';
       cPrompt.setAttribute('data-cam-input-id', 'plan-custom-prompt');
       cPrompt.addEventListener('input', () => { d.customArtistPrompt = cPrompt.value; });
-      body.appendChild(cPrompt);
+      cPromptField.appendChild(cPrompt);
+      body.appendChild(cPromptField);
 
+      const cQualField = makeEl(doc, 'label', 'st-cp-cam-field');
+      cQualField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '自定义质量词 (留空用官方默认)'));
       const cQual = doc.createElement('input');
       cQual.type = 'text';
       cQual.className = 'st-cp-cam-input';
-      cQual.placeholder = '自定义质量词（留空则用模型官方质量词）';
+      cQual.placeholder = '如：very aesthetic, masterpiece, no text';
       cQual.value = d.customQuality || '';
       cQual.setAttribute('data-cam-input-id', 'plan-custom-qual');
       cQual.addEventListener('input', () => { d.customQuality = cQual.value; });
-      body.appendChild(cQual);
+      cQualField.appendChild(cQual);
+      body.appendChild(cQualField);
 
+      const cNegField = makeEl(doc, 'label', 'st-cp-cam-field');
+      cNegField.appendChild(makeEl(doc, 'span', 'st-cp-cam-field__label', '补充负面词 (自动拼接官方负面词)'));
       const cNeg = doc.createElement('input');
       cNeg.type = 'text';
       cNeg.className = 'st-cp-cam-input';
-      cNeg.placeholder = '补充负面词 Negative（自动拼接官方负面词）';
+      cNeg.placeholder = '额外不想出现的元素（英文逗号分隔）';
       cNeg.value = d.customNegative || '';
       cNeg.setAttribute('data-cam-input-id', 'plan-custom-neg');
       cNeg.addEventListener('input', () => { d.customNegative = cNeg.value; });
-      body.appendChild(cNeg);
+      cNegField.appendChild(cNeg);
+      body.appendChild(cNegField);
     }
+
+    // Sampling Parameters Section Header
+    body.appendChild(makeEl(doc, 'div', 'st-cp-cam-sec-label', '采样参数'));
 
     // Sampler & Noise Schedule
     const sampGrid = makeEl(doc, 'div', 'st-cp-cam-grid2');
@@ -2027,17 +2059,39 @@ export function createCameraSubApp(host = {}) {
     sampGrid.appendChild(noiseField);
     body.appendChild(sampGrid);
 
-    // Ergonomic Stepper Controls for Steps / CFG Scale / CFG Rescale
-    const buildStepperRow = (labelText, currentVal, min, max, step, disabled, inputId, onCommit) => {
+    // Ergonomic Stepper Controls for Steps / Scale / Rescale / Seed
+    const buildStepperRow = ({
+      labelText,
+      subText = '',
+      getVal,
+      min,
+      max,
+      btnStep,
+      inputStep,
+      precision = 2,
+      disabled = false,
+      inputId = '',
+      onCommit,
+    }) => {
+      const initialVal = Number(getVal());
       const row = makeEl(doc, 'div', 'st-cp-cam-stepperrow');
-      row.appendChild(makeEl(doc, 'span', 'st-cp-cam-stepperrow__label', labelText));
+      const meta = makeEl(doc, 'div', 'st-cp-cam-stepperrow__meta');
+      meta.appendChild(makeEl(doc, 'span', 'st-cp-cam-stepperrow__label', labelText));
+      if (subText) {
+        meta.appendChild(makeEl(doc, 'span', 'st-cp-cam-stepperrow__sub', subText));
+      }
+      row.appendChild(meta);
+
       const ctrl = makeEl(doc, 'div', 'st-cp-cam-stepper');
       const dec = makeEl(doc, 'button', 'st-cp-cam-stepper__btn');
       dec.type = 'button';
-      dec.disabled = Boolean(disabled || Number(currentVal) <= min);
+      dec.setAttribute('aria-label', `减少 ${labelText}`);
+      dec.disabled = Boolean(disabled || initialVal <= min);
       dec.appendChild(createSvgIcon(doc, 'minus', 13, 2.2));
       dec.addEventListener('click', () => {
-        const next = Math.max(min, Number((Number(currentVal) - step).toFixed(2)));
+        const cur = Number(getVal());
+        const base = Number.isFinite(cur) ? cur : min;
+        const next = Math.max(min, Number((base - btnStep).toFixed(precision)));
         onCommit(next);
         rerender();
       });
@@ -2048,25 +2102,52 @@ export function createCameraSubApp(host = {}) {
       numInp.className = 'st-cp-cam-stepper__val';
       numInp.min = String(min);
       numInp.max = String(max);
-      numInp.step = String(step);
+      numInp.step = String(inputStep);
       numInp.disabled = Boolean(disabled);
-      numInp.value = String(currentVal);
+      numInp.value = String(initialVal);
       if (inputId) numInp.setAttribute('data-cam-input-id', inputId);
-      numInp.addEventListener('input', () => {
-        const parsed = Number(numInp.value);
-        if (Number.isFinite(parsed)) onCommit(Math.min(max, Math.max(min, parsed)));
-      });
-      ctrl.appendChild(numInp);
 
       const inc = makeEl(doc, 'button', 'st-cp-cam-stepper__btn');
       inc.type = 'button';
-      inc.disabled = Boolean(disabled || Number(currentVal) >= max);
+      inc.setAttribute('aria-label', `增加 ${labelText}`);
+      inc.disabled = Boolean(disabled || initialVal >= max);
       inc.appendChild(createSvgIcon(doc, 'plus', 13, 2.2));
       inc.addEventListener('click', () => {
-        const next = Math.min(max, Number((Number(currentVal) + step).toFixed(2)));
+        const cur = Number(getVal());
+        const base = Number.isFinite(cur) ? cur : min;
+        const next = Math.min(max, Number((base + btnStep).toFixed(precision)));
         onCommit(next);
         rerender();
       });
+
+      numInp.addEventListener('input', () => {
+        const raw = String(numInp.value ?? '').trim();
+        if (raw === '') return;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          const clamped = precision === 0
+            ? Math.round(Math.min(max, Math.max(min, parsed)))
+            : Number(Math.min(max, Math.max(min, parsed)).toFixed(precision));
+          onCommit(clamped);
+          dec.disabled = Boolean(disabled || clamped <= min);
+          inc.disabled = Boolean(disabled || clamped >= max);
+        }
+      });
+      numInp.addEventListener('change', () => {
+        const raw = String(numInp.value ?? '').trim();
+        const parsed = raw === '' ? min : Number(raw);
+        const clamped = Number.isFinite(parsed)
+          ? (precision === 0
+              ? Math.round(Math.min(max, Math.max(min, parsed)))
+              : Number(Math.min(max, Math.max(min, parsed)).toFixed(precision)))
+          : initialVal;
+        onCommit(clamped);
+        numInp.value = String(clamped);
+        dec.disabled = Boolean(disabled || clamped <= min);
+        inc.disabled = Boolean(disabled || clamped >= max);
+      });
+
+      ctrl.appendChild(numInp);
       ctrl.appendChild(inc);
       row.appendChild(ctrl);
       return row;
@@ -2074,21 +2155,112 @@ export function createCameraSubApp(host = {}) {
 
     const stepGroup = makeEl(doc, 'div', 'st-cp-cam-stepgroup');
     stepGroup.appendChild(
-      buildStepperRow('采样步数 (Steps)', isV5Medium ? 14 : d.steps, 1, 50, 1, isV5Medium, 'plan-steps', (v) => { d.steps = v; })
+      buildStepperRow({
+        labelText: '步数 (Steps)',
+        subText: '常规推荐 24~28 步',
+        getVal: () => (isV5Medium ? 14 : (Number(d.steps) || 28)),
+        min: 1,
+        max: 50,
+        btnStep: 1,
+        inputStep: 1,
+        precision: 0,
+        disabled: isV5Medium,
+        inputId: 'plan-steps',
+        onCommit: (v) => { d.steps = Math.round(v); },
+      })
     );
     stepGroup.appendChild(
-      buildStepperRow('引导强度 (CFG Scale)', d.scale, 1, 10, 0.5, false, 'plan-scale', (v) => { d.scale = v; })
+      buildStepperRow({
+        labelText: 'Scale',
+        subText: '提示词相关性',
+        getVal: () => (Number.isFinite(Number(d.scale)) ? Number(d.scale) : 5.5),
+        min: 1,
+        max: 20,
+        btnStep: 0.5,
+        inputStep: 0.1,
+        precision: 1,
+        disabled: false,
+        inputId: 'plan-scale',
+        onCommit: (v) => { d.scale = v; },
+      })
     );
     stepGroup.appendChild(
-      buildStepperRow('CFG Rescale', isV5Medium ? 0 : d.cfgRescale, 0, 1, 0.05, isV5Medium, 'plan-rescale', (v) => { d.cfgRescale = v; })
+      buildStepperRow({
+        labelText: 'Rescale',
+        subText: '相关性调整',
+        getVal: () => (isV5Medium ? 0 : (Number.isFinite(Number(d.cfgRescale)) ? Number(d.cfgRescale) : 0)),
+        min: 0,
+        max: 1,
+        btnStep: 0.02,
+        inputStep: 0.01,
+        precision: 2,
+        disabled: isV5Medium,
+        inputId: 'plan-rescale',
+        onCommit: (v) => { d.cfgRescale = v; },
+      })
     );
+
+    // Seed Row (`0 = 每次随机` + optional `随机` reset pill when fixed seed > 0)
+    const curSeed = Number(d.seed) > 0 ? Math.min(4294967295, Math.floor(Number(d.seed))) : 0;
+    const seedRow = makeEl(doc, 'div', 'st-cp-cam-stepperrow');
+    const seedMeta = makeEl(doc, 'div', 'st-cp-cam-stepperrow__meta');
+    seedMeta.appendChild(makeEl(doc, 'span', 'st-cp-cam-stepperrow__label', '种子 (Seed)'));
+    seedMeta.appendChild(makeEl(doc, 'span', 'st-cp-cam-stepperrow__sub', '0 = 每次随机'));
+    seedRow.appendChild(seedMeta);
+
+    const seedCtrl = makeEl(doc, 'div', 'st-cp-cam-seedctrl');
+    if (curSeed > 0) {
+      const randBtn = makeEl(doc, 'button', 'st-cp-cam-seed-randbtn', '随机');
+      randBtn.type = 'button';
+      randBtn.title = '重置为 0（每次出图随机种子）';
+      randBtn.setAttribute('data-cam-action', 'reset-plan-seed');
+      randBtn.addEventListener('click', () => {
+        d.seed = 0;
+        rerender();
+      });
+      seedCtrl.appendChild(randBtn);
+    }
+
+    const seedInp = doc.createElement('input');
+    seedInp.type = 'number';
+    seedInp.inputMode = 'numeric';
+    seedInp.className = 'st-cp-cam-seed-input';
+    seedInp.min = '0';
+    seedInp.max = '4294967295';
+    seedInp.step = '1';
+    seedInp.placeholder = '0';
+    seedInp.value = String(curSeed);
+    seedInp.setAttribute('data-cam-input-id', 'plan-seed');
+    seedInp.addEventListener('input', () => {
+      const raw = String(seedInp.value ?? '').trim();
+      if (raw === '') {
+        d.seed = 0;
+        return;
+      }
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        d.seed = Math.min(4294967295, Math.max(0, Math.floor(parsed)));
+      }
+    });
+    seedInp.addEventListener('change', () => {
+      const raw = String(seedInp.value ?? '').trim();
+      const parsed = raw === '' ? 0 : Number(raw);
+      d.seed = Number.isFinite(parsed)
+        ? Math.min(4294967295, Math.max(0, Math.floor(parsed)))
+        : 0;
+      rerender();
+    });
+    seedCtrl.appendChild(seedInp);
+    seedRow.appendChild(seedCtrl);
+    stepGroup.appendChild(seedRow);
+
     body.appendChild(stepGroup);
 
-    // Native iOS Animated Green Switch for Variety+
+    // Native iOS Animated Green Switch for Variety Boost
     const varRow = makeEl(doc, 'div', 'st-cp-cam-switchrow');
     const varInfo = makeEl(doc, 'div', 'st-cp-cam-switchrow__info');
-    varInfo.appendChild(makeEl(doc, 'div', 'st-cp-cam-switchrow__title', '多样性增强 (Variety+)'));
-    varInfo.appendChild(makeEl(doc, 'div', 'st-cp-cam-switchrow__sub', '开启 skip_cfg_above_sigma，丰富构图细节'));
+    varInfo.appendChild(makeEl(doc, 'div', 'st-cp-cam-switchrow__title', '多样性增强 (Variety Boost)'));
+    varInfo.appendChild(makeEl(doc, 'div', 'st-cp-cam-switchrow__sub', '画面多样性，按尺寸自动计算 skip_cfg_above_sigma'));
     varRow.appendChild(varInfo);
     const varSw = makeEl(doc, 'button', `st-cp-cam-ios-switch${d.varietyBoost ? ' is-on' : ''}`);
     varSw.type = 'button';
@@ -2102,7 +2274,8 @@ export function createCameraSubApp(host = {}) {
     varRow.appendChild(varSw);
     body.appendChild(varRow);
 
-    // Aspect Sizes
+    // Default Aspect Sizes
+    body.appendChild(makeEl(doc, 'div', 'st-cp-cam-sec-label', '默认构图分辨率'));
     const sizeGrid = makeEl(doc, 'div', 'st-cp-cam-grid3');
     const addSizeInput = (labelText, val, idKey, onChange) => {
       const f = makeEl(doc, 'label', 'st-cp-cam-field');
@@ -2154,6 +2327,7 @@ export function createCameraSubApp(host = {}) {
         });
       }
       local.epEditorOpen = false;
+      local.lastSheetScrollTop = 0;
       emit('onUpdateCameraConfig', { naiEndpoints: list });
       notify(`已保存接入点「${cleanName}」`, 'success');
     };
@@ -2161,6 +2335,7 @@ export function createCameraSubApp(host = {}) {
     const mask = makeEl(doc, 'div', 'st-cp-cam-sheet-mask');
     mask.addEventListener('click', () => {
       local.epEditorOpen = false;
+      local.lastSheetScrollTop = 0;
       rerender();
     });
 
@@ -2174,6 +2349,7 @@ export function createCameraSubApp(host = {}) {
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', () => {
       local.epEditorOpen = false;
+      local.lastSheetScrollTop = 0;
       rerender();
     });
     head.appendChild(cancelBtn);
@@ -2238,6 +2414,7 @@ export function createCameraSubApp(host = {}) {
       local.searchQuery = '';
       local.studioFilter = 'all';
       local.lastScrollTop = 0;
+      local.lastSheetScrollTop = 0;
     }
     if (chatKey) local.lastChatKey = chatKey;
 
@@ -2256,6 +2433,8 @@ export function createCameraSubApp(host = {}) {
 
     const prevScroller = container.querySelector?.('.st-cp-cam-scroll');
     if (prevScroller) local.lastScrollTop = prevScroller.scrollTop;
+    const prevSheetBody = container.querySelector?.('.st-cp-cam-sheet__body');
+    if (prevSheetBody) local.lastSheetScrollTop = prevSheetBody.scrollTop;
 
     const cameraConfig = sanitizeCameraConfig(vm?.prefs?.cameraConfig || createDefaultCameraConfig());
     const photosItems = normalizePhotosState(vm?.chatState?.apps?.photos).items;
@@ -2349,6 +2528,13 @@ export function createCameraSubApp(host = {}) {
 
     const epSheet = buildEndpointEditorSheet(doc, cameraConfig);
     if (epSheet) container.appendChild(epSheet);
+
+    if (local.lastSheetScrollTop > 0) {
+      const nextSheetBody = (planSheet || epSheet)?.querySelector?.('.st-cp-cam-sheet__body');
+      if (nextSheetBody) {
+        nextSheetBody.scrollTop = local.lastSheetScrollTop;
+      }
+    }
 
     // 5. Portrait Zoom Lightbox with Explicit Reroll vs Prompt-Rewrite & Photos Jump
     if (local.previewZoom && sanitizeGeneratedImageUrl(local.previewZoom.url)) {
@@ -2448,7 +2634,11 @@ export function createCameraSubApp(host = {}) {
         }
       }
       if (nextInp && typeof nextInp.focus === 'function') {
-        nextInp.focus();
+        try {
+          nextInp.focus({ preventScroll: true });
+        } catch {
+          nextInp.focus();
+        }
         if (selStart !== null && typeof nextInp.setSelectionRange === 'function') {
           try { nextInp.setSelectionRange(selStart, selEnd ?? selStart); } catch { /* ignore */ }
         }

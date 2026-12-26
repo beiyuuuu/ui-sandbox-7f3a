@@ -321,6 +321,7 @@ export function createDefaultImagePlan(overrides = {}) {
     steps: 28,
     scale: 5.5,
     cfgRescale: 0,
+    seed: 0,
     varietyBoost: false,
     squareSize: '1024x1024',
     portraitSize: '832x1216',
@@ -345,8 +346,12 @@ export function sanitizeImagePlan(raw, fallbackIdx = 0, validEndpointIds = null)
   const sampler = VALID_NAI_DIRECT_SAMPLERS.has(raw.sampler) ? raw.sampler : 'k_euler_ancestral';
   const noiseSchedule = VALID_NAI_DIRECT_NOISE_SCHEDULES.has(raw.noiseSchedule) ? raw.noiseSchedule : 'karras';
   const steps = clampIntLocal(raw.steps, 1, 50, 28);
-  const scale = Math.round(clampFloat(raw.scale, 1, 10, 5.5) * 10) / 10;
+  const scale = Math.round(clampFloat(raw.scale, 1, 20, 5.5) * 10) / 10;
   const cfgRescale = Math.round(clampFloat(raw.cfgRescale, 0, 1, 0) * 100) / 100;
+  const rawSeedNum = Number(raw.seed);
+  const seed = Number.isFinite(rawSeedNum) && rawSeedNum > 0
+    ? Math.min(4294967295, Math.floor(rawSeedNum))
+    : 0;
   return {
     id,
     name,
@@ -363,6 +368,7 @@ export function sanitizeImagePlan(raw, fallbackIdx = 0, validEndpointIds = null)
     steps,
     scale,
     cfgRescale,
+    seed,
     varietyBoost: Boolean(raw.varietyBoost),
     squareSize: sanitizeNaiSizeString(raw.squareSize, '1024x1024'),
     portraitSize: sanitizeNaiSizeString(raw.portraitSize, '832x1216'),
@@ -1046,6 +1052,7 @@ export function buildDirectNaiRequestPayload({
   characters = [],
   size = 'square',
   seed = undefined,
+  forceRandomSeed = false,
   baibaiArtistLib = null,
 } = {}) {
   const safePlan = sanitizeImagePlan(plan || createDefaultImagePlan(), 0) || createDefaultImagePlan();
@@ -1121,9 +1128,12 @@ export function buildDirectNaiRequestPayload({
     ? Math.round(58 * Math.sqrt((width * height) / 1011712) * 100) / 100
     : null;
 
-  const effectiveSeed = (seed !== undefined && seed !== null && Number.isFinite(Number(seed)))
+  const planFixedSeed = (!forceRandomSeed && Number(safePlan.seed) > 0)
+    ? Math.floor(Number(safePlan.seed))
+    : 0;
+  const effectiveSeed = (seed !== undefined && seed !== null && Number.isFinite(Number(seed)) && Number(seed) >= 0)
     ? Math.max(0, Math.floor(Number(seed)))
-    : Math.floor(Math.random() * 4294967295);
+    : (planFixedSeed > 0 ? planFixedSeed : Math.floor(Math.random() * 4294967295));
 
   const payload = {
     input: baseCaption,
@@ -1480,6 +1490,7 @@ export async function generateViaDirectNaiPlan({
   characters = [],
   size = 'square',
   seed = undefined,
+  forceRandomSeed = false,
   baibaiArtistLib = null,
   storage = globalThis.localStorage,
   fetchImpl = globalThis.fetch,
@@ -1507,6 +1518,7 @@ export async function generateViaDirectNaiPlan({
     characters,
     size,
     seed,
+    forceRandomSeed,
     baibaiArtistLib,
   });
 
@@ -1622,6 +1634,7 @@ export async function generateImageViaBridge({
   characters = [],
   size = 'square',
   seed = undefined,
+  forceRandomSeed = false,
   cameraConfig = null,
   selectedPlanId = '',
   selectedArtistId = 'follow_plugin',
@@ -1652,6 +1665,7 @@ export async function generateImageViaBridge({
         characters,
         size,
         seed,
+        forceRandomSeed,
         baibaiArtistLib,
         storage,
         fetchImpl,

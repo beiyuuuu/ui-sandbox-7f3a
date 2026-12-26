@@ -3,7 +3,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "beiyuuuu",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "loading_order": 100,
   "auto_update": false,
   "hooks": {

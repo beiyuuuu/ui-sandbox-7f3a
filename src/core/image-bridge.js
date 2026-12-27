@@ -4738,7 +4738,53 @@ export function collectReferencedImageUrls(chatState) {
     }
   }
 
+  // 9. AI Assistant thread messages images
+  for (const t of (Array.isArray(apps.ai?.threads) ? apps.ai.threads : [])) {
+    if (!t || !Array.isArray(t.messages)) continue;
+    for (const m of t.messages) {
+      if (!m) continue;
+      if (Array.isArray(m.images)) {
+        m.images.forEach((u, idx) => mark(u, `AI助手:${t.title || t.id}/${m.id}#${idx}`));
+      } else if (m.imageUrl) {
+        mark(m.imageUrl, `AI助手:${t.title || t.id}/${m.id}`);
+      }
+    }
+  }
+
   return { urlSet, usageMap };
+}
+
+const CHAT_UPLOAD_DISK_PATH_RE = /^user\/images\/st_cyber_phone\/cp_(?:im|ai)_usr_[A-Za-z0-9_.-]+$/;
+
+export function extractChatUploadDiskPath(rawUrl) {
+  const dp = normalizeDiskImagePath(rawUrl);
+  return dp && CHAT_UPLOAD_DISK_PATH_RE.test(dp) ? dp : '';
+}
+
+/**
+ * Finds `/user/images/st_cyber_phone/cp_(?:im|ai)_usr_*` disk files present in `prevChatState`
+ * that are no longer referenced anywhere in `nextChatState` (across all apps, avatars, and Photos).
+ */
+export function diffOrphanedChatUploadDiskPaths(prevChatState, nextChatState = null) {
+  const prevRefs = collectReferencedImageUrls(prevChatState).urlSet;
+  if (prevRefs.size === 0) return [];
+  const nextRefs = nextChatState ? collectReferencedImageUrls(nextChatState).urlSet : new Set();
+  const nextPhotoDiskPaths = new Set();
+  const nextPhotoItems = Array.isArray(nextChatState?.apps?.photos?.items) ? nextChatState.apps.photos.items : [];
+  for (const item of nextPhotoItems) {
+    if (!item) continue;
+    const dp = normalizeDiskImagePath(item.diskPath || item.url);
+    if (dp) nextPhotoDiskPaths.add(dp);
+  }
+  const orphans = [];
+  for (const prevUrl of prevRefs) {
+    const dp = extractChatUploadDiskPath(prevUrl);
+    if (!dp) continue;
+    if (!nextRefs.has(prevUrl) && !nextRefs.has(`/${dp}`) && !nextPhotoDiskPaths.has(dp)) {
+      if (!orphans.includes(dp)) orphans.push(dp);
+    }
+  }
+  return orphans;
 }
 
 /**

@@ -1686,6 +1686,9 @@ function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInf
     const firstUserIdx = list.findIndex((m) => m?.role === 'user');
     if (firstUserIdx >= 0) {
       list[firstUserIdx].content = `${autoCrossApp}\n\n${list[firstUserIdx].content}`;
+      if (typeof list[firstUserIdx].fallbackContent === 'string' && list[firstUserIdx].fallbackContent) {
+        list[firstUserIdx].fallbackContent = `${autoCrossApp}\n\n${list[firstUserIdx].fallbackContent}`;
+      }
     } else {
       list.push({ role: 'user', content: autoCrossApp });
     }
@@ -1698,6 +1701,31 @@ function injectAutoMemoryAndHistoryIntoBase(basePrompts, memorySnapshot, slotInf
   return list;
 }
 
+function normalizePromptImageField(rawImage) {
+  const rawList = Array.isArray(rawImage) ? rawImage : (rawImage ? [rawImage] : []);
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+      continue;
+    }
+    if (
+      /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+      || /^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)
+      || /^https?:\/\/[^\s"'<>`()\\]+$/i.test(trimmed)
+    ) {
+      seen.add(trimmed);
+      out.push(trimmed);
+      if (out.length >= 4) break;
+    }
+  }
+  return out;
+}
+
 export function applyOnlinePresetToOrderedPrompts(
   orderedPrompts,
   presetsState,
@@ -1705,10 +1733,16 @@ export function applyOnlinePresetToOrderedPrompts(
   { charName = '', userName = '', memorySnapshot = null } = {}
 ) {
   const rawBasePrompts = Array.isArray(orderedPrompts)
-    ? orderedPrompts.filter((m) => isPlainObject(m) && typeof m.content === 'string').map((m) => ({
-        role: sanitizeRole(m.role),
-        content: m.content,
-      }))
+    ? orderedPrompts.filter((m) => isPlainObject(m) && typeof m.content === 'string').map((m) => {
+        const imgs = normalizePromptImageField(m.image);
+        const hasFallback = typeof m.fallbackContent === 'string' && m.fallbackContent.trim().length > 0;
+        return {
+          role: sanitizeRole(m.role),
+          content: m.content,
+          ...(imgs.length > 0 ? { image: imgs } : {}),
+          ...(imgs.length > 0 && hasFallback ? { fallbackContent: m.fallbackContent } : {}),
+        };
+      })
     : [];
 
   const slotRecorder = createSlotStatsRecorder();

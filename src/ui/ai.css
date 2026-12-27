@@ -611,6 +611,96 @@
   align-items: flex-end;
 }
 
+#st-cyber-phone-root .st-cp-ai-msg-images {
+  max-width: 84%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+#st-cyber-phone-root .st-cp-ai-msg-img-card {
+  width: 156px;
+  max-width: 100%;
+  max-height: 196px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-user-bubble);
+}
+
+#st-cyber-phone-root .st-cp-ai-msg-images.is-multi .st-cp-ai-msg-img-card {
+  width: 108px;
+  height: 108px;
+}
+
+#st-cyber-phone-root .st-cp-ai-msg-img {
+  width: 100%;
+  height: 100%;
+  max-height: 196px;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-ai-compose-images {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 4px 0;
+  scrollbar-width: none;
+}
+
+#st-cyber-phone-root .st-cp-ai-compose-images::-webkit-scrollbar {
+  display: none;
+}
+
+#st-cyber-phone-root .st-cp-ai-compose-img-item {
+  position: relative;
+  flex: 0 0 auto;
+  width: 54px;
+  height: 54px;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-elevated);
+}
+
+#st-cyber-phone-root .st-cp-ai-compose-img-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-compose-img-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-img-trigger-btn.is-on {
+  background: var(--ai-accent-soft);
+  border-color: var(--ai-accent-border);
+  color: var(--ai-accent);
+  font-weight: 640;
+}
+
 #st-cyber-phone-root .st-cp-ai-user-bubble {
   max-width: 84%;
   padding: 9.5px 13.5px;
@@ -1153,7 +1243,8 @@
 }
 
 #st-cyber-phone-root .st-cp-ai .st-cp-ai-ctx-chip,
-#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn {
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-skill-trigger-btn,
+#st-cyber-phone-root .st-cp-ai .st-cp-ai-img-trigger-btn {
   height: 27px;
   padding: 0 10px;
   border: 1px solid var(--ai-border);

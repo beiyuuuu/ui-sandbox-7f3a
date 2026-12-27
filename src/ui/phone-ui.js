@@ -7485,6 +7485,7 @@ export function createCyberPhoneUI(callbacks) {
         return {
           text,
           ...(imageUrl ? { imageUrl } : {}),
+          ...(part.hasUserCaption !== undefined ? { hasUserCaption: Boolean(part.hasUserCaption) } : {}),
           ...(quote ? { quote } : {}),
         };
       }
@@ -7573,27 +7574,84 @@ export function createCyberPhoneUI(callbacks) {
         img.onerror = () => reject(new Error('图片解码失败'));
         img.onload = () => {
           try {
-            const maxSide = 320;
-            const w = img.naturalWidth || img.width || 320;
-            const hgt = img.naturalHeight || img.height || 240;
+            const maxSide = 960;
+            const maxEncodedLen = 420000;
+            const w = Math.max(1, img.naturalWidth || img.width || maxSide);
+            const hgt = Math.max(1, img.naturalHeight || img.height || maxSide);
             const scale = Math.min(1, maxSide / Math.max(1, w, hgt));
             const cw = Math.max(1, Math.round(w * scale));
             const ch = Math.max(1, Math.round(hgt * scale));
             const canvas = doc.createElement('canvas');
             canvas.width = cw;
             canvas.height = ch;
-            const ctx = canvas.getContext('2d');
+            const ctx = canvas.getContext && canvas.getContext('2d');
             if (!ctx) {
               const clean = sanitizeIMessageImageUrl(rawDataUrl);
               if (clean) resolve(clean);
               else reject(new Error('当前浏览器不支持压缩图片'));
               return;
             }
-            ctx.fillStyle = '#111216';
-            ctx.fillRect(0, 0, cw, ch);
-            ctx.drawImage(img, 0, 0, cw, ch);
-            let out = canvas.toDataURL('image/jpeg', 0.78);
-            if (out.length > 64000) out = canvas.toDataURL('image/jpeg', 0.56);
+
+            const drawHighQuality = (destCtx) => {
+              destCtx.imageSmoothingEnabled = true;
+              destCtx.imageSmoothingQuality = 'high';
+              if (Math.max(w, hgt) <= Math.max(cw, ch) * 1.75) {
+                destCtx.drawImage(img, 0, 0, cw, ch);
+                return;
+              }
+              let curW = Math.max(cw, Math.round(w * 0.5));
+              let curH = Math.max(ch, Math.round(hgt * 0.5));
+              let stepCanvas = doc.createElement('canvas');
+              stepCanvas.width = curW;
+              stepCanvas.height = curH;
+              let stepCtx = stepCanvas.getContext && stepCanvas.getContext('2d');
+              if (!stepCtx) {
+                destCtx.drawImage(img, 0, 0, cw, ch);
+                return;
+              }
+              stepCtx.imageSmoothingEnabled = true;
+              stepCtx.imageSmoothingQuality = 'high';
+              stepCtx.drawImage(img, 0, 0, curW, curH);
+              while (Math.max(curW, curH) > Math.max(cw, ch) * 1.75) {
+                const nextW = Math.max(cw, Math.round(curW * 0.5));
+                const nextH = Math.max(ch, Math.round(curH * 0.5));
+                const nextCanvas = doc.createElement('canvas');
+                nextCanvas.width = nextW;
+                nextCanvas.height = nextH;
+                const nextCtx = nextCanvas.getContext && nextCanvas.getContext('2d');
+                if (!nextCtx) break;
+                nextCtx.imageSmoothingEnabled = true;
+                nextCtx.imageSmoothingQuality = 'high';
+                nextCtx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+                stepCanvas = nextCanvas;
+                stepCtx = nextCtx;
+                curW = nextW;
+                curH = nextH;
+              }
+              destCtx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, cw, ch);
+            };
+
+            let out = '';
+            try {
+              ctx.clearRect(0, 0, cw, ch);
+              drawHighQuality(ctx);
+              for (const q of [0.86, 0.78, 0.68]) {
+                const webp = canvas.toDataURL('image/webp', q);
+                if (typeof webp === 'string' && webp.startsWith('data:image/webp') && webp.length <= maxEncodedLen) {
+                  out = webp;
+                  break;
+                }
+              }
+            } catch (_) { /* fallback to jpeg */ }
+            if (!out) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, cw, ch);
+              drawHighQuality(ctx);
+              for (const q of [0.86, 0.76, 0.64]) {
+                out = canvas.toDataURL('image/jpeg', q);
+                if (out.length <= maxEncodedLen) break;
+              }
+            }
             const clean = sanitizeIMessageImageUrl(out);
             if (!clean) reject(new Error('压缩后图片仍超出大小限制'));
             else resolve(clean);
@@ -7792,10 +7850,22 @@ export function createCyberPhoneUI(callbacks) {
   function collectIMessageParts(contactName) {
     const d = getImDraft(contactName);
     const parts = d.parts.map(normalizeImDraftPart).filter(Boolean);
-    const cur = str(d.text).trim();
-    const activeQuote = d.replyQuote && typeof normalizeIMessageQuote === 'function'
+    const pendingImgUrl = sanitizeIMessageImageUrl(d.photoUrl || d.photoUrlInput);
+    const pendingCap = str(d.photoCaption).trim();
+    let activeQuote = d.replyQuote && typeof normalizeIMessageQuote === 'function'
       ? normalizeIMessageQuote(d.replyQuote)
       : null;
+    if (pendingImgUrl || (d.photoOpen && d.attachTab === 'photo' && pendingCap)) {
+      const finalCap = pendingCap || '分享了一张照片';
+      parts.push({
+        text: `[图片：${finalCap}]`,
+        ...(pendingImgUrl ? { imageUrl: pendingImgUrl } : {}),
+        hasUserCaption: Boolean(pendingCap),
+        ...(activeQuote ? { quote: activeQuote } : {}),
+      });
+      activeQuote = null;
+    }
+    const cur = str(d.text).trim();
     if (cur) {
       parts.push(activeQuote ? { text: cur, quote: activeQuote } : cur);
     } else if (activeQuote && parts.length > 0) {
@@ -7821,11 +7891,21 @@ export function createCyberPhoneUI(callbacks) {
     const snapText = draft.text;
     const snapParts = draft.parts.slice();
     const snapQuote = draft.replyQuote ? { ...draft.replyQuote } : null;
+    const snapPhoto = {
+      photoOpen: draft.photoOpen,
+      photoCaption: draft.photoCaption,
+      photoUrl: draft.photoUrl,
+      photoUrlInput: draft.photoUrlInput,
+    };
     const prevContact = vm.imessage.contacts.find((c) => c.name === contactName);
     const prevMsgCount = prevContact && Array.isArray(prevContact.messages) ? prevContact.messages.length : 0;
     draft.text = '';
     draft.parts = [];
     draft.replyQuote = null;
+    draft.photoCaption = '';
+    draft.photoUrl = '';
+    draft.photoUrlInput = '';
+    draft.photoOpen = false;
     const reqChatEpoch = ui.chatEpoch;
     ui.pending.imessage = true;
     ui.imAutoScroll = true;
@@ -7842,10 +7922,14 @@ export function createCyberPhoneUI(callbacks) {
       if (ui.chatEpoch !== reqChatEpoch) return;
       const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
       const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
-      if (afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
+      if (afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0 && !draft.photoUrl) {
         draft.text = snapText;
         draft.parts = snapParts;
         draft.replyQuote = snapQuote;
+        draft.photoOpen = snapPhoto.photoOpen;
+        draft.photoCaption = snapPhoto.photoCaption;
+        draft.photoUrl = snapPhoto.photoUrl;
+        draft.photoUrlInput = snapPhoto.photoUrlInput;
       }
       notifyIsland(errText(err, '消息没发出去，稍后再试'), 'error');
     } finally {
@@ -7862,11 +7946,23 @@ export function createCyberPhoneUI(callbacks) {
     const draft = getImDraft(contactName);
     const snapText = draft.text;
     const snapParts = draft.parts.slice();
+    const snapQuote = draft.replyQuote ? { ...draft.replyQuote } : null;
+    const snapPhoto = {
+      photoOpen: draft.photoOpen,
+      photoCaption: draft.photoCaption,
+      photoUrl: draft.photoUrl,
+      photoUrlInput: draft.photoUrlInput,
+    };
     const prevContact = vm.imessage.contacts.find((c) => c.name === contactName);
     const prevMsgCount = prevContact && Array.isArray(prevContact.messages) ? prevContact.messages.length : 0;
     if (parts.length) {
       draft.text = '';
       draft.parts = [];
+      draft.replyQuote = null;
+      draft.photoCaption = '';
+      draft.photoUrl = '';
+      draft.photoUrlInput = '';
+      draft.photoOpen = false;
     }
     const reqChatEpoch = ui.chatEpoch;
     ui.pending.imessage = true;
@@ -7884,9 +7980,14 @@ export function createCyberPhoneUI(callbacks) {
       if (ui.chatEpoch !== reqChatEpoch) return;
       const afterContact = vm.imessage.contacts.find((c) => c.name === contactName);
       const afterMsgCount = afterContact && Array.isArray(afterContact.messages) ? afterContact.messages.length : 0;
-      if (parts.length && afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0) {
+      if (parts.length && afterMsgCount <= prevMsgCount && !draft.text && draft.parts.length === 0 && !draft.photoUrl) {
         draft.text = snapText;
         draft.parts = snapParts;
+        draft.replyQuote = snapQuote;
+        draft.photoOpen = snapPhoto.photoOpen;
+        draft.photoCaption = snapPhoto.photoCaption;
+        draft.photoUrl = snapPhoto.photoUrl;
+        draft.photoUrlInput = snapPhoto.photoUrlInput;
       }
       notifyIsland(errText(err, 'FaceTime 没发出去，稍后再试'), 'error');
     } finally {
@@ -9895,9 +9996,13 @@ export function createCyberPhoneUI(callbacks) {
       value: draft.text,
       disabled: ui.pending.imessage ? true : null,
     });
+    const hasPendingPhoto = Boolean(
+      sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput)
+      || (draft.photoOpen && draft.attachTab === 'photo' && str(draft.photoCaption).trim())
+    );
     const sendBtn = h('button', {
       type: 'button',
-      class: `st-cp-imapp-action-btn${draft.text.trim() || draft.parts.length ? ' send' : ''}`,
+      class: `st-cp-imapp-action-btn${draft.text.trim() || draft.parts.length || hasPendingPhoto ? ' send' : ''}`,
       'aria-label': '发送信息',
       'data-cp-focus': 'im-send',
       disabled: busy ? true : null,
@@ -9914,13 +10019,80 @@ export function createCyberPhoneUI(callbacks) {
         inputEl.style.height = `${Math.max(28, sh)}px`;
         inputEl.style.overflowY = 'hidden';
       }
-      sendBtn.classList.toggle('send', !!(inputEl.value.trim() || draft.parts.length));
+      const pendingImgNow = Boolean(
+        sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput)
+        || (draft.photoOpen && draft.attachTab === 'photo' && str(draft.photoCaption).trim())
+      );
+      sendBtn.classList.toggle('send', !!(inputEl.value.trim() || draft.parts.length || pendingImgNow));
+    };
+
+    const countStagedAndPendingImImages = () => {
+      let n = draft.parts.filter((p) => isObj(p) && Boolean(sanitizeIMessageImageUrl(p.imageUrl))).length;
+      if (sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput)) n += 1;
+      return n;
+    };
+
+    const handleImPasteImage = async (e) => {
+      const items = e?.clipboardData?.items;
+      if (!items) return;
+      const imageFiles = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it && typeof it.type === 'string' && it.type.startsWith('image/') && typeof it.getAsFile === 'function') {
+          const f = it.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length === 0) return;
+      e.preventDefault();
+      if (draft.pastingImage) return;
+      const remain = 4 - countStagedAndPendingImImages();
+      if (remain <= 0) {
+        notifyIsland('单次最多连发 4 张图片', 'info');
+        return;
+      }
+      const picked = imageFiles.slice(0, remain);
+      const pasteEpoch = ui.chatEpoch;
+      draft.pastingImage = true;
+      try {
+        let added = 0;
+        for (const imgFile of picked) {
+          const dataUrl = await compressImageFileToDataUrl(imgFile);
+          if (ui.chatEpoch !== pasteEpoch) return;
+          if (countStagedAndPendingImImages() >= 4) break;
+          // Auto-stage any previously pasted/selected pending photo so consecutive Ctrl+V never overwrites it
+          if (sanitizeIMessageImageUrl(draft.photoUrl || draft.photoUrlInput)) {
+            stagePhotoPart();
+          }
+          draft.photoOpen = true;
+          draft.attachTab = 'photo';
+          draft.photoUrl = dataUrl;
+          draft.photoUrlInput = '';
+          added += 1;
+        }
+        if (added > 0) {
+          const totalNow = countStagedAndPendingImImages();
+          notifyIsland(
+            totalNow > 1
+              ? `已粘贴第 ${totalNow} 张图片（单次最多 4 张 · 对方可直接看图）`
+              : '已粘贴图片（对方可直接看图）',
+            'success'
+          );
+          paint(true);
+        }
+      } catch (err) {
+        if (ui.chatEpoch !== pasteEpoch) return;
+        notifyIsland(errText(err, '粘贴图片读取失败'), 'error');
+      } finally {
+        draft.pastingImage = false;
+      }
     };
 
     inputEl.addEventListener('input', () => {
       draft.text = inputEl.value;
       syncInputHeight();
     });
+    inputEl.addEventListener('paste', handleImPasteImage);
     inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && draft.replyQuote) {
         e.preventDefault();
@@ -9983,7 +10155,11 @@ export function createCyberPhoneUI(callbacks) {
       const q = draft.replyQuote ? { ...draft.replyQuote } : null;
       draft.parts.push(
         cleanUrl || q
-          ? { text: formatted, ...(cleanUrl ? { imageUrl: cleanUrl } : {}), ...(q ? { quote: q } : {}) }
+          ? {
+              text: formatted,
+              ...(cleanUrl ? { imageUrl: cleanUrl, hasUserCaption: Boolean(cap) } : {}),
+              ...(q ? { quote: q } : {}),
+            }
           : formatted
       );
       if (q) draft.replyQuote = null;
@@ -10059,12 +10235,16 @@ export function createCyberPhoneUI(callbacks) {
           class: 'st-cp-input',
           type: 'text',
           maxlength: '140',
-          placeholder: '画面描述，如：深夜桌边的半杯冰美式',
+          placeholder: '画面说明（选填 · 已传真图时对方可直接看图）',
           'aria-label': '照片画面描述',
           'data-cp-focus': 'im-photo-caption',
           value: str(draft.photoCaption),
         });
-        capInput.addEventListener('input', () => { draft.photoCaption = capInput.value; });
+        capInput.addEventListener('input', () => {
+          draft.photoCaption = capInput.value;
+          syncInputHeight();
+        });
+        capInput.addEventListener('paste', handleImPasteImage);
         capInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' && !e.isComposing && !composing) {
             e.preventDefault();
@@ -10129,7 +10309,7 @@ export function createCyberPhoneUI(callbacks) {
           activePreviewUrl
             ? h('div', { class: 'st-cp-imapp-photo-preview' },
               h('img', { class: 'st-cp-imapp-photo-preview__img', src: activePreviewUrl, alt: '已选照片缩略图' }),
-              h('span', { class: 'st-cp-imapp-photo-preview__meta', text: activePreviewUrl.startsWith('data:image/') ? '已附本地压缩照片（≤320px）' : activePreviewUrl }),
+              h('span', { class: 'st-cp-imapp-photo-preview__meta', text: activePreviewUrl.startsWith('data:image/') ? '已附高清图片（≤960px · AI 可直接识图）' : activePreviewUrl }),
               h('button', {
                 type: 'button',
                 class: 'st-cp-chip st-cp-chip--danger',

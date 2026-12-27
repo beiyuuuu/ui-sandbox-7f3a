@@ -20,6 +20,8 @@ import {
   createFreshAiState,
   normalizeAiState,
   createDefaultAiMockData,
+  MAX_AI_IMAGES_PER_MESSAGE,
+  sanitizeAiImageUrl,
 } from '../core/ai-protocol.js';
 import { NATIVE_APP_ICONS } from './app-icons.js';
 
@@ -106,6 +108,14 @@ const ICON_SPECS = Object.freeze({
     nodes: [
       ['path', { d: 'M20 11.5A8 8 0 1 1 17.7 6', fill: 'none' }],
       ['path', { d: 'M20.5 3.5V9h-5.5', fill: 'none' }],
+    ],
+  },
+  photo: {
+    viewBox: '0 0 24 24',
+    nodes: [
+      ['rect', { x: '3.5', y: '4.5', width: '17', height: '15', rx: '2.5', fill: 'none' }],
+      ['circle', { cx: '9', cy: '10', r: '1.6', fill: 'none' }],
+      ['path', { d: 'm20.5 15.2-4.4-4.2-5.6 5.5-2.3-2.1-4.7 4.4', fill: 'none' }],
     ],
   },
   paperclip: {
@@ -496,6 +506,8 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
   const local = {
     draft: '',
     attachedQuote: null,
+    attachedImages: [],
+    uploadingImage: false,
     includeContext: true,
     activeSkillId: '',
     skillMenuOpen: false,
@@ -567,9 +579,175 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (lastVm) render(lastVm, lastCallbacks);
   }
 
+  function compressAiImageFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) {
+        reject(new Error('未选择图片文件'));
+        return;
+      }
+      const doc = resolveDoc();
+      const win = resolveWin();
+      const ReaderCtor = win?.FileReader || globalThis.FileReader;
+      if (typeof ReaderCtor !== 'function') {
+        reject(new Error('当前环境不支持读取本地图片'));
+        return;
+      }
+      const reader = new ReaderCtor();
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        const ImageCtor = win?.Image || globalThis.Image;
+        if (typeof ImageCtor !== 'function' || !doc || typeof doc.createElement !== 'function') {
+          const clean = sanitizeAiImageUrl(rawDataUrl);
+          if (clean) resolve(clean);
+          else reject(new Error('图片体积过大，请换一张小一点的图'));
+          return;
+        }
+        const img = new ImageCtor();
+        img.onerror = () => reject(new Error('图片解码失败'));
+        img.onload = () => {
+          try {
+            const maxSide = 1024;
+            const maxEncodedLen = 520000;
+            const w = Math.max(1, img.naturalWidth || img.width || maxSide);
+            const hgt = Math.max(1, img.naturalHeight || img.height || maxSide);
+            const scale = Math.min(1, maxSide / Math.max(1, w, hgt));
+            const cw = Math.max(1, Math.round(w * scale));
+            const ch = Math.max(1, Math.round(hgt * scale));
+            const canvas = doc.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext && canvas.getContext('2d');
+            if (!ctx) {
+              const clean = sanitizeAiImageUrl(rawDataUrl);
+              if (clean) resolve(clean);
+              else reject(new Error('当前浏览器无法处理图片画布'));
+              return;
+            }
+
+            const drawHighQuality = (destCtx) => {
+              destCtx.imageSmoothingEnabled = true;
+              destCtx.imageSmoothingQuality = 'high';
+              if (Math.max(w, hgt) <= Math.max(cw, ch) * 1.75) {
+                destCtx.drawImage(img, 0, 0, cw, ch);
+                return;
+              }
+              let curW = Math.max(cw, Math.round(w * 0.5));
+              let curH = Math.max(ch, Math.round(hgt * 0.5));
+              let stepCanvas = doc.createElement('canvas');
+              stepCanvas.width = curW;
+              stepCanvas.height = curH;
+              let stepCtx = stepCanvas.getContext && stepCanvas.getContext('2d');
+              if (!stepCtx) {
+                destCtx.drawImage(img, 0, 0, cw, ch);
+                return;
+              }
+              stepCtx.imageSmoothingEnabled = true;
+              stepCtx.imageSmoothingQuality = 'high';
+              stepCtx.drawImage(img, 0, 0, curW, curH);
+              while (Math.max(curW, curH) > Math.max(cw, ch) * 1.75) {
+                const nextW = Math.max(cw, Math.round(curW * 0.5));
+                const nextH = Math.max(ch, Math.round(curH * 0.5));
+                const nextCanvas = doc.createElement('canvas');
+                nextCanvas.width = nextW;
+                nextCanvas.height = nextH;
+                const nextCtx = nextCanvas.getContext && nextCanvas.getContext('2d');
+                if (!nextCtx) break;
+                nextCtx.imageSmoothingEnabled = true;
+                nextCtx.imageSmoothingQuality = 'high';
+                nextCtx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+                stepCanvas = nextCanvas;
+                stepCtx = nextCtx;
+                curW = nextW;
+                curH = nextH;
+              }
+              destCtx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, cw, ch);
+            };
+
+            let out = '';
+            try {
+              ctx.clearRect(0, 0, cw, ch);
+              drawHighQuality(ctx);
+              for (const q of [0.88, 0.78, 0.68]) {
+                const webp = canvas.toDataURL('image/webp', q);
+                if (typeof webp === 'string' && webp.startsWith('data:image/webp') && webp.length <= maxEncodedLen) {
+                  out = webp;
+                  break;
+                }
+              }
+            } catch { /* fallback to jpeg */ }
+            if (!out) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, cw, ch);
+              drawHighQuality(ctx);
+              for (const q of [0.88, 0.76, 0.64]) {
+                out = canvas.toDataURL('image/jpeg', q);
+                if (out.length <= maxEncodedLen) break;
+              }
+            }
+            const clean = sanitizeAiImageUrl(out);
+            if (clean) resolve(clean);
+            else reject(new Error('压缩后图片仍超出大小限制'));
+          } catch (err) {
+            const clean = sanitizeAiImageUrl(rawDataUrl);
+            if (clean) resolve(clean);
+            else reject(err);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function attachAiImageFiles(rawFiles, sourceLabel = '添加') {
+    const files = Array.from(rawFiles || []).filter(Boolean);
+    if (files.length === 0 || local.uploadingImage) return;
+    const remain = MAX_AI_IMAGES_PER_MESSAGE - local.attachedImages.length;
+    if (remain <= 0) {
+      toast(`单条最多附带 ${MAX_AI_IMAGES_PER_MESSAGE} 张图片`, 'info');
+      return;
+    }
+    const picked = files.slice(0, remain);
+    if (files.length > remain) {
+      toast(`单条最多附带 ${MAX_AI_IMAGES_PER_MESSAGE} 张图片，已选取前 ${remain} 张`, 'info');
+    }
+    const reqResetEpoch = resetEpoch;
+    local.uploadingImage = true;
+    rerenderSelf();
+    try {
+      let added = 0;
+      for (const f of picked) {
+        const dataUrl = await compressAiImageFile(f);
+        if (resetEpoch !== reqResetEpoch) return;
+        if (dataUrl && !local.attachedImages.includes(dataUrl)) {
+          local.attachedImages.push(dataUrl);
+          added += 1;
+        }
+      }
+      if (added > 0 && resetEpoch === reqResetEpoch) {
+        toast(`已${sourceLabel} ${added} 张图片（AI 可直接识图）`, 'success');
+      }
+    } catch (err) {
+      if (resetEpoch === reqResetEpoch) {
+        toast(err instanceof Error ? err.message : '读取图片失败', 'error');
+      }
+    } finally {
+      if (resetEpoch === reqResetEpoch) {
+        local.uploadingImage = false;
+        rerenderSelf();
+      }
+    }
+  }
+
+  let resetEpoch = 0;
+
   function resetState() {
+    resetEpoch += 1;
     local.draft = '';
     local.attachedQuote = null;
+    local.attachedImages = [];
+    local.uploadingImage = false;
     local.includeContext = true;
     local.activeSkillId = '';
     local.skillMenuOpen = false;
@@ -799,17 +977,20 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const blocks = [];
     for (const m of msgs) {
       const raw = str(m && m.content).trim();
-      if (!raw) continue;
+      const imgCount = Array.isArray(m?.images) ? m.images.length : 0;
+      if (!raw && imgCount === 0) continue;
       if (m.role === 'user') {
-        const parsed = splitLeadingForwardedQuote(raw);
+        const imgTag = imgCount > 0 ? `[附图 ×${imgCount}] ` : '';
+        const cleanRaw = raw === '[发送了图片]' ? '' : raw;
+        const parsed = splitLeadingForwardedQuote(cleanRaw);
         if (parsed.quote) {
           const qLine = parsed.quote.body
             ? `「${parsed.quote.header}：${parsed.quote.body}」`
             : `「${parsed.quote.header}」`;
           const rest = parsed.restText.trim();
-          blocks.push(`${speakerUser}：${rest ? `${qLine} ${rest}` : qLine}`);
+          blocks.push(`${speakerUser}：${imgTag}${rest ? `${qLine} ${rest}` : qLine}`);
         } else {
-          blocks.push(`${speakerUser}：${raw}`);
+          blocks.push(`${speakerUser}：${imgTag}${cleanRaw}`.trim());
         }
       } else {
         blocks.push(`${brandLabel}：${raw}`);
@@ -1026,20 +1207,41 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (msg.role === 'user') {
         const row = makeEl(doc, 'article', 'st-cp-ai-msg st-cp-ai-msg--user');
         row.dataset.msgId = msg.id;
-        const parsed = splitLeadingForwardedQuote(msg.content);
-        if (parsed.quote) {
-          const quoteCard = makeEl(doc, 'div', 'st-cp-ai-msg-quote-card');
-          quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-badge', parsed.quote.header));
-          if (parsed.quote.body) {
-            quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-body', parsed.quote.body));
+        const msgImages = Array.isArray(msg.images) ? msg.images.map(sanitizeAiImageUrl).filter(Boolean) : [];
+        if (msgImages.length > 0) {
+          const imgGrid = makeEl(
+            doc,
+            'div',
+            `st-cp-ai-msg-images${msgImages.length > 1 ? ' is-multi' : ''}`
+          );
+          msgImages.forEach((imgSrc, imgIdx) => {
+            const imgWrap = makeEl(doc, 'div', 'st-cp-ai-msg-img-card');
+            const imgEl = makeEl(doc, 'img', 'st-cp-ai-msg-img');
+            imgEl.setAttribute('src', imgSrc);
+            imgEl.setAttribute('alt', `附图 ${imgIdx + 1}`);
+            imgEl.setAttribute('loading', 'lazy');
+            imgWrap.appendChild(imgEl);
+            imgGrid.appendChild(imgWrap);
+          });
+          row.appendChild(imgGrid);
+        }
+        const displayContent = (msgImages.length > 0 && msg.content === '[发送了图片]') ? '' : msg.content;
+        if (displayContent) {
+          const parsed = splitLeadingForwardedQuote(displayContent);
+          if (parsed.quote) {
+            const quoteCard = makeEl(doc, 'div', 'st-cp-ai-msg-quote-card');
+            quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-badge', parsed.quote.header));
+            if (parsed.quote.body) {
+              quoteCard.appendChild(makeEl(doc, 'div', 'st-cp-ai-msg-quote-body', parsed.quote.body));
+            }
+            row.appendChild(quoteCard);
+            const cleanRest = parsed.restText.trim();
+            if (cleanRest) {
+              row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', cleanRest));
+            }
+          } else {
+            row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', displayContent));
           }
-          row.appendChild(quoteCard);
-          const cleanRest = parsed.restText.trim();
-          if (cleanRest) {
-            row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', cleanRest));
-          }
-        } else {
-          row.appendChild(makeEl(doc, 'div', 'st-cp-ai-user-bubble', msg.content));
         }
         stream.appendChild(row);
         return;
@@ -1167,6 +1369,30 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     const form = makeEl(doc, 'form', 'st-cp-ai-composer-box');
 
+    if (local.attachedImages.length > 0) {
+      const strip = makeEl(doc, 'div', 'st-cp-ai-compose-images');
+      local.attachedImages.forEach((imgUrl, idx) => {
+        const thumbCard = makeEl(doc, 'div', 'st-cp-ai-compose-img-item');
+        const thumbImg = makeEl(doc, 'img', 'st-cp-ai-compose-img-thumb');
+        thumbImg.setAttribute('src', imgUrl);
+        thumbImg.setAttribute('alt', `待发送图片 ${idx + 1}`);
+        thumbCard.appendChild(thumbImg);
+
+        const rmBtn = makeEl(doc, 'button', 'st-cp-ai-compose-img-remove', '×');
+        rmBtn.type = 'button';
+        rmBtn.setAttribute('aria-label', `移除图片 ${idx + 1}`);
+        rmBtn.setAttribute('data-ai-action', `remove-image-${idx}`);
+        rmBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          local.attachedImages.splice(idx, 1);
+          rerenderSelf();
+        });
+        thumbCard.appendChild(rmBtn);
+        strip.appendChild(thumbCard);
+      });
+      form.appendChild(strip);
+    }
+
     if (local.attachedQuote) {
       const q = local.attachedQuote;
       const quoteCard = makeEl(doc, 'div', 'st-cp-ai-compose-quote');
@@ -1230,6 +1456,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const hasSendableContent = () =>
       Boolean(activeSkill) ||
       Boolean(local.attachedQuote) ||
+      local.attachedImages.length > 0 ||
       Boolean(String(local.draft || textarea.value || '').trim());
 
     const MAX_COMPOSER_HEIGHT = 96;
@@ -1285,6 +1512,54 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     skillTriggerBtn.title = '选择结构化输出技能（也可以在输入框键入 @ 唤起）';
     skillTriggerBtn.appendChild(makeEl(doc, 'span', '', '@ 技能'));
     toolsLeft.appendChild(skillTriggerBtn);
+
+    const imgFileInput = doc.createElement('input');
+    imgFileInput.type = 'file';
+    imgFileInput.setAttribute('type', 'file');
+    imgFileInput.accept = 'image/*';
+    imgFileInput.setAttribute('accept', 'image/*');
+    imgFileInput.multiple = true;
+    imgFileInput.setAttribute('multiple', 'multiple');
+    imgFileInput.className = 'st-cp-sr-only';
+    imgFileInput.tabIndex = -1;
+    imgFileInput.setAttribute('data-ai-input', 'pick-image');
+    imgFileInput.addEventListener('change', () => {
+      const chosen = Array.from(imgFileInput.files || []);
+      imgFileInput.value = '';
+      if (chosen.length > 0) {
+        void attachAiImageFiles(chosen, '添加');
+      }
+    });
+    toolsLeft.appendChild(imgFileInput);
+
+    const imgPickBtn = makeEl(
+      doc,
+      'button',
+      `st-cp-ai-img-trigger-btn${local.attachedImages.length > 0 ? ' is-on' : ''}`
+    );
+    imgPickBtn.type = 'button';
+    imgPickBtn.disabled = isGenerating || local.uploadingImage;
+    imgPickBtn.setAttribute('aria-label', '上传或粘贴识图图片');
+    imgPickBtn.setAttribute('data-ai-action', 'pick-image');
+    imgPickBtn.title = '上传图片发给 AI 识图（也支持在输入框直接 Ctrl+V 粘贴截图或相册净图）';
+    imgPickBtn.appendChild(createSvgIcon(doc, 'photo', 13, 1.9));
+    imgPickBtn.appendChild(
+      makeEl(
+        doc,
+        'span',
+        '',
+        local.uploadingImage
+          ? '读图中…'
+          : (local.attachedImages.length > 0 ? `图片 ${local.attachedImages.length}` : '图片')
+      )
+    );
+    imgPickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!isGenerating && !local.uploadingImage) {
+        imgFileInput.click();
+      }
+    });
+    toolsLeft.appendChild(imgPickBtn);
 
     tools.appendChild(toolsLeft);
 
@@ -1503,6 +1778,23 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
       syncHeightAndSendState(sendBtn);
     });
 
+    textarea.addEventListener('paste', (e) => {
+      const items = e?.clipboardData?.items;
+      if (!items) return;
+      const imageFiles = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it && typeof it.type === 'string' && it.type.startsWith('image/') && typeof it.getAsFile === 'function') {
+          const f = it.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void attachAiImageFiles(imageFiles, '粘贴');
+      }
+    });
+
     textarea.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       const visibleSkills = getVisibleSkills();
@@ -1543,10 +1835,11 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     });
 
     function submitDraft() {
-      if (isGenerating) return;
+      if (isGenerating || local.uploadingImage) return;
       const extraText = String(local.draft || textarea.value || '').trim();
       const attachedQuote = local.attachedQuote;
-      if (!activeSkill && !attachedQuote && !extraText) return;
+      const outgoingImages = local.attachedImages.slice(0, MAX_AI_IMAGES_PER_MESSAGE);
+      if (!activeSkill && !attachedQuote && outgoingImages.length === 0 && !extraText) return;
 
       let finalText = extraText;
       let resolvedSkillId = '';
@@ -1571,8 +1864,16 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
         finalText = finalText ? `${quoteMarkdown}\n\n${finalText}` : quoteMarkdown;
       }
 
+      const snapDraft = extraText;
+      const snapQuote = attachedQuote ? { ...attachedQuote } : null;
+      const snapImages = outgoingImages.slice();
+      const prevThreadId = activeThread ? activeThread.id : '';
+      const prevMsgCount = activeThread && Array.isArray(activeThread.messages) ? activeThread.messages.length : 0;
+      const reqResetEpoch = resetEpoch;
+
       local.draft = '';
       local.attachedQuote = null;
+      local.attachedImages = [];
       local.activeSkillId = '';
       local.skillMenuOpen = false;
       local.skillMenuSource = '';
@@ -1588,13 +1889,43 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
         }
       }
 
-      emit('onSendAiMessage', {
-        threadId: activeThread ? activeThread.id : '',
-        mode: activeMode,
-        text: finalText,
-        includeContext: local.includeContext,
-        skillId: resolvedSkillId,
-      });
+      const restoreDraftIfUnsent = () => {
+        if (resetEpoch !== reqResetEpoch) return;
+        const curThreads = Array.isArray(lastVm?.ai?.threads) ? lastVm.ai.threads : [];
+        const afterThread = prevThreadId ? curThreads.find((t) => t && t.id === prevThreadId) : null;
+        const afterMsgCount = afterThread && Array.isArray(afterThread.messages) ? afterThread.messages.length : 0;
+        if (afterMsgCount <= prevMsgCount && !local.draft && !local.attachedQuote && local.attachedImages.length === 0) {
+          local.draft = snapDraft;
+          local.attachedQuote = snapQuote;
+          local.attachedImages = snapImages;
+          rerenderSelf();
+        }
+      };
+
+      const sendFn = lastCallbacks && typeof lastCallbacks.onSendAiMessage === 'function'
+        ? lastCallbacks.onSendAiMessage
+        : null;
+      if (sendFn) {
+        try {
+          const res = sendFn({
+            threadId: prevThreadId,
+            mode: activeMode,
+            text: finalText,
+            images: outgoingImages,
+            includeContext: local.includeContext,
+            skillId: resolvedSkillId,
+          });
+          if (res && typeof res.catch === 'function') {
+            res.catch((err) => {
+              toast(err instanceof Error ? err.message : 'AI 助手操作失败', 'error');
+              restoreDraftIfUnsent();
+            });
+          }
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'AI 助手操作失败', 'error');
+          restoreDraftIfUnsent();
+        }
+      }
       rerenderSelf();
     }
 

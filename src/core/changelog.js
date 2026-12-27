@@ -8,9 +8,22 @@
  *   4. Git 提交说明需附带多行中文改动清单（方案 A + 方案 B 双轨同步）。
  */
 
-export const CURRENT_PHONE_VERSION = '0.7.17';
+export const CURRENT_PHONE_VERSION = '0.7.18';
 
 const RAW_CHANGELOG_HISTORY = [
+  {
+    version: '0.7.18',
+    date: '2026-12-27',
+    title: '全链路真·多模态发图识图（iMessage / AI 助手 / Facebook）· Ctrl+V 粘贴图片与纯文本模型自动降级',
+    added: [
+      '后台生成引擎（api-engine 与 preset）正式接入多模态 Vision 图片直传：自动将本地酒馆磁盘图片（/user/images/...）与图片数据封装为多模态载荷发给 Gemini / Claude / GPT-4o 等视觉模型，并在提示词透视镜标注多模态附图数量；遇纯文本模型（覆盖 DeepSeek untagged enum、vLLM/SiliconFlow string_type、通用 400/415 等，排除超长/鉴权/限流错误）或无 TavernHelper 环境时，自动切换纯文本 fallbackContent 无感降级重试。',
+      'iMessage 聊天发图升级为真·多模态看图互动：选图压缩规格升级至 960px 高清落盘并在删消息/清空数据时自动物理回收孤儿文件，输入框支持连续 Ctrl+V 粘贴多达 4 张截图或相册净图自动分段，内置预设插口与刷新重试链路显式标注本轮新图、待回复图与前文历史旧图编号防模型复读旧图。',
+      'AI 助手（ChatGPT / Gemini）新增「图片」上传按钮与输入框 Ctrl+V 粘贴识图（单条最多 4 张 1024px 高清图，支持纯图片直接发送与删会话磁盘回收）；Facebook 全面支持多图发帖（前 4 张）、快拍与带图评论（含纯图无字评论）精准取图识图。',
+    ],
+    fixed: [
+      '修复此前 iMessage 选完照片若直接点主输入框右侧绿色发送箭头会漏发未点「暂存」的待发照片草稿，以及未填画面描述时模型只能看到「[图片：分享了一张照片]」文字盲猜的问题。',
+    ],
+  },
   {
     version: '0.7.17',
     date: '2026-12-27',

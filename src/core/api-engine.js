@@ -295,6 +295,264 @@ function buildSamplingPatch(sampling) {
  * Horae strips that marker cleanly and skips injection. Only attach when `globalThis.Horae` exists
  * so users without Horae never send the marker string to the LLM.
  */
+const MAX_VISION_FETCH_BYTES = 6 * 1024 * 1024;
+
+function encodeUint8ToBase64(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return '';
+  if (typeof globalThis.Buffer === 'function') {
+    return globalThis.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return typeof globalThis.btoa === 'function' ? globalThis.btoa(binary) : '';
+}
+
+function sniffImageMimeFromBytes(bytes, headerMime = '', urlHint = '') {
+  if (bytes instanceof Uint8Array && bytes.length >= 12) {
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+      && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  }
+  const cleanHeader = String(headerMime || '').split(';')[0].trim().toLowerCase();
+  if (/^image\/(jpeg|png|webp|gif)$/.test(cleanHeader)) return cleanHeader;
+  if (cleanHeader === 'image/jpg') return 'image/jpeg';
+  const extMatch = /\.(webp|png|jpe?g|gif)(?:[?#]|$)/i.exec(String(urlHint || ''));
+  if (extMatch) {
+    const ext = extMatch[1].toLowerCase();
+    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+    return `image/${ext}`;
+  }
+  return 'image/png';
+}
+
+function scrubVisionPromptTextForFallback(rawContent) {
+  if (typeof rawContent !== 'string' || !rawContent) return rawContent;
+  let txt = rawContent;
+  if (txt.trim() === '请查看我发送的图片并详细回应。') {
+    return '[我发送了图片，但当前模型为纯文本通道无法直接接收图像，请自然礼貌地说明当前无法直接看图，并请我用文字描述画面内容或复制图内文字]';
+  }
+  txt = txt
+    .replace(
+      /\[玩家发来了一张真实图片（见多模态附图#\d+）[^\]]*\]/g,
+      '[玩家发来了一张照片（当前纯文本模型通道无法直接查看原图画面，请结合当前聊天语境自然接话或顺口问一句拍了什么，切勿脱离角色说系统报错）]'
+    )
+    .replace(/（已同步附上真实原图：见多模态附图#\d+[^）]*）/g, '')
+    .replace(
+      /（对应多模态附图#\d+\s*·\s*玩家已发出待你回复的真实[^）]*）/g,
+      '（玩家刚发来待回复的照片，当前纯文本通道无法直接查看原图，请结合文字或语境自然回应）'
+    )
+    .replace(/（对应多模态附图#\d+[^）]*）/g, '')
+    .replace(/（其中待回复消息包含真实图片：见多模态附图#[^）]*）/g, '')
+    .replace(/\n?（附图序号区分：多模态附图#[^）]*）/g, '');
+  return txt;
+}
+
+function normalizeInlineImageDetail(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return (v === 'low' || v === 'high' || v === 'auto') ? v : 'auto';
+}
+
+/**
+ * Serializes resolved `RolePrompt.image` fields into standard OpenAI Chat Completion multimodal
+ * `content` part arrays (`[{ type: 'text', text }, { type: 'image_url', image_url: { url, detail } }]`)
+ * right before invoking `TavernHelper.generateRaw`.
+ *
+ * Why this is mandatory:
+ * In JS-Slash-Runner (`TavernHelper.generateRaw`), `handleCustomPath` creates messages from
+ * `ordered_prompts` via `Message.createAsync(source.role, source.content, ...)` and silently ignores
+ * `source.image`. Passing standard OpenAI content-part arrays in `content` passes cleanly through
+ * `Message.createAsync` -> `ChatCompletion.getChat()` -> SillyTavern's `prompt-converters.js`
+ * (which natively converts `image_url` parts for OpenAI, Claude, Gemini/MakerSuite, OpenRouter, etc.,
+ * and triggers HTTP 400/422 fallback on pure-text backends like DeepSeek/vLLM).
+ */
+export function serializeVisionPromptsForTavernHelper(orderedPrompts, { detail = 'auto' } = {}) {
+  if (!Array.isArray(orderedPrompts)) return [];
+  const safeDetail = normalizeInlineImageDetail(detail);
+  return orderedPrompts.map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    const { image, fallbackContent: _fb, ...rest } = m;
+    const imgs = (Array.isArray(image) ? image : (image ? [image] : []))
+      .map((u) => (typeof u === 'string' ? u.trim() : ''))
+      .filter(Boolean);
+    if (imgs.length === 0 || rest.role === 'system') {
+      return rest;
+    }
+    const parts = [];
+    if (typeof rest.content === 'string' && rest.content.length > 0) {
+      parts.push({ type: 'text', text: rest.content });
+    } else if (Array.isArray(rest.content)) {
+      parts.push(...rest.content);
+    }
+    for (const url of imgs) {
+      parts.push({
+        type: 'image_url',
+        image_url: { url, detail: safeDetail },
+      });
+    }
+    return {
+      ...rest,
+      content: parts,
+    };
+  });
+}
+
+export function stripPromptImages(orderedPrompts) {
+  if (!Array.isArray(orderedPrompts)) return [];
+  return orderedPrompts.map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    const { image: _dropped, fallbackContent, ...rest } = m;
+    const baseText = (typeof fallbackContent === 'string' && fallbackContent.trim())
+      ? fallbackContent
+      : rest.content;
+    return {
+      ...rest,
+      ...(typeof baseText === 'string' ? { content: scrubVisionPromptTextForFallback(baseText) } : {}),
+    };
+  });
+}
+
+export function shouldFallbackWithoutVisionImages(error) {
+  const msg = String(error?.message || error || '').toLowerCase();
+  if (!msg) return false;
+  // Exclude auth, billing, rate-limit, timeout, network, context-length overflow, safety/moderation, and model-not-found
+  if (isNonRetryableUpstreamApiError(msg)) {
+    return false;
+  }
+  return (
+    /\b(image|images|image_url|vision|multimodal|inline_data|media_type|picture|400|415|422)\b/.test(msg)
+    || /(bad\s+request|unprocessable|untagged\s+enum|failed\s+to\s+deserialize|chatcompletionrequestcontent|input\s+should\s+be\s+a\s+valid\s+string|string_type|validation\s+error|expected\s+a?\s*string|must\s+be\s+a\s+string|cannot\s+unmarshal\s+array|invalid\s+type:\s*sequence|unsupported\s+content|unsupported\s+media|does\s+not\s+support)/.test(msg)
+  );
+}
+
+/**
+ * Resolves `RolePrompt.image` entries into self-contained `data:image/<mime>;base64,...` strings
+ * (converting same-origin SillyTavern `/user/images/...` disk files and CORS-accessible HTTP URLs)
+ * so OpenAI, Claude, Gemini, and OpenRouter backends all receive valid multimodal payloads via TavernHelper.
+ */
+export async function resolveVisionPromptsForApi(
+  orderedPrompts,
+  { fetchImpl = globalThis.fetch } = {}
+) {
+  const list = Array.isArray(orderedPrompts) ? orderedPrompts : [];
+  const hasRawImages = list.some((m) => m && typeof m === 'object' && m.image && (!Array.isArray(m.image) || m.image.length > 0));
+  if (!hasRawImages) {
+    return { prompts: list, hasImages: false };
+  }
+
+  const cache = new Map();
+  const resolveSingleImage = async (rawUrl) => {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    if (cache.has(trimmed)) return cache.get(trimmed);
+
+    const dataMatch = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+    if (dataMatch) {
+      const fmt = dataMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : dataMatch[1].toLowerCase();
+      const cleanDataUrl = `data:image/${fmt};base64,${dataMatch[2].replace(/\s+/g, '')}`;
+      cache.set(trimmed, cleanDataUrl);
+      return cleanDataUrl;
+    }
+
+    const isLocalDisk = /^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed) && !trimmed.includes('..');
+    const isHttp = /^https?:\/\/[^\s"'<>`()\\]+$/i.test(trimmed);
+    if (!isLocalDisk && !isHttp) {
+      cache.set(trimmed, '');
+      return '';
+    }
+
+    if (typeof fetchImpl === 'function') {
+      try {
+        const fetchTarget = isLocalDisk ? (trimmed.startsWith('/') ? trimmed : `/${trimmed}`) : trimmed;
+        const resp = await fetchImpl(
+          fetchTarget,
+          isLocalDisk ? { credentials: 'same-origin' } : undefined
+        );
+        if (resp && resp.ok && typeof resp.arrayBuffer === 'function') {
+          const ab = await resp.arrayBuffer();
+          if (ab && ab.byteLength > 0 && ab.byteLength <= MAX_VISION_FETCH_BYTES) {
+            const bytes = new Uint8Array(ab);
+            const headerType = typeof resp.headers?.get === 'function' ? resp.headers.get('content-type') : '';
+            const mime = sniffImageMimeFromBytes(bytes, headerType, fetchTarget);
+            const b64 = encodeUint8ToBase64(bytes);
+            if (b64) {
+              const resolvedDataUrl = `data:${mime};base64,${b64}`;
+              cache.set(trimmed, resolvedDataUrl);
+              return resolvedDataUrl;
+            }
+          }
+        }
+      } catch {
+        // Local disk failure drops unreadable local path; external HTTP falls back to URL string below
+      }
+    }
+
+    const fallback = isHttp ? trimmed : '';
+    cache.set(trimmed, fallback);
+    return fallback;
+  };
+
+  let resolvedAny = false;
+  let hadFailedMessage = false;
+  const outPrompts = [];
+  for (const m of list) {
+    if (!m || typeof m !== 'object' || !m.image) {
+      outPrompts.push(m);
+      continue;
+    }
+    const rawArr = Array.isArray(m.image) ? m.image : [m.image];
+    if (rawArr.length === 0) {
+      const { image: _emptyImg, ...rest } = m;
+      outPrompts.push(rest);
+      continue;
+    }
+    const resolvedImgs = [];
+    for (const rawImg of rawArr.slice(0, 4)) {
+      const r = await resolveSingleImage(rawImg);
+      if (r && !resolvedImgs.includes(r)) {
+        resolvedImgs.push(r);
+      }
+    }
+    const { image: _origImg, ...rest } = m;
+    if (resolvedImgs.length > 0) {
+      resolvedAny = true;
+      outPrompts.push({
+        ...rest,
+        image: resolvedImgs.length === 1 ? resolvedImgs[0] : resolvedImgs,
+      });
+    } else {
+      hadFailedMessage = true;
+      const { fallbackContent, ...cleanRest } = rest;
+      const baseText = (typeof fallbackContent === 'string' && fallbackContent.trim())
+        ? fallbackContent
+        : cleanRest.content;
+      outPrompts.push({
+        ...cleanRest,
+        ...(typeof baseText === 'string' ? { content: scrubVisionPromptTextForFallback(baseText) } : {}),
+      });
+    }
+  }
+
+  if (!resolvedAny && hadFailedMessage) {
+    return {
+      prompts: stripPromptImages(outPrompts),
+      hasImages: false,
+      allImagesFailed: true,
+    };
+  }
+
+  return { prompts: outPrompts, hasImages: resolvedAny, allImagesFailed: false };
+}
+
 export function attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts, globalObj = globalThis) {
   if (!globalObj?.Horae || !Array.isArray(orderedPrompts) || orderedPrompts.length === 0) {
     return orderedPrompts;
@@ -414,6 +672,8 @@ export async function runBackgroundGeneration({
   orderedPrompts,
   apiConfig = { mode: 'main', customModel: '', reasoningEffort: 'follow' },
   sampling = null,
+  onVisionFallback = null,
+  fetchImpl = globalThis.fetch,
   context = globalThis.SillyTavern?.getContext?.(),
   tavernHelper = globalThis.TavernHelper,
 } = {}) {
@@ -421,70 +681,107 @@ export async function runBackgroundGeneration({
   const mode = normalizePhoneApiMode(apiConfig?.mode, customModel);
   const reasoningEffort = normalizeReasoningEffort(apiConfig?.reasoningEffort);
   const samplingPatch = buildSamplingPatch(sampling);
-  const safePrompts = attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts);
+  const baseSafePrompts = attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts);
+  const {
+    prompts: visionReadyPrompts,
+    hasImages,
+    allImagesFailed = false,
+  } = await resolveVisionPromptsForApi(baseSafePrompts, { fetchImpl });
+  const inlineImageDetail = normalizeInlineImageDetail(context?.chatCompletionSettings?.inline_image_quality);
+
+  const executeWithPrompts = async (activePrompts) => {
+    if (mode === 'main') {
+      return runViaHostMainModel(activePrompts, context, tavernHelper, samplingPatch);
+    }
+
+    if (mode === 'custom_model') {
+      if (!customModel) {
+        throw new Error('请先填写要切换的模型名称（例如 gemini-2.5-flash 或 gpt-4o-mini）。');
+      }
+      if (typeof tavernHelper?.generateRaw !== 'function') {
+        throw new Error(
+          '“跟随主 API，仅切换模型名”需要酒馆助手（TavernHelper / JS-Slash-Runner）。当前未检测到 TavernHelper，请启用后再试，或切回“完全跟随主 API 与主模型”。'
+        );
+      }
+
+      const runCustomModelOnce = async (extraSampling) => {
+        const customApiBase = {
+          model: customModel,
+          ...(extraSampling || {}),
+        };
+        try {
+          const res = await tavernHelper.generateRaw({
+            ordered_prompts: activePrompts,
+            should_silence: true,
+            max_chat_history: 0,
+            custom_api: customApiBase,
+          });
+          return extractTextFromGenerationResult(res);
+        } catch (firstError) {
+          const detectedSource = detectCurrentChatSource(context);
+          if (detectedSource && shouldRetryCustomModelWithSource(firstError)) {
+            const retryRes = await tavernHelper.generateRaw({
+              ordered_prompts: activePrompts,
+              should_silence: true,
+              max_chat_history: 0,
+              custom_api: {
+                source: detectedSource,
+                model: customModel,
+                ...(extraSampling || {}),
+              },
+            });
+            return extractTextFromGenerationResult(retryRes);
+          }
+          throw firstError;
+        }
+      };
+
+      if (samplingPatch) {
+        try {
+          return await runCustomModelOnce(samplingPatch);
+        } catch (samplingErr) {
+          if (!shouldFallbackWithoutSamplingPatch(samplingErr)) {
+            throw samplingErr;
+          }
+          return await runCustomModelOnce(null);
+        }
+      }
+      return runCustomModelOnce(null);
+    }
+
+    return runViaHostMainModel(activePrompts, context, tavernHelper, samplingPatch);
+  };
 
   try {
     return await withTemporaryReasoningEffort(context, reasoningEffort, async () => {
-      if (mode === 'main') {
-        return runViaHostMainModel(safePrompts, context, tavernHelper, samplingPatch);
+      if (allImagesFailed) {
+        if (typeof onVisionFallback === 'function') {
+          try { onVisionFallback({ reason: 'image_load_failed' }); } catch { /* ignore */ }
+        }
+        return executeWithPrompts(stripPromptImages(visionReadyPrompts));
       }
 
-      if (mode === 'custom_model') {
-        if (!customModel) {
-          throw new Error('请先填写要切换的模型名称（例如 gemini-2.5-flash 或 gpt-4o-mini）。');
+      if (hasImages && typeof tavernHelper?.generateRaw !== 'function' && mode === 'main') {
+        if (typeof onVisionFallback === 'function') {
+          try { onVisionFallback({ reason: 'no_tavern_helper' }); } catch { /* ignore */ }
         }
-        if (typeof tavernHelper?.generateRaw !== 'function') {
-          throw new Error(
-            '“跟随主 API，仅切换模型名”需要酒馆助手（TavernHelper / JS-Slash-Runner）。当前未检测到 TavernHelper，请启用后再试，或切回“完全跟随主 API 与主模型”。'
-          );
-        }
-
-        const runCustomModelOnce = async (extraSampling) => {
-          const customApiBase = {
-            model: customModel,
-            ...(extraSampling || {}),
-          };
-          try {
-            const res = await tavernHelper.generateRaw({
-              ordered_prompts: safePrompts,
-              should_silence: true,
-              max_chat_history: 0,
-              custom_api: customApiBase,
-            });
-            return extractTextFromGenerationResult(res);
-          } catch (firstError) {
-            const detectedSource = detectCurrentChatSource(context);
-            if (detectedSource && shouldRetryCustomModelWithSource(firstError)) {
-              const retryRes = await tavernHelper.generateRaw({
-                ordered_prompts: safePrompts,
-                should_silence: true,
-                max_chat_history: 0,
-                custom_api: {
-                  source: detectedSource,
-                  model: customModel,
-                  ...(extraSampling || {}),
-                },
-              });
-              return extractTextFromGenerationResult(retryRes);
-            }
-            throw firstError;
-          }
-        };
-
-        if (samplingPatch) {
-          try {
-            return await runCustomModelOnce(samplingPatch);
-          } catch (samplingErr) {
-            if (!shouldFallbackWithoutSamplingPatch(samplingErr)) {
-              throw samplingErr;
-            }
-            return await runCustomModelOnce(null);
-          }
-        }
-        return runCustomModelOnce(null);
+        return executeWithPrompts(stripPromptImages(visionReadyPrompts));
       }
 
-      return runViaHostMainModel(safePrompts, context, tavernHelper, samplingPatch);
+      try {
+        const payloadPrompts = hasImages
+          ? serializeVisionPromptsForTavernHelper(visionReadyPrompts, { detail: inlineImageDetail })
+          : stripPromptImages(visionReadyPrompts);
+        return await executeWithPrompts(payloadPrompts);
+      } catch (visionErr) {
+        if (hasImages && shouldFallbackWithoutVisionImages(visionErr)) {
+          if (typeof onVisionFallback === 'function') {
+            try { onVisionFallback({ reason: 'model_no_vision', error: visionErr }); } catch { /* ignore */ }
+          }
+          return executeWithPrompts(stripPromptImages(visionReadyPrompts));
+        }
+        throw visionErr;
+      }
     });
   } catch (error) {
     const safeMsg = redactSensitiveText(error instanceof Error ? error.message : String(error));

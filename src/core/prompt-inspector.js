@@ -10,6 +10,7 @@ import {
   formatIMessageOpenMattersForPrompt,
   formatIMessageLongTermMemoryForPrompt,
   formatIMessageMessagesSlice,
+  planIMessageVisionAttachments,
 } from './imessage-protocol.js';
 import { buildStandaloneRedditPrompt } from './reddit-protocol.js';
 import { buildStandaloneFacebookPrompt } from './facebook-protocol.js';
@@ -403,8 +404,18 @@ export function inspectActionPrompt({
           .filter(Boolean)
           .join('\n\n')
       : formatIMessageDirectoryCard(matchedDir);
+    const previewIsChatAction = !isImProfileAction && !isImMemoryAction && !isImGroupMemoryAction;
+    let previewPlayerParts = ['（示例预览：玩家刚发出的 iMessage 文字）'];
+    if (resolvedActionId === 'send_photo') {
+      previewPlayerParts = ['[图片：深夜桌边刚买来的半杯冰美式]'];
+    } else if (resolvedActionId === 'facetime') {
+      previewPlayerParts = [];
+    }
+    const previewVisionPlan = previewIsChatAction
+      ? planIMessageVisionAttachments({ contactRecord: isolatedImContact, playerParts: previewPlayerParts })
+      : null;
     const committedMsgs = Array.isArray(isolatedImContact?.messages)
-      ? isolatedImContact.messages.filter((m) => m && !m.pending)
+      ? isolatedImContact.messages.filter((m) => !(previewIsChatAction && previewPlayerParts.length > 0 && m?.pending) && Boolean(m))
       : [];
     const unsummarizedInfo = getIMessageUnsummarizedMessages(isolatedImContact);
     let previewProfileText = '';
@@ -446,12 +457,14 @@ export function inspectActionPrompt({
         contactName: isolatedImName,
         limit: imCfg.contextMessageCount,
         isGroup: isPreviewGroup,
+        visionPlan: previewVisionPlan,
       }),
       getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(committedMsgs, {
         userName,
         contactName: isolatedImName,
         limit: overrideLimit || imCfg.contextMessageCount,
         isGroup: isPreviewGroup,
+        visionPlan: previewVisionPlan,
       }),
       unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
         userName,
@@ -932,11 +945,15 @@ export function inspectActionPrompt({
   });
 
   const orderedPrompts = (Array.isArray(presetApplied.orderedPrompts) ? presetApplied.orderedPrompts : []).map((m) => {
-    const content = redactSensitiveText(String(m?.content || ''));
+    const rawContent = redactSensitiveText(String(m?.content || ''));
+    const imgCount = Array.isArray(m?.image) ? m.image.length : (m?.image ? 1 : 0);
+    const content = imgCount > 0
+      ? `${rawContent}${rawContent ? '\n' : ''}[已附多模态图片 ×${imgCount}，随请求直接发给视觉模型]`
+      : rawContent;
     return {
       role: String(m?.role || 'user'),
       content,
-      tokens: content ? estimateTokenCount(content) + 4 : 0,
+      tokens: (rawContent ? estimateTokenCount(rawContent) + 4 : 0) + imgCount * 258,
     };
   });
 

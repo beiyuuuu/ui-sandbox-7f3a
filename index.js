@@ -26,6 +26,7 @@ import {
   formatIMessageOpenMattersForPrompt,
   formatIMessageLongTermMemoryForPrompt,
   formatIMessageMessagesSlice,
+  planIMessageVisionAttachments,
 } from './src/core/imessage-protocol.js';
 import {
   extractRedditPayload,
@@ -43,6 +44,7 @@ import {
   stripFacebookBlockForDisplay,
   buildFacebookRoutePrompt,
   buildStandaloneFacebookPrompt,
+  findFacebookComment,
 } from './src/core/facebook-protocol.js';
 import {
   normalizeLiveState,
@@ -317,6 +319,7 @@ import {
   buildStandaloneAvatarStudioPrompt,
   appendPhotoRecord,
   removePhotoRecords,
+  diffOrphanedChatUploadDiskPaths,
   reapplyPhotoRecord,
   togglePhotoRecordsFavorite,
   findRerollSpecForTarget,
@@ -473,6 +476,14 @@ function cleanupOrphanUploadedDiskPaths(context, ...diskPaths) {
   }
 }
 
+function purgeOrphanedChatUploads(context, prevChatState, nextChatState) {
+  const orphans = diffOrphanedChatUploadDiskPaths(prevChatState, nextChatState);
+  if (orphans.length > 0) {
+    cleanupOrphanUploadedDiskPaths(context, ...orphans);
+  }
+  return orphans;
+}
+
 function getHostContext() {
   try {
     return globalThis.SillyTavern?.getContext?.() || null;
@@ -530,11 +541,15 @@ function stableFingerprintHash(text) {
 
 function recordPromptTrace({ appId = 'weibo', label = '', routeSummary = '', orderedPrompts = [], slotSummary = '' } = {}) {
   const safePrompts = (Array.isArray(orderedPrompts) ? orderedPrompts : []).map((m) => {
-    const content = redactSensitiveText(String(m?.content || ''));
+    const rawContent = redactSensitiveText(String(m?.content || ''));
+    const imgCount = Array.isArray(m?.image) ? m.image.length : (m?.image ? 1 : 0);
+    const content = imgCount > 0
+      ? `${rawContent}${rawContent ? '\n' : ''}[已附多模态图片 ×${imgCount}，随请求直接发给视觉模型]`
+      : rawContent;
     return {
       role: String(m?.role || 'user'),
       content,
-      tokens: content ? estimateTokenCount(content) + 4 : 0,
+      tokens: (rawContent ? estimateTokenCount(rawContent) + 4 : 0) + imgCount * 258,
     };
   });
   const totalChars = safePrompts.reduce((sum, item) => sum + item.content.length, 0);
@@ -1569,6 +1584,8 @@ function buildIsolatedIMessageSnapshotContext(
   {
     contactId = '',
     contactName = '',
+    playerParts = [],
+    enableVisionAnnotations = false,
     forProfileGen = false,
     revisionPrompt = '',
     includePreviousProfile = true,
@@ -1622,6 +1639,9 @@ function buildIsolatedIMessageSnapshotContext(
 
   const allMsgs = Array.isArray(targetContact?.messages) ? targetContact.messages : [];
   const chatSliceMsgs = excludePendingForChat ? allMsgs.filter((m) => m && !m.pending) : allMsgs;
+  const visionPlan = enableVisionAnnotations
+    ? planIMessageVisionAttachments({ contactRecord: targetContact, playerParts })
+    : null;
   const unsummarizedInfo = getIMessageUnsummarizedMessages(targetContact, { fullResummarize });
   const rawPrevProfile = String(targetContact?.profile?.content || '').trim();
 
@@ -1673,12 +1693,14 @@ function buildIsolatedIMessageSnapshotContext(
       contactName: resolvedName,
       limit: imCfg.contextMessageCount,
       isGroup,
+      visionPlan,
     }),
     getRecentMessages: (overrideLimit) => formatIMessageMessagesSlice(chatSliceMsgs, {
       userName,
       contactName: resolvedName,
       limit: overrideLimit || imCfg.contextMessageCount,
       isGroup,
+      visionPlan,
     }),
     unsummarizedMessagesText: formatIMessageMessagesSlice(unsummarizedInfo.unsummarizedMessages, {
       userName,
@@ -1924,6 +1946,8 @@ async function runSilentIMessageUpdate({
     const preIso = buildIsolatedIMessageSnapshotContext(context, {
       contactId,
       contactName,
+      playerParts,
+      enableVisionAnnotations: true,
       excludePendingForChat: playerParts.length > 0,
     });
 
@@ -1953,6 +1977,8 @@ async function runSilentIMessageUpdate({
     const iso = buildIsolatedIMessageSnapshotContext(context, {
       contactId: preIso.targetContact?.id || contactId,
       contactName: preIso.resolvedName,
+      playerParts,
+      enableVisionAnnotations: true,
       excludePendingForChat: playerParts.length > 0,
     });
 
@@ -2008,6 +2034,16 @@ async function runSilentIMessageUpdate({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage'),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
+      onVisionFallback: ({ reason } = {}) => {
+        notifyIsland(
+          reason === 'no_tavern_helper'
+            ? '未启用酒馆助手，图片已自动降级按文字描述发送'
+            : reason === 'image_load_failed'
+              ? '图片读取失败，已自动降级按文字描述发送'
+              : '当前刷帖模型不支持直接识图，已自动降级按文字描述发送',
+          'info'
+        );
+      },
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -2025,7 +2061,8 @@ async function runSilentIMessageUpdate({
     }
 
     const fingerprint = `bg_imsg:${getChatKey(context)}:${Date.now()}:${stableFingerprintHash(rawText)}`;
-    const merged = mergeIMessageUpdate(runtimeState.chatState, extracted.blocks, fingerprint, {
+    const prevImState = runtimeState.chatState;
+    const merged = mergeIMessageUpdate(prevImState, extracted.blocks, fingerprint, {
       isOpen: runtimeState.isOpen,
       activeScreen: runtimeState.activeScreen,
       commitPending: true,
@@ -2034,6 +2071,7 @@ async function runSilentIMessageUpdate({
     });
 
     runtimeState.chatState = merged.state;
+    purgeOrphanedChatUploads(context, prevImState, runtimeState.chatState);
     saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
@@ -2253,6 +2291,48 @@ async function runSilentFacebookUpdate({
       worldbookText: ctxPack.worldbookText,
       includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
+    // Attach real uploaded player photo(s) onto the Facebook action user prompt BEFORE preset finalization
+    // so trailing `after` user entries in custom presets never steal the vision attachment.
+    if (request && (request.kind === 'publish' || request.kind === 'comment')) {
+      const fbVisionUrls = [];
+      const pushFbVisionUrl = (rawU) => {
+        const cleanU = sanitizeGeneratedImageUrl(rawU || '', { maxDataLen: 8000000 });
+        if (cleanU && !fbVisionUrls.includes(cleanU) && fbVisionUrls.length < 4) {
+          fbVisionUrls.push(cleanU);
+        }
+      };
+      if (request.kind === 'comment') {
+        const foundFbComment = (fbTargetPost && request.commentId)
+          ? findFacebookComment(fbTargetPost, request.commentId)
+          : null;
+        pushFbVisionUrl(foundFbComment?.row?.image);
+      } else if (request.kind === 'publish') {
+        if (request.storyId) {
+          const fbStory = (fbNow.stories || []).find((s) => s && s.id === request.storyId) || null;
+          pushFbVisionUrl(fbStory?.image?.url);
+        } else if (Array.isArray(fbTargetPost?.images)) {
+          for (const imgEntry of fbTargetPost.images) {
+            pushFbVisionUrl(typeof imgEntry === 'string' ? imgEntry : imgEntry?.url);
+          }
+        }
+      }
+      if (fbVisionUrls.length > 0 && Array.isArray(baseOrderedPrompts)) {
+        for (let i = baseOrderedPrompts.length - 1; i >= 0; i -= 1) {
+          const pm = baseOrderedPrompts[i];
+          if (pm && pm.role === 'user') {
+            const origContent = String(pm.content || '');
+            const visionHint = `\n\n（已同步附上本条 Facebook ${request.kind === 'comment' ? '评论' : request.storyId ? '快拍' : '动态'}的真实图片 ×${fbVisionUrls.length}，请直接观察画面细节让好友自然互动评论）`;
+            baseOrderedPrompts[i] = {
+              ...pm,
+              content: `${origContent}${visionHint}`,
+              image: fbVisionUrls,
+              fallbackContent: origContent,
+            };
+            break;
+          }
+        }
+      }
+    }
     const presetApplied = ctxPack.finalizePrompts(baseOrderedPrompts);
     recordPromptTrace({
       appId: 'facebook',
@@ -2265,6 +2345,16 @@ async function runSilentFacebookUpdate({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'facebook'),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
+      onVisionFallback: ({ reason } = {}) => {
+        notifyIsland(
+          reason === 'no_tavern_helper'
+            ? '未启用酒馆助手，Facebook 图片已按文字描述生成互动'
+            : reason === 'image_load_failed'
+              ? 'Facebook 图片读取失败，已按文字描述生成互动'
+              : '当前模型不支持识图，Facebook 动态已按文字描述生成互动',
+          'info'
+        );
+      },
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -3314,10 +3404,31 @@ async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}
   }
 }
 
+async function offloadInlineChatImageIfOnline(context, rawUrl, filenamePrefix = 'cp_chat') {
+  const strUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!strUrl) return { url: '', diskPath: '' };
+  const dataMatch = /^data:image\/(webp|png|jpeg|jpg|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(strUrl);
+  if (!dataMatch || typeof context?.getRequestHeaders !== 'function') {
+    return { url: strUrl, diskPath: '' };
+  }
+  const uploaded = await uploadCyberPhoneImage({
+    context,
+    base64: dataMatch[2].replace(/\s+/g, ''),
+    format: dataMatch[1].toLowerCase().replace('jpeg', 'jpg'),
+    dataUrl: strUrl,
+    filenamePrefix,
+  });
+  if (uploaded.ok && uploaded.url) {
+    return { url: uploaded.url, diskPath: uploaded.offlineFallback ? '' : (uploaded.diskPath || '') };
+  }
+  return { url: strUrl, diskPath: '' };
+}
+
 async function runSilentAiChat({
   threadId = '',
   mode = '',
   text = '',
+  images = [],
   includeContext = true,
   skillId = '',
   regenerate = false,
@@ -3325,8 +3436,11 @@ async function runSilentAiChat({
   const context = getHostContext();
   const startChatKey = getChatKey(context);
   const cleanText = String(text || '').trim();
-  if (!regenerate && !cleanText) {
-    throw new Error('先输入想问的内容吧');
+  const rawImages = Array.isArray(images)
+    ? images.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 4)
+    : [];
+  if (!regenerate && !cleanText && rawImages.length === 0) {
+    throw new Error('先输入想问的内容或添加一张图片吧');
   }
   if (runtimeState.isGenerating) {
     throw new Error('上一条还在回复，稍等一下');
@@ -3337,16 +3451,32 @@ async function runSilentAiChat({
   const requestedMode = mode === 'meta' || mode === 'user' ? mode : runtimeState.chatState.apps.ai.mode;
 
   if (!regenerate) {
-    const appended = appendPlayerAiMessage(runtimeState.chatState, {
+    const persistedImages = [];
+    const uploadedDiskPaths = [];
+    for (const imgUrl of rawImages) {
+      const offloaded = await offloadInlineChatImageIfOnline(context, imgUrl, 'cp_ai_usr');
+      if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
+      if (getChatKey(getHostContext()) !== startChatKey) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
+        return;
+      }
+      if (offloaded.url) persistedImages.push(offloaded.url);
+    }
+
+    const prevAiState = runtimeState.chatState;
+    const appended = appendPlayerAiMessage(prevAiState, {
       threadId: targetThreadId,
       mode: requestedMode,
       text: cleanText,
+      images: persistedImages,
     });
     if (!appended.applied) {
+      cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
       throw new Error('这条消息没能发出去，请再试一次');
     }
     runtimeState.chatState = appended.state;
     targetThreadId = appended.threadId;
+    purgeOrphanedChatUploads(context, prevAiState, runtimeState.chatState);
     saveChatState(getHostContext() || context, runtimeState.chatState);
   } else {
     const aiState = runtimeState.chatState.apps.ai;
@@ -3412,6 +3542,16 @@ async function runSilentAiChat({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, presetScopeId),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
+      onVisionFallback: ({ reason } = {}) => {
+        notifyIsland(
+          reason === 'no_tavern_helper'
+            ? '未启用酒馆助手，图片无法多模态直传，已按纯文本发送'
+            : reason === 'image_load_failed'
+              ? '图片读取失败，已自动降级为纯文本回复'
+              : `当前 ${brandLabel} 所连模型不支持识图，已自动降级为纯文本回复`,
+          'info'
+        );
+      },
       context,
       tavernHelper: globalThis.TavernHelper,
     });
@@ -4060,10 +4200,12 @@ function createUICallbacks() {
 
     onDeleteIMessageMessages: ({ contactId = '', contactName = '', messageIds = [] } = {}) => {
       const context = getHostContext();
-      const res = deleteIMessageMessages(runtimeState.chatState, { contactId, contactName, messageIds });
+      const prevState = runtimeState.chatState;
+      const res = deleteIMessageMessages(prevState, { contactId, contactName, messageIds });
       if (res.deletedCount <= 0) return { ok: false, deletedCount: 0 };
       runtimeState.chatState = res.state;
       saveChatState(context, runtimeState.chatState);
+      purgeOrphanedChatUploads(context, prevState, runtimeState.chatState);
       syncExtensionPrompt();
       notifyIsland(`已删除 ${res.deletedCount} 条聊天记录`, 'info');
       renderAll();
@@ -4088,8 +4230,9 @@ function createUICallbacks() {
 
     onSendIMessage: async ({ contactName, parts = [], deliveryMode = 'silent_refresh' } = {}) => {
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       const target = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '').trim();
-      const structuredParts = (Array.isArray(parts) ? parts : [])
+      const rawParts = (Array.isArray(parts) ? parts : [])
         .map((p) => {
           if (typeof p === 'string') {
             const text = p.trim();
@@ -4099,14 +4242,38 @@ function createUICallbacks() {
             const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
             const quote = normalizeIMessageQuote(p.quote);
             const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
-            return text ? { text, imageUrl, ...(quote ? { quote } : {}) } : null;
+            return text
+              ? {
+                  text,
+                  imageUrl,
+                  ...(p.hasUserCaption !== undefined ? { hasUserCaption: Boolean(p.hasUserCaption) } : {}),
+                  ...(quote ? { quote } : {}),
+                }
+              : null;
           }
           return null;
         })
         .filter(Boolean);
-      if (!target || structuredParts.length === 0) return;
+      if (!target || rawParts.length === 0) return;
 
-      const appended = appendPendingIMessage(runtimeState.chatState, {
+      const structuredParts = [];
+      const uploadedDiskPaths = [];
+      for (const p of rawParts) {
+        if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
+          const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
+          if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
+          if (getChatKey(getHostContext()) !== startChatKey) {
+            cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
+            return;
+          }
+          structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
+        } else {
+          structuredParts.push(p);
+        }
+      }
+
+      const prevImSendState = runtimeState.chatState;
+      const appended = appendPendingIMessage(prevImSendState, {
         contactName: target,
         parts: structuredParts,
         isFaceTime: false,
@@ -4115,6 +4282,7 @@ function createUICallbacks() {
       });
       runtimeState.chatState = appended.state;
       saveChatState(context, runtimeState.chatState);
+      purgeOrphanedChatUploads(context, prevImSendState, runtimeState.chatState);
       syncExtensionPrompt();
       renderAll();
 
@@ -4151,9 +4319,10 @@ function createUICallbacks() {
 
     onSendIMessageFaceTime: async ({ contactName, parts = [], deliveryMode = 'silent_refresh' } = {}) => {
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
       const target = String(contactName || runtimeState.chatState.apps.imessage.activeContact || '').trim();
       if (!target) return;
-      const structuredParts = (Array.isArray(parts) ? parts : [])
+      const rawParts = (Array.isArray(parts) ? parts : [])
         .map((p) => {
           if (typeof p === 'string') {
             const text = p.trim();
@@ -4163,13 +4332,37 @@ function createUICallbacks() {
             const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
             const quote = normalizeIMessageQuote(p.quote);
             const text = String(p.text ?? p.original ?? '').trim() || (imageUrl ? '[图片：分享了一张照片]' : '');
-            return text ? { text, imageUrl, ...(quote ? { quote } : {}) } : null;
+            return text
+              ? {
+                  text,
+                  imageUrl,
+                  ...(p.hasUserCaption !== undefined ? { hasUserCaption: Boolean(p.hasUserCaption) } : {}),
+                  ...(quote ? { quote } : {}),
+                }
+              : null;
           }
           return null;
         })
         .filter(Boolean);
 
-      const appended = appendPendingIMessage(runtimeState.chatState, {
+      const structuredParts = [];
+      const uploadedDiskPaths = [];
+      for (const p of rawParts) {
+        if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
+          const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
+          if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
+          if (getChatKey(getHostContext()) !== startChatKey) {
+            cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
+            return;
+          }
+          structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
+        } else {
+          structuredParts.push(p);
+        }
+      }
+
+      const prevFtSendState = runtimeState.chatState;
+      const appended = appendPendingIMessage(prevFtSendState, {
         contactName: target,
         parts: structuredParts,
         isFaceTime: true,
@@ -4178,6 +4371,7 @@ function createUICallbacks() {
       });
       runtimeState.chatState = appended.state;
       saveChatState(context, runtimeState.chatState);
+      purgeOrphanedChatUploads(context, prevFtSendState, runtimeState.chatState);
       syncExtensionPrompt();
       renderAll();
 
@@ -6214,8 +6408,8 @@ function createUICallbacks() {
       return result;
     },
 
-    onSendAiMessage: async ({ threadId = '', mode = '', text = '', includeContext = true, skillId = '' } = {}) => {
-      await runSilentAiChat({ threadId, mode, text, includeContext, skillId, regenerate: false });
+    onSendAiMessage: async ({ threadId = '', mode = '', text = '', images = [], includeContext = true, skillId = '' } = {}) => {
+      await runSilentAiChat({ threadId, mode, text, images, includeContext, skillId, regenerate: false });
     },
 
     onRegenerateAiMessage: async ({ threadId = '', includeContext = true } = {}) => {
@@ -6241,9 +6435,11 @@ function createUICallbacks() {
 
     onDeleteAiThread: ({ threadId } = {}) => {
       const context = getHostContext();
-      const res = deletePlayerAiThread(runtimeState.chatState, { threadId });
+      const prevState = runtimeState.chatState;
+      const res = deletePlayerAiThread(prevState, { threadId });
       runtimeState.chatState = res.state;
       saveChatState(context, runtimeState.chatState);
+      purgeOrphanedChatUploads(context, prevState, runtimeState.chatState);
       if (res.deletedId) notifyIsland('已删除对话', 'info');
       renderAll();
     },
@@ -6449,9 +6645,11 @@ function createUICallbacks() {
         };
       }
 
+      const prevBeforeImport = runtimeState.chatState;
       runtimeState.chatState = parsed.state;
       runtimeState.lastPromptTrace = null;
       saveChatState(context, runtimeState.chatState, { immediate: true });
+      purgeOrphanedChatUploads(context, prevBeforeImport, runtimeState.chatState);
       syncExtensionPrompt();
       const shortName = String(fileName || '').trim().slice(0, 48);
       const message = shortName
@@ -6470,15 +6668,20 @@ function createUICallbacks() {
     onClearPhoneData: () => {
       const context = getHostContext();
       const currentChatKey = getChatKey(context);
-      const existingPhotos = Array.isArray(runtimeState.chatState?.apps?.photos?.items)
-        ? runtimeState.chatState.apps.photos.items
+      const prevState = runtimeState.chatState;
+      const existingPhotos = Array.isArray(prevState?.apps?.photos?.items)
+        ? prevState.apps.photos.items
         : [];
       const allPhotoIds = existingPhotos.map((it) => it?.id).filter(Boolean);
-      const diskPathsToPurge = allPhotoIds.length > 0
-        ? removePhotoRecords(runtimeState.chatState, allPhotoIds, { currentChatKey }).diskPathsToDeleteLocal
+      const photoDiskPaths = allPhotoIds.length > 0
+        ? removePhotoRecords(prevState, allPhotoIds, { currentChatKey }).diskPathsToDeleteLocal
         : [];
 
-      runtimeState.chatState = clearPhoneChatData(runtimeState.chatState, { keepDesktop: true });
+      const clearedState = clearPhoneChatData(prevState, { keepDesktop: true });
+      const chatUploadDiskPaths = diffOrphanedChatUploadDiskPaths(prevState, clearedState);
+      const diskPathsToPurge = [...new Set([...photoDiskPaths, ...chatUploadDiskPaths])];
+
+      runtimeState.chatState = clearedState;
       runtimeState.lastPromptTrace = null;
       saveChatState(context, runtimeState.chatState, { immediate: true });
       syncExtensionPrompt();

@@ -2733,6 +2733,15 @@ export function buildFacebookRoutePrompt(fbState, request = { kind: 'refresh' })
   return [`FB_ROUTE ${header}`, `FB_CONTEXT ${contextJson}`, FACEBOOK_OUTPUT_INSTRUCTION].join('\n');
 }
 
+function formatFacebookCommentSnippetForPrompt(commentObj, maxLen = 72, { splitTrans = true } = {}) {
+  const raw = splitTrans ? splitFacebookTranslation(commentObj?.text).original : commentObj?.text;
+  const body = clean(raw, maxLen);
+  if (commentObj?.image) {
+    return body ? `${body} [评论配图]` : '[评论配图]';
+  }
+  return body;
+}
+
 function buildFacebookMemorySummary(fbState) {
   const state = normalizeFacebookState(fbState);
   const lines = [];
@@ -2778,7 +2787,7 @@ function buildFacebookMemorySummary(fbState) {
       if (Array.isArray(post.comments) && post.comments.length > 0) {
         const commentPreviews = post.comments.slice(-3).map((c) => {
           const cAuthor = findFacebookPerson(state, c.author)?.name || c.author;
-          const cText = clean(splitFacebookTranslation(c.text).original, 36);
+          const cText = formatFacebookCommentSnippetForPrompt(c, 36);
           const replyHint = Array.isArray(c.replies) && c.replies.length > 0 ? `(+${c.replies.length}条回复)` : '';
           return `[${c.id}] ${cAuthor}：「${cText}」${replyHint}`;
         });
@@ -2860,7 +2869,7 @@ function collectPendingFacebookActivities(state) {
     }
     for (const c of trailingPlayerComments) {
       items.push(
-        `- [待回应新评论 | postId=${post.id} | commentId=${c.id}] 玩家评论：「${clean(splitFacebookTranslation(c.text).original, 72)}」`
+        `- [待回应新评论 | postId=${post.id} | commentId=${c.id}] 玩家评论：「${formatFacebookCommentSnippetForPrompt(c, 72)}」`
       );
     }
 
@@ -2875,7 +2884,7 @@ function collectPendingFacebookActivities(state) {
       }
       for (const r of trailingReplies) {
         items.push(
-          `- [待回应楼中楼 | postId=${post.id} | parent=${c.id}] 玩家回复：「${clean(splitFacebookTranslation(r.text).original, 72)}」`
+          `- [待回应楼中楼 | postId=${post.id} | parent=${c.id}] 玩家回复：「${formatFacebookCommentSnippetForPrompt(r, 72)}」`
         );
       }
     }
@@ -2953,7 +2962,7 @@ export function buildStandaloneFacebookPrompt({
       for (const c of list) {
         if (!c || out.length >= 10) break;
         const cAuthor = findFacebookPerson(state, c.author)?.name || c.author;
-        const cBody = clean(splitFacebookTranslation(c.text).original, 64);
+        const cBody = formatFacebookCommentSnippetForPrompt(c, 64);
         out.push(`${depth > 0 ? '  ↳ ' : '- '}[${c.id}] ${cAuthor}：「${cBody}」`);
         if (Array.isArray(c.replies) && c.replies.length > 0) walk(c.replies, depth + 1);
       }
@@ -3013,13 +3022,13 @@ export function buildStandaloneFacebookPrompt({
           if (parentRow) {
             const parentAuthor = findFacebookPerson(state, parentRow.author)?.name || parentRow.author;
             focusLines.push(
-              `【被玩家直接回复的上级评论 ID：${parentRow.id}】作者：${parentAuthor}｜原话：「${clean(parentRow.text, 500)}」`
+              `【被玩家直接回复的上级评论 ID：${parentRow.id}】作者：${parentAuthor}｜原话：「${formatFacebookCommentSnippetForPrompt(parentRow, 500, { splitTrans: false })}」`
             );
           }
           const replyHint = includeBuiltinFormat
             ? `comment|c1|${p.id}|角色姓名|1m|回复内容|${foundC.row.id}`
             : `comment | id=c1 | post=${p.id} | parent=${foundC.row.id} | author=角色姓名 | time=1m | text=回复内容`;
-          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${clean(foundC.row.text, 500)}」——请务必用 ${replyHint} 直接挂载到该评论下形成楼中楼回复（优先让${parentRow ? `被回复者或` : ''}动态作者及熟人紧扣上文回应），并可补充同帖其他熟人接话与点赞互动！`);
+          focusLines.push(`【玩家刚发出的评论 ID：${foundC.row.id}】「${formatFacebookCommentSnippetForPrompt(foundC.row, 500, { splitTrans: false })}」——请务必用 ${replyHint} 直接挂载到该评论下形成楼中楼回复（优先让${parentRow ? `被回复者或` : ''}动态作者及熟人紧扣上文回应），并可补充同帖其他熟人接话与点赞互动！`);
         }
       } else {
         focusLines.push(`请围绕动态 ${p.id} 生成 2–5 条自然的角色/好友评论与楼中楼互动（先给顶级评论标 id=c1、c2，再安排 1–2 条指定 parent=c1 或上方已有评论 ID 的楼中楼接话/拆台回复）及点赞互动。`);

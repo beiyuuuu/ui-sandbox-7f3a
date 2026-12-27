@@ -1135,6 +1135,103 @@ export function formatIMessageContactMemoryForPrompt(memory, contactName = '') {
   return sections.join('\n\n');
 }
 
+function buildIMessageVisionMsgKey(msg) {
+  if (!isPlainObject(msg)) return '';
+  const cleanUrl = sanitizeIMessageImageUrl(msg.imageUrl);
+  if (!cleanUrl) return '';
+  return `${String(msg.id || '').trim()}|${String(msg.time || '').trim()}|${cleanUrl}`;
+}
+
+/**
+ * Computes deterministic multimodal `visionImages` (#1..#4) and per-message annotations
+ * shared across both `{{cp_im_recent_messages}}` preset slots and `buildStandaloneIMessagePrompt`.
+ */
+export function planIMessageVisionAttachments({
+  contactRecord = null,
+  playerParts = [],
+} = {}) {
+  const visionImages = [];
+  const msgObjAnnotations = new WeakMap();
+  const msgKeyAnnotations = new Map();
+  const historyIndices = [];
+  const pendingRetryIndices = [];
+
+  const registerImage = (rawImgUrl) => {
+    const safeImg = sanitizeIMessageImageUrl(rawImgUrl);
+    if (!safeImg) return 0;
+    const existingIdx = visionImages.indexOf(safeImg);
+    if (existingIdx >= 0) return existingIdx + 1;
+    if (visionImages.length >= 4) return 0;
+    visionImages.push(safeImg);
+    return visionImages.length;
+  };
+
+  const annotateMessage = (msg, entry) => {
+    if (!isPlainObject(msg) || !entry) return;
+    msgObjAnnotations.set(msg, entry);
+    const key = buildIMessageVisionMsgKey(msg);
+    if (key) msgKeyAnnotations.set(key, entry);
+  };
+
+  const rawParts = Array.isArray(playerParts) ? playerParts : [];
+  const hasExplicitParts = rawParts.some((p) => Boolean(extractIMessagePartText(p)));
+  const partImageIndices = rawParts.map((part) => (
+    isPlainObject(part) ? registerImage(part.imageUrl) : 0
+  ));
+
+  const allMsgs = Array.isArray(contactRecord?.messages) ? contactRecord.messages.filter(Boolean) : [];
+  if (!hasExplicitParts) {
+    // Refresh / retry flow: prioritize un-replied pending player photo messages first!
+    const pendingMsgs = allMsgs.filter((m) => m && m.pending);
+    for (const pm of pendingMsgs) {
+      const idx = registerImage(pm.imageUrl);
+      if (idx > 0) {
+        if (!pendingRetryIndices.includes(idx)) pendingRetryIndices.push(idx);
+        annotateMessage(pm, { index: idx, kind: 'pending_retry' });
+      }
+    }
+  }
+
+  // Carry up to 2 recent committed photos from the last 3 non-pending messages for follow-up visual continuity
+  const nonPendingMsgs = allMsgs.filter((m) => m && !m.pending);
+  if (visionImages.length < 4 && nonPendingMsgs.length > 0) {
+    const recentTail = nonPendingMsgs.slice(-3);
+    let carriedRecentCount = 0;
+    for (let i = recentTail.length - 1; i >= 0 && carriedRecentCount < 2 && visionImages.length < 4; i -= 1) {
+      const msg = recentTail[i];
+      const safeHistUrl = sanitizeIMessageImageUrl(msg?.imageUrl);
+      if (!safeHistUrl) continue;
+      const wasAlreadyIn = visionImages.includes(safeHistUrl);
+      const idx = registerImage(safeHistUrl);
+      if (idx > 0 && !wasAlreadyIn) {
+        carriedRecentCount += 1;
+        if (!historyIndices.includes(idx)) historyIndices.push(idx);
+        annotateMessage(msg, { index: idx, kind: 'history' });
+      } else if (idx > 0 && historyIndices.includes(idx)) {
+        annotateMessage(msg, { index: idx, kind: 'history' });
+      }
+    }
+  }
+
+  historyIndices.sort((a, b) => a - b);
+  pendingRetryIndices.sort((a, b) => a - b);
+
+  return {
+    visionImages,
+    partImageIndices,
+    hasExplicitParts,
+    historyIndices,
+    pendingRetryIndices,
+    getAnnotation(msg) {
+      if (!isPlainObject(msg)) return null;
+      const direct = msgObjAnnotations.get(msg);
+      if (direct) return direct;
+      const key = buildIMessageVisionMsgKey(msg);
+      return key ? (msgKeyAnnotations.get(key) || null) : null;
+    },
+  };
+}
+
 export function formatIMessageMessagesSlice(
   messages,
   {
@@ -1143,6 +1240,7 @@ export function formatIMessageMessagesSlice(
     limit = 20,
     excludePending = false,
     isGroup = false,
+    visionPlan = null,
   } = {}
 ) {
   if (!Array.isArray(messages) || messages.length === 0) return '';
@@ -1167,10 +1265,22 @@ export function formatIMessageMessagesSlice(
           else if (m.moneyStatus === 'returned') statusSuffix = isGroup ? '（已退回）' : '（对方已退回）';
         }
       }
+      let visionSuffix = '';
+      const ann = visionPlan && typeof visionPlan.getAnnotation === 'function' ? visionPlan.getAnnotation(m) : null;
+      if (ann && ann.index > 0) {
+        if (ann.kind === 'pending_retry') {
+          const isDefaultCap = /\[图片：(分享了一张照片|照片)\]/.test(cleanOrig);
+          visionSuffix = isDefaultCap
+            ? `（对应多模态附图#${ann.index} · 玩家已发出待你回复的真实图片，请直接观察附图真实画面细节自然回应，切勿把默认占位词当画面内容）`
+            : `（对应多模态附图#${ann.index} · 玩家已发出待你回复的真实原图，请结合真实画面细节与文字说明回应）`;
+        } else if (ann.kind === 'history') {
+          visionSuffix = `（对应多模态附图#${ann.index} · 系前文历史旧图，非本轮新发）`;
+        }
+      }
       const speaker = m.side === 'me'
         ? userName
         : (clampString(m.sender, 48, '') || contactName);
-      return `[${m.time || 'Today'}] ${speaker}：${quoteTag}${cleanOrig}${statusSuffix}`;
+      return `[${m.time || 'Today'}] ${speaker}：${quoteTag}${cleanOrig}${statusSuffix}${visionSuffix}`;
     })
     .join('\n');
 }
@@ -1361,8 +1471,47 @@ export function buildStandaloneIMessagePrompt({
   const sampleMemberA = groupMembers[0] || charName || '成员A';
   const sampleMemberB = groupMembers[1] || '成员B';
   const personaSnippet = clampString(userPersona, 320, '');
-  const cleanParts = (Array.isArray(playerParts) ? playerParts : [])
-    .map(extractIMessagePartText)
+  const visionPlan = planIMessageVisionAttachments({
+    contactRecord: targetRecord,
+    playerParts,
+  });
+  const { visionImages, partImageIndices, historyIndices, pendingRetryIndices } = visionPlan;
+
+  const rawPlayerParts = Array.isArray(playerParts) ? playerParts : [];
+  const cleanParts = rawPlayerParts
+    .map((part, idx) => {
+      const baseText = extractIMessagePartText(part);
+      if (!isPlainObject(part)) return baseText;
+      const imgIdx = partImageIndices[idx] || 0;
+      if (!imgIdx) return baseText;
+      const isDefaultPlaceholder =
+        part.hasUserCaption === false
+        || /\[图片：(分享了一张照片|照片)\]/.test(baseText);
+      if (isDefaultPlaceholder) {
+        const quote = normalizeIMessageQuote(part.quote);
+        const quotePrefix = quote ? `${formatIMessageQuoteToken(quote)} ` : '';
+        return `${quotePrefix}[玩家发来了一张真实图片（见多模态附图#${imgIdx}），请直接观察所附图片的真实画面细节、人物、文字或表情包来自然互动，切勿把默认占位词当画面内容]`.trim();
+      }
+      return `${baseText}（已同步附上真实原图：见多模态附图#${imgIdx}，请结合真实画面细节与文字说明回应）`;
+    })
+    .filter(Boolean);
+
+  const fallbackParts = rawPlayerParts
+    .map((part, idx) => {
+      const baseText = extractIMessagePartText(part);
+      if (!isPlainObject(part)) return baseText;
+      const imgIdx = partImageIndices[idx] || 0;
+      if (!imgIdx) return baseText;
+      const isDefaultPlaceholder =
+        part.hasUserCaption === false
+        || /\[图片：(分享了一张照片|照片)\]/.test(baseText);
+      if (isDefaultPlaceholder) {
+        const quote = normalizeIMessageQuote(part.quote);
+        const quotePrefix = quote ? `${formatIMessageQuoteToken(quote)} ` : '';
+        return `${quotePrefix}[玩家发来了一张照片（当前纯文本模型通道无法直接查看原图画面，请结合当前聊天语境自然接话或顺口问一句拍了什么，切勿脱离角色说系统报错）]`.trim();
+      }
+      return baseText;
+    })
     .filter(Boolean);
 
   const safeMsgLimit = Number.isFinite(Number(contextMessageCount)) && Number(contextMessageCount) > 0
@@ -1372,6 +1521,10 @@ export function buildStandaloneIMessagePrompt({
   const filteredMsgs = Array.isArray(targetRecord?.messages)
     ? targetRecord.messages.filter((m) => !(cleanParts.length > 0 && m?.pending))
     : [];
+  const pendingRetryMsgs = cleanParts.length === 0
+    ? filteredMsgs.filter((m) => m && m.pending)
+    : [];
+
   const recentHistory = suppressRecentInBase
     ? ''
     : formatIMessageMessagesSlice(filteredMsgs, {
@@ -1380,6 +1533,17 @@ export function buildStandaloneIMessagePrompt({
         limit: safeMsgLimit,
         excludePending: false,
         isGroup,
+        visionPlan,
+      });
+  const recentHistoryFallback = (suppressRecentInBase || visionImages.length === 0)
+    ? recentHistory
+    : formatIMessageMessagesSlice(filteredMsgs, {
+        userName,
+        contactName: targetContact,
+        limit: safeMsgLimit,
+        excludePending: false,
+        isGroup,
+        visionPlan: null,
       });
 
   const profileBlock = suppressProfileInBase
@@ -1440,65 +1604,102 @@ export function buildStandaloneIMessagePrompt({
     systemLines.push('\n【挂载的 iMessage 世界书规则】\n' + String(worldbookText).trim());
   }
 
-  const actionLines = [];
-  if (isGroup) {
-    if (isFaceTime) {
-      actionLines.push(
-        `【本次触发：玩家在群聊「${targetContact}」（成员：${groupMembers.join('、')}）中发起了多人 FaceTime】`,
-        cleanParts.length > 0 ? `玩家附带发送了消息：${cleanParts.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
-        `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，由 1–3 位在场或被惊动的群成员（用各自真实姓名，严禁用群名当发送者）输出接听、拒接吐槽或通话后的 2–5 条群聊气泡（严禁替玩家发言）。`
+  const historyLegendLine = historyIndices.length > 0
+    ? `（附图序号区分：多模态附图${historyIndices.map((n) => `#${n}`).join('、')}为前文聊天记录中已发过的历史旧图，仅供上下文追问参考，切勿当作本轮刚发的新图重复夸赞或复读！）`
+    : '';
+  const pendingRetryVisionHint = pendingRetryIndices.length > 0
+    ? `（其中待回复消息包含真实图片：见多模态附图${pendingRetryIndices.map((n) => `#${n}`).join('、')}，请直接观察附图真实画面细节自然回应）`
+    : '';
+
+  const buildActionLines = (partsForAction, includeVisionHints) => {
+    const lines = [];
+    if (isGroup) {
+      if (isFaceTime) {
+        lines.push(
+          `【本次触发：玩家在群聊「${targetContact}」（成员：${groupMembers.join('、')}）中发起了多人 FaceTime】`,
+          partsForAction.length > 0 ? `玩家附带发送了消息：${partsForAction.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
+          includeVisionHints ? historyLegendLine : '',
+          `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，由 1–3 位在场或被惊动的群成员（用各自真实姓名，严禁用群名当发送者）输出接听、拒接吐槽或通话后的 2–5 条群聊气泡（严禁替玩家发言）。`
+        );
+      } else if (partsForAction.length > 0) {
+        lines.push(
+          `【本次触发：玩家刚在 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）中发言（玩家气泡已上屏）】`,
+          ...partsForAction.map((p, i) => `消息${i + 1}：${p}（若含 [引用｜某人｜原话] 或 @某人，请确保被点名/被引用的成员优先正面接球！）`),
+          includeVisionHints ? historyLegendLine : '',
+          `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，结合各成员独立性格与彼此熟稔度，挑选 1–3 位群成员（使用各自真实姓名作为发送者，绝不用群名当发送者！）输出共 2–6 条鲜活自然的群聊气泡（可互相接话、拆台或用 [引用｜被引用人｜摘要] 回复特定消息；严禁重复输出玩家刚发的原话！）。`
+        );
+      } else if (pendingRetryMsgs.length > 0) {
+        lines.push(
+          `【本次触发：玩家已在群聊「${targetContact}」（群成员：${groupMembers.join('、')}）发出上述结尾处尚未被回复的 iMessage 消息${includeVisionHints ? pendingRetryVisionHint : ''}】`,
+          includeVisionHints ? historyLegendLine : '',
+          `请紧扣玩家发出的最新消息，以 [页面|聊天|${targetContact}] 开头挑选 1–3 位具体群成员输出 2–6 条自然群聊气泡（严禁重复输出玩家原话）。`
+        );
+      } else {
+        lines.push(
+          `【本次触发：玩家点开 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）】`,
+          includeVisionHints ? historyLegendLine : '',
+          `请结合近期剧情，以 [页面|聊天|${targetContact}] 开头输出群内 2–5 条各成员刚聊到的自然群聊气泡（每位发言者必须写具体成员姓名）。`
+        );
+      }
+    } else if (isFaceTime) {
+      lines.push(
+        `【本次触发：玩家向「${targetContact}」发起了 FaceTime 通话】`,
+        partsForAction.length > 0 ? `玩家附带发送了消息：${partsForAction.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
+        includeVisionHints ? historyLegendLine : '',
+        `请以「${targetContact}」的口吻在 <imessage-app> 中回复接听前/挂断后或正在通话时的 1–3 条自然 iMessage 消息（不要重复输出玩家消息）。`
       );
-    } else if (cleanParts.length > 0) {
-      actionLines.push(
-        `【本次触发：玩家刚在 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）中发言（玩家气泡已上屏）】`,
-        ...cleanParts.map((p, i) => `消息${i + 1}：${p}（若含 [引用｜某人｜原话] 或 @某人，请确保被点名/被引用的成员优先正面接球！）`),
-        `请在 <imessage-app> 中以 [页面|聊天|${targetContact}] 开头，结合各成员独立性格与彼此熟稔度，挑选 1–3 位群成员（使用各自真实姓名作为发送者，绝不用群名当发送者！）输出共 2–6 条鲜活自然的群聊气泡（可互相接话、拆台或用 [引用｜被引用人｜摘要] 回复特定消息；严禁重复输出玩家刚发的原话！）。`
+    } else if (partsForAction.length > 0) {
+      lines.push(
+        `【本次触发：玩家刚给「${targetContact}」发送了 iMessage（已显示在玩家屏幕上）】`,
+        ...partsForAction.map((p, i) => `消息${i + 1}：${p}`),
+        includeVisionHints ? historyLegendLine : '',
+        `请保持「${targetContact}」的人设与当下情绪（若玩家消息带有 [引用｜...｜...]，请紧扣被引用的那句前文自然回应），在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家刚发的原话！`
+      );
+    } else if (pendingRetryMsgs.length > 0) {
+      lines.push(
+        `【本次触发：玩家已给「${targetContact}」发出上述记录末尾待回复的 iMessage 消息${includeVisionHints ? pendingRetryVisionHint : ''}】`,
+        includeVisionHints ? historyLegendLine : '',
+        `请保持「${targetContact}」的人设与当下情绪，紧扣玩家刚发出的待回复消息，在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家原话！`
       );
     } else {
-      actionLines.push(
-        `【本次触发：玩家点开 iMessage 群聊「${targetContact}」（群成员：${groupMembers.join('、')}）】`,
-        `请结合近期剧情，以 [页面|聊天|${targetContact}] 开头输出群内 2–5 条各成员刚聊到的自然群聊气泡（每位发言者必须写具体成员姓名）。`
+      lines.push(
+        `【本次触发：玩家点开与「${targetContact}」的 iMessage 对话】`,
+        includeVisionHints ? historyLegendLine : '',
+        `请结合近期剧情，输出与「${targetContact}」的 2–4 条近期 iMessage 记录或对方刚发来的消息。`
       );
     }
-  } else if (isFaceTime) {
-    actionLines.push(
-      `【本次触发：玩家向「${targetContact}」发起了 FaceTime 通话】`,
-      cleanParts.length > 0 ? `玩家附带发送了消息：${cleanParts.map((p, i) => `消息${i + 1}「${p}」`).join(' ')}` : '',
-      `请以「${targetContact}」的口吻在 <imessage-app> 中回复接听前/挂断后或正在通话时的 1–3 条自然 iMessage 消息（不要重复输出玩家消息）。`
-    );
-  } else if (cleanParts.length > 0) {
-    actionLines.push(
-      `【本次触发：玩家刚给「${targetContact}」发送了 iMessage（已显示在玩家屏幕上）】`,
-      ...cleanParts.map((p, i) => `消息${i + 1}：${p}`),
-      `请保持「${targetContact}」的人设与当下情绪（若玩家消息带有 [引用｜...｜...]，请紧扣被引用的那句前文自然回应），在 <imessage-app> 中只输出「${targetContact}」回复的 1–3 条消息（[iMessage|${targetContact}：...]），严禁重复输出玩家刚发的原话！`
-    );
-  } else {
-    actionLines.push(
-      `【本次触发：玩家点开与「${targetContact}」的 iMessage 对话】`,
-      `请结合近期剧情，输出与「${targetContact}」的 2–4 条近期 iMessage 记录或对方刚发来的消息。`
-    );
-  }
+    return lines.filter(Boolean).join('\n');
+  };
 
   const sessionHeader = isGroup
     ? `玩家：${userName}；当前会话类型：【多人 iMessage 群聊】；群聊名称：「${targetContact}」；本群全部 NPC 成员名单（仅限以下成员可发言，严禁把群名当人名）：${groupMembers.join('、')}`
     : `玩家：${userName}；当前一对一私聊对象：${targetContact}`;
 
-  // Strictly isolated conversation context: NEVER includes other conversations' messages or unread summaries!
-  const userContent = [
+  const assembleUserPrompt = (histSlice, actBlock) => [
     sessionHeader,
     personaSnippet ? `玩家人设：${personaSnippet}` : '',
     dirBlock,
     profileBlock,
     memoryBlock,
-    recentHistory ? `${isGroup ? `群聊「${targetContact}」` : `与「${targetContact}」`}的最近聊天记录（共保存 ${filteredMsgs.length} 条，本次注入最近 ${Math.min(filteredMsgs.length, safeMsgLimit)} 条）：\n${recentHistory}` : '',
+    histSlice ? `${isGroup ? `群聊「${targetContact}」` : `与「${targetContact}」`}的最近聊天记录（共保存 ${filteredMsgs.length} 条，本次注入最近 ${Math.min(filteredMsgs.length, safeMsgLimit)} 条）：\n${histSlice}` : '',
     recentStory ? `近期线下剧情上下文：\n${recentStory}` : '',
-    actionLines.filter(Boolean).join('\n'),
+    actBlock,
   ]
     .filter(Boolean)
     .join('\n\n');
 
+  // Strictly isolated conversation context: NEVER includes other conversations' messages or unread summaries!
+  const userContent = assembleUserPrompt(recentHistory, buildActionLines(cleanParts, true));
+  const userFallbackContent = visionImages.length > 0
+    ? assembleUserPrompt(recentHistoryFallback, buildActionLines(fallbackParts, false))
+    : '';
+
   return [
     { role: 'system', content: systemLines.join('\n') },
-    { role: 'user', content: userContent },
+    {
+      role: 'user',
+      content: userContent,
+      ...(visionImages.length > 0 ? { image: visionImages, fallbackContent: userFallbackContent } : {}),
+    },
   ];
 }

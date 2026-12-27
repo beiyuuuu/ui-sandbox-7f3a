@@ -15,6 +15,47 @@ const MAX_AI_TITLE_CHARS = 48;
 const MAX_AI_ERROR_CHARS = 240;
 const MAX_AI_SKILLS = 40;
 const MAX_AI_DOSSIER_CHARS = 5200;
+export const MAX_AI_IMAGES_PER_MESSAGE = 4;
+const MAX_AI_IMAGE_DATA_URL_LEN = 8000000;
+const MAX_AI_IMAGE_HTTP_URL_LEN = 2048;
+
+export function sanitizeAiImageUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/[\x00-\x1f"'<>()\\]/.test(trimmed)) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:image/svg')) {
+    return '';
+  }
+  if (/^\/?user\/images\/[A-Za-z0-9_.\-\/%+@]+$/.test(trimmed)) {
+    if (trimmed.includes('..') || trimmed.length > 1024) return '';
+    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  }
+  if (/^https?:\/\/[^\s"'<>`()\\]+$/i.test(trimmed)) {
+    return trimmed.length <= MAX_AI_IMAGE_HTTP_URL_LEN ? trimmed : '';
+  }
+  const dataMatch = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  if (dataMatch) {
+    const fmt = dataMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : dataMatch[1].toLowerCase();
+    const cleanData = `data:image/${fmt};base64,${dataMatch[2].replace(/\s+/g, '')}`;
+    return cleanData.length <= MAX_AI_IMAGE_DATA_URL_LEN ? cleanData : '';
+  }
+  return '';
+}
+
+export function sanitizeAiImagesList(raw) {
+  const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+  const out = [];
+  for (const item of list) {
+    const clean = sanitizeAiImageUrl(item);
+    if (clean && !out.includes(clean)) {
+      out.push(clean);
+      if (out.length >= MAX_AI_IMAGES_PER_MESSAGE) break;
+    }
+  }
+  return out;
+}
 
 export const AI_SKILLS_EXPORT_FORMAT = 'st-cyber-phone-ai-skills-v1';
 
@@ -456,18 +497,23 @@ function normalizeAiMessage(rawMsg, idx, baseTs = 1700000000000) {
   if (!isPlainObject(rawMsg)) return null;
   const role = rawMsg.role === 'assistant' ? 'assistant' : rawMsg.role === 'user' ? 'user' : '';
   if (!role) return null;
-  const content = cleanMessageContent(rawMsg.content ?? rawMsg.text, {
+  const images = role === 'user'
+    ? sanitizeAiImagesList(rawMsg.images ?? (rawMsg.imageUrl ? [rawMsg.imageUrl] : []))
+    : [];
+  const rawCleaned = cleanMessageContent(rawMsg.content ?? rawMsg.text, {
     stripReasoning: role === 'assistant',
   });
+  const content = rawCleaned || (images.length > 0 ? '[发送了图片]' : '');
   if (!content) return null;
   const createdAt = normalizeTimestamp(rawMsg.createdAt, baseTs + idx);
   const id =
     cleanSingleLine(rawMsg.id, 80, '') ||
-    `aim_${stableHash(`${role}|${createdAt}|${idx}|${content.slice(0, 40)}`)}`;
+    `aim_${stableHash(`${role}|${createdAt}|${idx}|${content.slice(0, 40)}|${images[0]?.slice(-24) || ''}`)}`;
   return {
     id,
     role,
     content,
+    ...(images.length > 0 ? { images } : {}),
     createdAt,
   };
 }
@@ -523,7 +569,10 @@ function cloneAiThread(thread) {
     title: thread.title,
     mode: thread.mode,
     updatedAt: thread.updatedAt,
-    messages: thread.messages.map((m) => ({ ...m })),
+    messages: thread.messages.map((m) => ({
+      ...m,
+      ...(Array.isArray(m.images) && m.images.length > 0 ? { images: m.images.slice() } : {}),
+    })),
   };
 }
 
@@ -831,7 +880,9 @@ export function appendUserAiMessage(aiState, payload = {}) {
   let next = normalizeAiState(aiState);
   const opts = isPlainObject(payload) ? payload : {};
   const now = normalizeTimestamp(opts.createdAt ?? opts.now, Date.now());
-  const content = cleanMessageContent(opts.content ?? opts.text, { stripReasoning: false });
+  const images = sanitizeAiImagesList(opts.images ?? (opts.imageUrl ? [opts.imageUrl] : []));
+  const rawContent = cleanMessageContent(opts.content ?? opts.text, { stripReasoning: false });
+  const content = rawContent || (images.length > 0 ? '[发送了图片]' : '');
 
   if (!content) {
     return {
@@ -842,6 +893,9 @@ export function appendUserAiMessage(aiState, payload = {}) {
       applied: false,
     };
   }
+
+  const fallbackTitle = images.length > 0 ? '图片识图对话' : '新对话';
+  const derivedTitle = deriveThreadTitleFromText(rawContent, fallbackTitle);
 
   const desiredMode =
     opts.mode === 'user' || opts.mode === 'meta' ? opts.mode : next.mode;
@@ -859,7 +913,7 @@ export function appendUserAiMessage(aiState, payload = {}) {
     const createdRes = createAiThread(next, {
       id: requestedThreadId || undefined,
       mode: desiredMode,
-      title: deriveThreadTitleFromText(content, '新对话'),
+      title: derivedTitle,
       now,
     });
     next = createdRes.state;
@@ -876,16 +930,17 @@ export function appendUserAiMessage(aiState, payload = {}) {
   }
 
   if (!hadUserMessage && isDefaultUntouchedTitle(thread.title)) {
-    thread.title = deriveThreadTitleFromText(content, '新对话');
+    thread.title = derivedTitle;
   }
 
   const msgId =
     cleanSingleLine(opts.id, 80, '') ||
-    `aim_u_${now.toString(36)}_${stableHash(`${thread.id}|${thread.messages.length}|${content.slice(0, 32)}`)}`;
+    `aim_u_${now.toString(36)}_${stableHash(`${thread.id}|${thread.messages.length}|${content.slice(0, 32)}|${images[0]?.slice(-24) || ''}`)}`;
   const message = {
     id: msgId,
     role: 'user',
     content,
+    ...(images.length > 0 ? { images } : {}),
     createdAt: now,
   };
 
@@ -1296,7 +1351,11 @@ export function buildStandaloneAiPrompt({
   for (let i = 0; i < rawTurns.length; i += 1) {
     const norm = normalizeAiMessage(rawTurns[i], i);
     if (norm) {
-      validTurns.push({ role: norm.role, content: norm.content });
+      validTurns.push({
+        role: norm.role,
+        content: norm.content,
+        ...(Array.isArray(norm.images) && norm.images.length > 0 ? { images: norm.images } : {}),
+      });
     }
   }
 
@@ -1304,7 +1363,35 @@ export function buildStandaloneAiPrompt({
     validTurns.pop();
   }
 
-  const boundedTurns = validTurns.slice(-16);
+  const slicedTurns = validTurns.slice(-16);
+  // Attach multimodal `image` onto the newest user turns (up to 4 images total across the prompt)
+  let remainingImageBudget = 4;
+  const keepImagesByTurnIdx = new Map();
+  for (let i = slicedTurns.length - 1; i >= 0 && remainingImageBudget > 0; i -= 1) {
+    const t = slicedTurns[i];
+    if (t.role === 'user' && Array.isArray(t.images) && t.images.length > 0) {
+      const allowed = t.images.slice(0, remainingImageBudget);
+      keepImagesByTurnIdx.set(i, allowed);
+      remainingImageBudget -= allowed.length;
+    }
+  }
+  const boundedTurns = slicedTurns.map((t, idx) => {
+    const turnImages = keepImagesByTurnIdx.get(idx) || [];
+    const isImageOnlyPlaceholder = t.content === '[发送了图片]';
+    const promptContent = (isImageOnlyPlaceholder && turnImages.length > 0)
+      ? '请查看我发送的图片并详细回应。'
+      : t.content;
+    const fallbackContent = turnImages.length > 0
+      ? (isImageOnlyPlaceholder
+          ? '[我发送了图片，但当前模型为纯文本通道无法直接接收图像，请自然礼貌地说明当前无法直接看图，并请我用文字描述画面内容或复制图内文字]'
+          : `[附图 ×${turnImages.length}（当前纯文本模型通道未能传入原图画面）]\n${t.content}`)
+      : '';
+    return {
+      role: t.role,
+      content: promptContent,
+      ...(turnImages.length > 0 ? { image: turnImages, fallbackContent } : {}),
+    };
+  });
   if (boundedTurns.length === 0) {
     boundedTurns.push({
       role: 'user',

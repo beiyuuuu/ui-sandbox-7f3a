@@ -1,9 +1,11 @@
 import {
   NOTES_TRACKED_APPS,
+  PINNED_PUBLIC_MEMORY_NOTE_ID,
   createFreshNotesState,
   normalizeNotesState,
   collectNotesIncrementalDelta,
 } from '../core/notes-protocol.js';
+import { buildPublicSocialMemoryOverview } from '../core/cross-app-bridge.js';
 
 const APP_LABEL_MAP = Object.freeze(Object.fromEntries(NOTES_TRACKED_APPS));
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -45,6 +47,14 @@ const ICON_SPECS = {
   pin: [
     ['path', { d: 'm14.5 4.5 5 5-2.2 2.2-.9-.3-3.5 3.5.4 2.3-1.4 1.4-3.7-3.7-4.2 4.2' }],
     ['path', { d: 'm8.2 14.9-3.1-3.1 1.4-1.4 2.3.4 3.5-3.5-.3-.9L14.5 4.5' }],
+  ],
+  globe: [
+    ['circle', { cx: '12', cy: '12', r: '8.8' }],
+    ['path', { d: 'M3.5 12h17M12 3.3c2.4 2.3 3.7 5.4 3.7 8.7s-1.3 6.4-3.7 8.7c-2.4-2.3-3.7-5.4-3.7-8.7s1.3-6.4 3.7-8.7Z' }],
+  ],
+  copy: [
+    ['rect', { x: '8.5', y: '8.5', width: '11', height: '11', rx: '2.2' }],
+    ['path', { d: 'M15.5 8.5V6.6a2.1 2.1 0 0 0-2.1-2.1H6.6a2.1 2.1 0 0 0-2.1 2.1v6.8a2.1 2.1 0 0 0 2.1 2.1h1.9' }],
   ],
   refresh: [
     ['path', { d: 'M20 11.5A8 8 0 1 1 17.7 6' }],
@@ -546,6 +556,202 @@ export function createNotesSubApp(callbacks = {}) {
     return row;
   }
 
+  function buildPinnedPublicMemorySection(doc, notesState, publicOverview) {
+    const sec = makeEl(doc, 'section', 'st-cp-nt-section');
+    const head = makeEl(doc, 'div', 'st-cp-nt-section-head');
+    head.appendChild(createSvgIcon(doc, 'pin', 12, 2.1));
+    head.appendChild(makeEl(doc, 'span', '', '置顶 · 跨 App 线上公共记忆'));
+    sec.appendChild(head);
+
+    const groupCard = makeEl(doc, 'div', 'st-cp-nt-group-card st-cp-nt-group-card--pubmem');
+    const row = makeEl(doc, 'article', 'st-cp-nt-row st-cp-nt-row--pubmem');
+
+    const openBtn = makeEl(doc, 'button', 'st-cp-nt-row-main');
+    openBtn.type = 'button';
+
+    const titleLine = makeEl(doc, 'div', 'st-cp-nt-row-title-line');
+    titleLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-title', '当前线上社媒公共记忆'));
+    const liveBadge = makeEl(
+      doc,
+      'span',
+      `st-cp-nt-pubmem-chip${notesState.publicMemoryEnabled !== false ? ' is-live' : ' is-paused'}`,
+      notesState.publicMemoryEnabled !== false ? '实时互通' : '已暂停'
+    );
+    titleLine.appendChild(liveBadge);
+    const chev = makeEl(doc, 'span', 'st-cp-nt-row-chevron');
+    chev.appendChild(createSvgIcon(doc, 'chevronRight', 14, 2.2));
+    titleLine.appendChild(chev);
+    openBtn.appendChild(titleLine);
+
+    const customNote = String(notesState.publicMemoryNote || '').trim();
+    const previewSnippet = customNote
+      ? `[置顶补充] ${formatCleanSingleLineSnippet(customNote)} · ${publicOverview.summaryLine}`
+      : publicOverview.summaryLine;
+
+    const subLine = makeEl(doc, 'div', 'st-cp-nt-row-sub');
+    subLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-date', publicOverview.hasLiveContent ? '实时' : '待刷新'));
+    subLine.appendChild(makeEl(doc, 'span', 'st-cp-nt-row-snippet', previewSnippet));
+    openBtn.appendChild(subLine);
+
+    openBtn.addEventListener('click', () => {
+      local.activeNoteId = PINNED_PUBLIC_MEMORY_NOTE_ID;
+      safeCall(callbacks.onSelectNote, { noteId: PINNED_PUBLIC_MEMORY_NOTE_ID });
+    });
+    row.appendChild(openBtn);
+
+    const footLine = makeEl(doc, 'div', 'st-cp-nt-row-foot');
+    const folderMeta = makeEl(doc, 'div', 'st-cp-nt-row-folder');
+    folderMeta.appendChild(createSvgIcon(doc, 'globe', 12, 1.9));
+    folderMeta.appendChild(makeEl(doc, 'span', '', '微博 · X · FB · 朋友圈 · 信息（公域池）'));
+
+    const isEnabled = notesState.publicMemoryEnabled !== false;
+    const pill = makeEl(
+      doc,
+      'button',
+      `st-cp-nt-status-pill ${isEnabled ? 'st-cp-nt-status-pill--synced' : 'st-cp-nt-status-pill--hold'}`
+    );
+    pill.type = 'button';
+    pill.title = isEnabled
+      ? '线上社媒刷新时自动跨 App 注入给 AI（点击可临时暂停）'
+      : '已暂停跨 App 公共记忆注入（点击恢复自动注入）';
+    pill.appendChild(makeEl(doc, 'span', `st-cp-nt-status-dot ${isEnabled ? 'is-synced' : 'is-hold'}`));
+    pill.appendChild(makeEl(doc, 'span', '', isEnabled ? '线上刷新自动发给 AI' : '已暂停跨 App 注入'));
+    pill.addEventListener('click', (ev) => {
+      if (typeof ev?.stopPropagation === 'function') ev.stopPropagation();
+      safeCall(callbacks.onUpdateNotesPrefs, { publicMemoryEnabled: !isEnabled });
+    });
+
+    footLine.appendChild(folderMeta);
+    footLine.appendChild(pill);
+    row.appendChild(footLine);
+
+    groupCard.appendChild(row);
+    sec.appendChild(groupCard);
+    return sec;
+  }
+
+  function buildPublicMemoryDetailFragment(doc, notesState, publicOverview) {
+    const frag = doc.createDocumentFragment();
+    const copyBtn = makeEl(doc, 'button', 'st-cp-nt-icon-btn');
+    copyBtn.type = 'button';
+    copyBtn.setAttribute('aria-label', '复制线上公共记忆全文');
+    copyBtn.title = '复制当前线上公共记忆全文';
+    copyBtn.appendChild(createSvgIcon(doc, 'copy', 15, 1.9));
+    copyBtn.addEventListener('click', () => {
+      const extra = String(notesState.publicMemoryNote || '').trim();
+      const fullCopy = [
+        publicOverview.sectionsText,
+        extra ? `【手动置顶补充】\n${extra}` : '',
+      ].filter(Boolean).join('\n\n');
+      const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      if (win?.navigator?.clipboard?.writeText) {
+        win.navigator.clipboard.writeText(fullCopy).catch(() => {});
+      }
+      copyBtn.classList.add('is-active');
+      setTimeout(() => copyBtn.classList.remove('is-active'), 900);
+    });
+
+    const doneBtn = makeEl(doc, 'button', 'st-cp-nt-done-btn', '完成');
+    doneBtn.type = 'button';
+    doneBtn.addEventListener('click', () => {
+      local.activeNoteId = '';
+      safeCall(callbacks.onSelectNote, { noteId: '' });
+    });
+
+    frag.appendChild(buildNavBar(doc, {
+      backLabel: '备忘录',
+      centerTitle: '线上社媒公共记忆',
+      onBack: () => {
+        local.activeNoteId = '';
+        safeCall(callbacks.onSelectNote, { noteId: '' });
+      },
+      rightButtons: [copyBtn, doneBtn],
+      isEditor: true,
+    }));
+
+    const scroll = makeEl(doc, 'div', 'st-cp-nt-editor-scroll');
+    scroll.appendChild(
+      makeEl(
+        doc,
+        'div',
+        'st-cp-nt-editor-stamp',
+        '线上刷新跨 App 自动发给 AI · 严格剔除匿名小号、锁推私密号与一对一私聊'
+      )
+    );
+
+    const titleEl = makeEl(doc, 'div', 'st-cp-nt-pubmem-detail-title', '当前线上社媒公共记忆');
+    scroll.appendChild(titleEl);
+
+    const sourceRow = makeEl(doc, 'div', 'st-cp-nt-editor-sources');
+    for (const tag of [
+      `#热搜趋势 ${publicOverview.stats.trendCount}`,
+      `#公域动态 ${publicOverview.stats.publicPostCount}`,
+      `#跨平台人物 ${publicOverview.stats.personCount}`,
+      `#机构官号 ${publicOverview.stats.orgCount}`,
+    ]) {
+      sourceRow.appendChild(makeEl(doc, 'span', 'st-cp-nt-editor-tag', tag));
+    }
+    scroll.appendChild(sourceRow);
+
+    const liveCard = makeEl(doc, 'section', 'st-cp-nt-pubmem-box');
+    const liveHead = makeEl(doc, 'div', 'st-cp-nt-pubmem-box__head');
+    liveHead.appendChild(createSvgIcon(doc, 'globe', 13, 2));
+    liveHead.appendChild(makeEl(doc, 'span', '', '实时跨平台公域汇总（随各 App 刷新自动更新）'));
+    liveCard.appendChild(liveHead);
+    liveCard.appendChild(makeEl(doc, 'div', 'st-cp-nt-pubmem-box__body', publicOverview.sectionsText));
+    scroll.appendChild(liveCard);
+
+    const editCard = makeEl(doc, 'section', 'st-cp-nt-pubmem-edit');
+    const editHead = makeEl(doc, 'div', 'st-cp-nt-pubmem-box__head');
+    editHead.appendChild(createSvgIcon(doc, 'pin', 12.5, 2.05));
+    editHead.appendChild(makeEl(doc, 'span', '', '手动置顶补充 / 公域共识备注（选填 · 跨 App 刷新一并发给 AI）'));
+    editCard.appendChild(editHead);
+
+    const noteArea = makeEl(doc, 'textarea', 'st-cp-nt-pubmem-textarea');
+    noteArea.placeholder = '可在此补充希望所有社媒 AI 跨应用刷帖时共同知晓的公开背景、近期大事件或账号备注（留空不占 Token）…';
+    noteArea.setAttribute('data-nt-focus', 'public-memory-supplement');
+    noteArea.value = notesState.publicMemoryNote || '';
+    noteArea.addEventListener('input', () => {
+      notesState.publicMemoryNote = noteArea.value;
+      safeCall(callbacks.onUpdateNotesPrefs, {
+        publicMemoryNote: noteArea.value,
+        silent: true,
+      });
+    });
+    editCard.appendChild(noteArea);
+    scroll.appendChild(editCard);
+
+    frag.appendChild(scroll);
+
+    const foot = makeEl(doc, 'footer', 'st-cp-nt-editor-foot');
+    const seg = makeEl(doc, 'div', 'st-cp-nt-seg');
+    const isEnabled = notesState.publicMemoryEnabled !== false;
+
+    const onBtn = makeEl(doc, 'button', `st-cp-nt-seg-btn${isEnabled ? ' is-active' : ''}`);
+    onBtn.type = 'button';
+    onBtn.setAttribute('aria-pressed', isEnabled ? 'true' : 'false');
+    onBtn.appendChild(makeEl(doc, 'span', 'st-cp-nt-status-dot is-synced'));
+    onBtn.appendChild(makeEl(doc, 'span', '', '线上刷新自动发给 AI'));
+    onBtn.addEventListener('click', () => {
+      safeCall(callbacks.onUpdateNotesPrefs, { publicMemoryEnabled: true });
+    });
+
+    const offBtn = makeEl(doc, 'button', `st-cp-nt-seg-btn st-cp-nt-seg-btn--hold${!isEnabled ? ' is-active' : ''}`);
+    offBtn.type = 'button';
+    offBtn.setAttribute('aria-pressed', !isEnabled ? 'true' : 'false');
+    offBtn.appendChild(makeEl(doc, 'span', 'st-cp-nt-status-dot is-hold'));
+    offBtn.appendChild(makeEl(doc, 'span', '', '暂停跨 App 注入'));
+    offBtn.addEventListener('click', () => {
+      safeCall(callbacks.onUpdateNotesPrefs, { publicMemoryEnabled: false });
+    });
+
+    seg.appendChild(onBtn);
+    seg.appendChild(offBtn);
+    foot.appendChild(seg);
+    frag.appendChild(foot);
+    return frag;
+  }
+
   function buildNotesSectionBlock(doc, headingText, iconName, items, currentStoryFloor) {
     const sec = makeEl(doc, 'section', 'st-cp-nt-section');
     if (headingText) {
@@ -564,7 +770,7 @@ export function createNotesSubApp(callbacks = {}) {
     return sec;
   }
 
-  function buildListFragment(doc, notesState, deltaReport, isGenerating, currentStoryFloor = 0) {
+  function buildListFragment(doc, notesState, deltaReport, publicOverview, isGenerating, currentStoryFloor = 0) {
     const frag = doc.createDocumentFragment();
 
     const moreBtn = makeEl(
@@ -666,28 +872,31 @@ export function createNotesSubApp(callbacks = {}) {
       }
 
       const sections = [];
+      const pubHay = `当前线上社媒公共记忆\n${publicOverview.sectionsText || ''}\n${notesState.publicMemoryNote || ''}`.toLowerCase();
+      const showPinnedPublic = !q || pubHay.includes(q);
+      if (showPinnedPublic) {
+        sections.push(buildPinnedPublicMemorySection(doc, notesState, publicOverview));
+      }
+
       if (filtered.length === 0) {
-        const emptyBox = makeEl(doc, 'div', 'st-cp-nt-empty');
-        emptyBox.appendChild(makeEl(
-          doc,
-          'div',
-          'st-cp-nt-empty__title',
-          q ? '无结果' : '暂无备忘录'
-        ));
-        emptyBox.appendChild(makeEl(
-          doc,
-          'div',
-          'st-cp-nt-empty__sub',
-          q ? '换个关键词试试。' : '在上方一键总结手机新动态，或点右下角手写新备忘录。'
-        ));
-        sections.push(emptyBox);
+        if (q && !showPinnedPublic) {
+          const emptyBox = makeEl(doc, 'div', 'st-cp-nt-empty');
+          emptyBox.appendChild(makeEl(doc, 'div', 'st-cp-nt-empty__title', '无结果'));
+          emptyBox.appendChild(makeEl(doc, 'div', 'st-cp-nt-empty__sub', '换个关键词试试。'));
+          sections.push(emptyBox);
+        } else if (!q) {
+          const emptyBox = makeEl(doc, 'div', 'st-cp-nt-empty');
+          emptyBox.appendChild(makeEl(doc, 'div', 'st-cp-nt-empty__title', '暂无楼层归档备忘录'));
+          emptyBox.appendChild(makeEl(doc, 'div', 'st-cp-nt-empty__sub', '在上方一键总结手机新动态，或点右下角手写新备忘录。'));
+          sections.push(emptyBox);
+        }
       } else if (q) {
         sections.push(buildNotesSectionBlock(doc, '最佳匹配', '', filtered, currentStoryFloor));
       } else {
         const activeItems = filtered.filter((it) => it.status === 'queued');
         const otherItems = filtered.filter((it) => it.status !== 'queued');
         if (activeItems.length > 0 && otherItems.length > 0) {
-          sections.push(buildNotesSectionBlock(doc, '置顶 · 待带入正戏', 'pin', activeItems, currentStoryFloor));
+          sections.push(buildNotesSectionBlock(doc, '待带入正戏', 'pin', activeItems, currentStoryFloor));
           sections.push(buildNotesSectionBlock(doc, '备忘录', '', otherItems, currentStoryFloor));
         } else if (activeItems.length > 0) {
           sections.push(buildNotesSectionBlock(doc, '待带入正戏', 'pin', activeItems, currentStoryFloor));
@@ -926,19 +1135,27 @@ export function createNotesSubApp(callbacks = {}) {
     const focusInfo = captureFocus(doc);
     const notesState = resolveEffectiveState(vm);
     const deltaReport = resolveDeltaReport(vm, notesState);
+    const chatStateForOverview = isObj(vm?.chatState) ? vm.chatState : { apps: { notes: notesState } };
+    const charName = typeof vm?.charName === 'string' && vm.charName.trim() ? vm.charName.trim() : '';
+    const userName = typeof vm?.userName === 'string' && vm.userName.trim() ? vm.userName.trim() : '玩家';
+    const publicOverview = buildPublicSocialMemoryOverview(chatStateForOverview, { charName, userName });
     const isGenerating = Boolean(vm?.isGenerating);
     const currentStoryFloor = Number(vm?.currentStoryFloor ?? vm?.lastFloorIdx ?? 0) || 0;
     const effectiveActiveId = notesState.activeNoteId || local.activeNoteId || '';
-    const activeItem = effectiveActiveId
+    const viewingPinnedPublic = effectiveActiveId === PINNED_PUBLIC_MEMORY_NOTE_ID;
+    const activeItem = !viewingPinnedPublic && effectiveActiveId
       ? notesState.items.find((it) => it.id === effectiveActiveId) || null
       : null;
 
-    if (activeItem) {
+    if (viewingPinnedPublic) {
+      rootEl.dataset.ntView = 'editor';
+      rootEl.replaceChildren(buildPublicMemoryDetailFragment(doc, notesState, publicOverview));
+    } else if (activeItem) {
       rootEl.dataset.ntView = 'editor';
       rootEl.replaceChildren(buildEditorFragment(doc, notesState, activeItem, isGenerating, currentStoryFloor));
     } else {
       rootEl.dataset.ntView = 'list';
-      rootEl.replaceChildren(buildListFragment(doc, notesState, deltaReport, isGenerating, currentStoryFloor));
+      rootEl.replaceChildren(buildListFragment(doc, notesState, deltaReport, publicOverview, isGenerating, currentStoryFloor));
     }
     restoreFocus(focusInfo);
     return rootEl;

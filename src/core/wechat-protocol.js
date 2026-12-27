@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 import { parseHumanSocialCount } from './protocol.js';
 export const WECHAT_TAG_OPEN = '<wechat-moments>';
 export const WECHAT_TAG_CLOSE = '</wechat-moments>';
@@ -276,29 +277,10 @@ export function safeWeChatUrl(url) {
 /**
  * Splits optional bilingual `Original⟡中文译文⟡` text cleanly.
  */
+
+
 export function splitWeChatTranslation(text) {
-  const value = String(text ?? '');
-  const start = value.indexOf('⟡');
-  if (start < 0) {
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const end = value.indexOf('⟡', start + 1);
-  if (end < 0) {
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const translation = value.slice(start + 1, end);
-  if (!translation.trim()) {
-    return {
-      original: value.slice(0, start) + value.slice(end + 1),
-      translation: '',
-      hasTranslation: false,
-    };
-  }
-  return {
-    original: value.slice(0, start),
-    translation,
-    hasTranslation: true,
-  };
+  return splitMultiPairBilingualText(text);
 }
 
 function normalizeVisibility(value, fallback = 'public') {

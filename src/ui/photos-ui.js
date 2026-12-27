@@ -429,6 +429,7 @@ export function createPhotosSubApp(host = {}) {
     chromeHidden: false,
     infoOpen: false,
     shareMenuOpen: false,
+    copyingClean: false,
     exportingClean: false,
     batchExportingClean: false,
     uploading: false,
@@ -829,6 +830,13 @@ export function createPhotosSubApp(host = {}) {
     return true;
   }
 
+  const STEALTH_BLOCKED_MSG = '当前浏览器拦截了画布像素重绘，无法清除 Alpha 隐写水印';
+
+  function isBrowserStealthScrubBlocked(doc, res) {
+    if (!doc || !res || !res.ok) return false;
+    return !res.strippedStealth && !res.sourceIsAlphaFreeJpeg;
+  }
+
   async function performSingleCleanExportDownload(doc, detail, fileNameBase) {
     // CRITICAL: Always export from untouched original URL (`displayUrl` / `url`), NEVER `thumbUrl`!
     const res = await exportCleanImageWithoutMetadata({
@@ -837,6 +845,9 @@ export function createPhotosSubApp(host = {}) {
       doc,
     });
     if (res && res.ok && (res.blob || res.bytes)) {
+      if (isBrowserStealthScrubBlocked(doc, res)) {
+        return { ok: false, res, blockedByFingerprinting: true, error: STEALTH_BLOCKED_MSG };
+      }
       const blobObj = res.blob || (typeof Blob === 'function'
         ? new Blob([res.bytes], { type: res.mimeType || 'image/png' })
         : null);
@@ -866,8 +877,106 @@ export function createPhotosSubApp(host = {}) {
     return { ok: false, res, error: (res && res.error) || '导出净图失败' };
   }
 
+  async function buildCleanPngBlobForClipboard(doc, detail, fileNameBase) {
+    // CRITICAL: Always export from untouched original URL (`displayUrl` / `url`), NEVER `thumbUrl`!
+    const res = await exportCleanImageWithoutMetadata({
+      imageUrl: detail?.displayUrl || detail?.url || '',
+      fileNameBase: fileNameBase || detail?.title || 'cyberphone_photo',
+      doc,
+    });
+    if (!res || !res.ok || (!res.blob && !res.bytes)) {
+      throw new Error((res && res.error) || '生成无元数据净图失败');
+    }
+    if (isBrowserStealthScrubBlocked(doc, res)) {
+      throw new Error(STEALTH_BLOCKED_MSG);
+    }
+    const mime = String(res.mimeType || res.blob?.type || '').toLowerCase();
+    if (mime && mime !== 'image/png') {
+      throw new Error('当前环境无法将图片编码为剪贴板所需的 PNG 格式，请改用「导出无元数据净图」');
+    }
+    if (res.blob && res.blob.type === 'image/png') {
+      return res.blob;
+    }
+    if (typeof Blob === 'function' && (res.bytes || res.blob)) {
+      return new Blob([res.bytes || res.blob], { type: 'image/png' });
+    }
+    throw new Error('当前环境不支持生成剪贴板图片对象');
+  }
+
+  async function copyCleanPhotoToClipboard(detail, srcLabel) {
+    if (!detail || local.copyingClean || local.exportingClean || local.batchExportingClean) return null;
+    const clipboard = globalThis.navigator?.clipboard;
+    const ClipboardItemCtor = globalThis.ClipboardItem;
+    if (!clipboard || typeof clipboard.write !== 'function' || typeof ClipboardItemCtor !== 'function') {
+      rerender();
+      notify('当前浏览器不支持直接写入图片剪贴板（需 HTTPS 或 localhost），请改用「导出无元数据净图」', 'info');
+      return { ok: false, unsupported: true };
+    }
+
+    const doc = getDoc();
+    const stem = detail.title || srcLabel || 'cyberphone_photo';
+    let blobBuildErr = null;
+    const pngBlobPromise = buildCleanPngBlobForClipboard(doc, detail, stem).catch((err) => {
+      blobBuildErr = err;
+      throw err;
+    });
+    // Prevent spurious UnhandledPromiseRejection if ClipboardItemCtor rejects/throws before awaiting
+    pngBlobPromise.catch(() => {});
+
+    // Invoke clipboard.write synchronously inside user click turn first so Safari / iOS WebKit
+    // keeps transient user activation alive while clean canvas redraw + stealth scrub runs.
+    let directWritePromise = null;
+    let syncConstructErr = null;
+    try {
+      const item = new ClipboardItemCtor({ 'image/png': pngBlobPromise });
+      directWritePromise = clipboard.write([item]);
+    } catch (err) {
+      syncConstructErr = err;
+    }
+
+    local.copyingClean = true;
+    rerender();
+    try {
+      if (directWritePromise) {
+        try {
+          await directWritePromise;
+          notify('已复制无元数据净图，可直接粘贴发送', 'success');
+          return { ok: true };
+        } catch (firstErr) {
+          if (blobBuildErr) throw blobBuildErr;
+          if (firstErr?.name === 'NotAllowedError' || firstErr?.name === 'SecurityError') {
+            pngBlobPromise.catch(() => {});
+            throw firstErr;
+          }
+          const resolvedBlob = await pngBlobPromise;
+          await clipboard.write([new ClipboardItemCtor({ 'image/png': resolvedBlob })]);
+          notify('已复制无元数据净图，可直接粘贴发送', 'success');
+          return { ok: true };
+        }
+      }
+      if (blobBuildErr) throw blobBuildErr;
+      if (syncConstructErr?.name === 'NotAllowedError' || syncConstructErr?.name === 'SecurityError') {
+        pngBlobPromise.catch(() => {});
+        throw syncConstructErr;
+      }
+      const resolvedBlob = await pngBlobPromise;
+      await clipboard.write([new ClipboardItemCtor({ 'image/png': resolvedBlob })]);
+      notify('已复制无元数据净图，可直接粘贴发送', 'success');
+      return { ok: true };
+    } catch (err) {
+      const msg = (err?.name === 'NotAllowedError' || err?.name === 'SecurityError')
+        ? '剪贴板写入被浏览器拦截，请保持页面聚焦或改用「导出无元数据净图」'
+        : (err?.message || '复制净图到剪贴板失败');
+      notify(msg, 'info');
+      return { ok: false, error: msg };
+    } finally {
+      local.copyingClean = false;
+      rerender();
+    }
+  }
+
   async function exportCleanPhoto(detail, srcLabel) {
-    if (!detail || local.exportingClean || local.batchExportingClean) return null;
+    if (!detail || local.copyingClean || local.exportingClean || local.batchExportingClean) return null;
     local.exportingClean = true;
     rerender();
     try {
@@ -894,7 +1003,7 @@ export function createPhotosSubApp(host = {}) {
 
   async function batchExportCleanPhotos(items) {
     const list = Array.isArray(items) ? items.filter(Boolean) : [];
-    if (list.length === 0 || local.exportingClean || local.batchExportingClean) return;
+    if (list.length === 0 || local.copyingClean || local.exportingClean || local.batchExportingClean) return;
     if (list.length === 1) {
       const only = list[0];
       const srcLabel = SOURCE_APP_LABELS[only.sourceApp] || only.sourceApp || (only.isUploaded ? '本地导入' : '照片');
@@ -1755,13 +1864,36 @@ export function createPhotosSubApp(host = {}) {
    * ------------------------------------------------------------------------ */
   function buildShareMenuDom(doc, detail, srcLabel) {
     const shareMenu = makeEl(doc, 'div', 'st-cp-ph-popmenu st-cp-ph-popmenu--share');
+    const cleanBusy = Boolean(local.copyingClean || local.exportingClean || local.batchExportingClean);
 
-    const cleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+    const copyCleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item is-accent');
+    copyCleanBtn.type = 'button';
+    copyCleanBtn.disabled = cleanBusy;
+    copyCleanBtn.setAttribute('data-ph-action', 'copy-clean-image');
+    const copyCleanTextWrap = makeEl(doc, 'span', 'st-cp-ph-popmenu__textwrap');
+    copyCleanTextWrap.appendChild(
+      makeEl(doc, 'span', 'st-cp-ph-popmenu__label', local.copyingClean ? '正在复制净图…' : '复制无元数据净图')
+    );
+    copyCleanTextWrap.appendChild(
+      makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '清除提示词与隐写 · 可直接粘贴发送')
+    );
+    copyCleanBtn.appendChild(copyCleanTextWrap);
+    copyCleanBtn.appendChild(createSvgIcon(doc, 'copy', 15, 2));
+    copyCleanBtn.addEventListener('click', () => {
+      local.shareMenuOpen = false;
+      copyCleanPhotoToClipboard(detail, srcLabel);
+    });
+    shareMenu.appendChild(copyCleanBtn);
+
+    const cleanBtn = makeEl(doc, 'button', 'st-cp-ph-popmenu__item');
     cleanBtn.type = 'button';
+    cleanBtn.disabled = cleanBusy;
     cleanBtn.setAttribute('data-ph-action', 'export-clean-image');
     const cleanTextWrap = makeEl(doc, 'span', 'st-cp-ph-popmenu__textwrap');
-    cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__label', '导出无元数据净图'));
-    cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '清除 NAI 提示词与隐写信息'));
+    cleanTextWrap.appendChild(
+      makeEl(doc, 'span', 'st-cp-ph-popmenu__label', local.exportingClean ? '正在导出净图…' : '导出无元数据净图')
+    );
+    cleanTextWrap.appendChild(makeEl(doc, 'span', 'st-cp-ph-popmenu__sub', '下载清除 NAI 提示词与隐写的 PNG'));
     cleanBtn.appendChild(cleanTextWrap);
     cleanBtn.appendChild(createSvgIcon(doc, 'shield', 16, 2));
     cleanBtn.addEventListener('click', () => {
@@ -1910,7 +2042,7 @@ export function createPhotosSubApp(host = {}) {
     const usageFoot = makeEl(doc, 'div', 'st-cp-ph-exif__usage');
     if (detail.isUploaded) {
       usageFoot.appendChild(
-        makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持无元数据净图导出')
+        makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持复制与导出无元数据净图')
       );
     } else if (detail.isActive) {
       const whereText = detail.usageLabels.length > 0 ? detail.usageLabels.join('、') : srcLabel;
@@ -1985,44 +2117,63 @@ export function createPhotosSubApp(host = {}) {
 
     sheet.appendChild(sBody);
 
-    if (detail.isUploaded) {
+    {
       const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
+      const cleanBusy = Boolean(local.copyingClean || local.exportingClean || local.batchExportingClean);
+
+      if (!detail.isUploaded && !detail.isActive) {
+        const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
+        reapplyRowBtn.type = 'button';
+        reapplyRowBtn.addEventListener('click', () => {
+          local.infoOpen = false;
+          emit('onReapplyPhoto', { photoId: detail.id });
+          rerender();
+        });
+        sFoot.appendChild(reapplyRowBtn);
+      }
+
+      const cleanRow = makeEl(doc, 'div', 'st-cp-ph-infosheet__footrow');
+
+      const copyCleanRowBtn = makeEl(
+        doc,
+        'button',
+        `st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn${!detail.isUploaded && !detail.isActive ? ' is-secondary' : ''}`
+      );
+      copyCleanRowBtn.type = 'button';
+      copyCleanRowBtn.disabled = cleanBusy;
+      copyCleanRowBtn.setAttribute('data-ph-action', 'info-copy-clean');
+      copyCleanRowBtn.appendChild(createSvgIcon(doc, 'copy', 14, 2.1));
+      copyCleanRowBtn.appendChild(
+        makeEl(doc, 'span', '', local.copyingClean ? '复制中…' : '复制无元数据净图')
+      );
+      copyCleanRowBtn.addEventListener('click', () => {
+        copyCleanPhotoToClipboard(detail, srcLabel);
+      });
+      cleanRow.appendChild(copyCleanRowBtn);
+
       const cleanRowBtn = makeEl(
         doc,
         'button',
-        'st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn'
+        'st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn is-secondary'
       );
       cleanRowBtn.type = 'button';
-      cleanRowBtn.disabled = Boolean(local.exportingClean);
+      cleanRowBtn.disabled = cleanBusy;
       cleanRowBtn.setAttribute('data-ph-action', 'info-export-clean');
       cleanRowBtn.appendChild(createSvgIcon(doc, 'shield', 15, 2.1));
       cleanRowBtn.appendChild(
-        makeEl(
-          doc,
-          'span',
-          '',
-          local.exportingClean ? '导出中…' : '导出无元数据净图（清除 NAI 提示词与隐写）'
-        )
+        makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '导出净图文件')
       );
       cleanRowBtn.addEventListener('click', () => {
         exportCleanPhoto(detail, srcLabel);
       });
-      sFoot.appendChild(cleanRowBtn);
-      sheet.appendChild(sFoot);
-    } else if (!detail.isActive) {
-      const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
-      const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
-      reapplyRowBtn.type = 'button';
-      reapplyRowBtn.addEventListener('click', () => {
-        local.infoOpen = false;
-        emit('onReapplyPhoto', { photoId: detail.id });
-        rerender();
-      });
-      sFoot.appendChild(reapplyRowBtn);
+      cleanRow.appendChild(cleanRowBtn);
+
+      sFoot.appendChild(cleanRow);
       sheet.appendChild(sFoot);
     }
 
     backdrop.appendChild(sheet);
+    backdrop._bodyEl = sBody;
     return backdrop;
   }
 
@@ -2243,6 +2394,7 @@ export function createPhotosSubApp(host = {}) {
       infoBtnSig: '',
       shareSig: '',
       infoSig: '',
+      infoDetailId: '',
     };
     return viewerDom;
   }
@@ -2331,6 +2483,7 @@ export function createPhotosSubApp(host = {}) {
         viewerDom.currentDetailId = '';
         viewerDom.shareSig = '';
         viewerDom.infoSig = '';
+        viewerDom.infoDetailId = '';
       }
       return null;
     }
@@ -2368,18 +2521,32 @@ export function createPhotosSubApp(host = {}) {
     vd.subtitleEl.textContent = [detail.title ? srcLabel : '', timeStr].filter(Boolean).join(' · ') || '刚刚';
 
     // Top-right status / quick action pill
-    const topRightSig = `${detail.id}|${detail.isUploaded ? 1 : 0}|${detail.isActive ? 1 : 0}|${local.exportingClean ? 1 : 0}`;
+    const topRightSig = `${detail.id}|${detail.isUploaded ? 1 : 0}|${detail.isActive ? 1 : 0}|${local.copyingClean ? 1 : 0}|${local.exportingClean ? 1 : 0}`;
     if (topRightSig !== vd.topRightSig) {
       vd.vRight.replaceChildren();
       if (detail.isUploaded) {
-        const cleanPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
+        const cleanBusy = Boolean(local.copyingClean || local.exportingClean);
+        const copyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
+        copyPill.type = 'button';
+        copyPill.disabled = cleanBusy;
+        copyPill.title = '复制无元数据与 NAI 隐写的干净 PNG 到剪贴板（可直接粘贴发送）';
+        copyPill.setAttribute('title', '复制无元数据与 NAI 隐写的干净 PNG 到剪贴板（可直接粘贴发送）');
+        copyPill.setAttribute('data-ph-action', 'quick-copy-clean');
+        copyPill.appendChild(createSvgIcon(doc, 'copy', 12, 2.1));
+        copyPill.appendChild(makeEl(doc, 'span', '', local.copyingClean ? '复制中…' : '复制净图'));
+        copyPill.addEventListener('click', () => {
+          copyCleanPhotoToClipboard(detail, srcLabel);
+        });
+        vd.vRight.appendChild(copyPill);
+
+        const cleanPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill is-ghost');
         cleanPill.type = 'button';
-        cleanPill.disabled = Boolean(local.exportingClean);
-        cleanPill.title = '导出清除全部元数据与 NAI 隐写的干净 PNG';
-        cleanPill.setAttribute('title', '导出清除全部元数据与 NAI 隐写的干净 PNG');
+        cleanPill.disabled = cleanBusy;
+        cleanPill.title = '下载清除全部元数据与 NAI 隐写的干净 PNG 文件';
+        cleanPill.setAttribute('title', '下载清除全部元数据与 NAI 隐写的干净 PNG 文件');
         cleanPill.setAttribute('data-ph-action', 'quick-export-clean');
         cleanPill.appendChild(createSvgIcon(doc, 'shield', 13, 2.1));
-        cleanPill.appendChild(makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '导出净图'));
+        cleanPill.appendChild(makeEl(doc, 'span', '', local.exportingClean ? '导出中…' : '存净图'));
         cleanPill.addEventListener('click', () => {
           exportCleanPhoto(detail, srcLabel);
         });
@@ -2440,7 +2607,7 @@ export function createPhotosSubApp(host = {}) {
     toggleClass(vd.shareBtn, 'is-active', Boolean(local.shareMenuOpen));
     vd.shareBtn.setAttribute('aria-expanded', String(Boolean(local.shareMenuOpen)));
     const shareSig = local.shareMenuOpen
-      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isUploaded ? 1 : 0}`
+      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isUploaded ? 1 : 0}:${local.copyingClean ? 1 : 0}:${local.exportingClean ? 1 : 0}`
       : 'closed';
     if (shareSig !== vd.shareSig) {
       vd.shareSlot.replaceChildren();
@@ -2470,14 +2637,29 @@ export function createPhotosSubApp(host = {}) {
       vd.infoBtnSig = infoBtnSig;
     }
 
-    // Apple Photos ⓘ EXIF Info Bottom Sheet
+    // Apple Photos ⓘ EXIF Info Bottom Sheet (preserve `.st-cp-ph-infosheet__body` scrollTop across state rebuilds)
     const infoSig = local.infoOpen
-      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isInherited ? 1 : 0}:${local.exportingClean ? 1 : 0}:${detail.usageLabels.join(',')}`
+      ? `open:${detail.id}:${detail.isActive ? 1 : 0}:${detail.isInherited ? 1 : 0}:${local.copyingClean ? 1 : 0}:${local.exportingClean ? 1 : 0}:${detail.usageLabels.join(',')}`
       : 'closed';
     if (infoSig !== vd.infoSig) {
+      const prevWrap = (vd.infoSlot.childNodes || vd.infoSlot.children || [])[0] || null;
+      const prevBodyEl = prevWrap?._bodyEl
+        || (typeof vd.infoSlot.querySelector === 'function' ? vd.infoSlot.querySelector('.st-cp-ph-infosheet__body') : null);
+      const savedInfoScrollTop = (local.infoOpen && vd.infoDetailId === detail.id && prevBodyEl)
+        ? (Number(prevBodyEl.scrollTop) || 0)
+        : 0;
       vd.infoSlot.replaceChildren();
       if (local.infoOpen) {
-        vd.infoSlot.appendChild(buildInfoSheetDom(doc, detail, srcLabel, timeStr));
+        const nextWrap = buildInfoSheetDom(doc, detail, srcLabel, timeStr);
+        vd.infoSlot.appendChild(nextWrap);
+        const nextBodyEl = nextWrap?._bodyEl
+          || (typeof nextWrap.querySelector === 'function' ? nextWrap.querySelector('.st-cp-ph-infosheet__body') : null);
+        if (nextBodyEl && savedInfoScrollTop > 0) {
+          nextBodyEl.scrollTop = savedInfoScrollTop;
+        }
+        vd.infoDetailId = detail.id;
+      } else {
+        vd.infoDetailId = '';
       }
       vd.infoSig = infoSig;
     }
@@ -2734,7 +2916,7 @@ export function createPhotosSubApp(host = {}) {
       for (const it of model.enriched) {
         if (local.selectedIds.has(it.id)) selBytes += Number(it.byteSize) || 0;
       }
-      const bottomSig = `sel:${local.selectedIds.size}:${allSelected ? 1 : 0}:${selBytes}:${local.batchExportingClean || local.exportingClean ? 1 : 0}:${currentGridItems.length}`;
+      const bottomSig = `sel:${local.selectedIds.size}:${allSelected ? 1 : 0}:${selBytes}:${local.copyingClean || local.batchExportingClean || local.exportingClean ? 1 : 0}:${currentGridItems.length}`;
       if (bottomSig === lastBottomSig) return;
       lastBottomSig = bottomSig;
 
@@ -2774,9 +2956,29 @@ export function createPhotosSubApp(host = {}) {
       selBar.appendChild(centerStatus);
 
       const rightIcons = makeEl(doc, 'div', 'st-cp-ph-selbar__acts');
+      const copyCleanSelBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
+      copyCleanSelBtn.type = 'button';
+      copyCleanSelBtn.disabled = local.selectedIds.size !== 1 || Boolean(local.copyingClean || local.batchExportingClean || local.exportingClean);
+      const copySelTip = local.selectedIds.size > 1
+        ? '系统剪贴板单次仅支持复制 1 张图片，多选请用右侧批量导出净图'
+        : '复制所选照片的无元数据净图到剪贴板';
+      copyCleanSelBtn.title = copySelTip;
+      copyCleanSelBtn.setAttribute('title', copySelTip);
+      copyCleanSelBtn.setAttribute('aria-label', '复制所选照片的无元数据净图');
+      copyCleanSelBtn.setAttribute('data-ph-action', 'select-copy-clean');
+      copyCleanSelBtn.appendChild(createSvgIcon(doc, 'copy', 17, 2));
+      copyCleanSelBtn.addEventListener('click', () => {
+        const allEnriched = lastComputedModel?.enriched || [];
+        const target = allEnriched.find((x) => local.selectedIds.has(x.id));
+        if (!target) return;
+        const srcLabel = SOURCE_APP_LABELS[target.sourceApp] || target.sourceApp || (target.isUploaded ? '本地导入' : '照片');
+        copyCleanPhotoToClipboard(target, srcLabel);
+      });
+      rightIcons.appendChild(copyCleanSelBtn);
+
       const batchCleanBtn = makeEl(doc, 'button', 'st-cp-ph-selbar__icon');
       batchCleanBtn.type = 'button';
-      batchCleanBtn.disabled = local.selectedIds.size === 0 || Boolean(local.batchExportingClean || local.exportingClean);
+      batchCleanBtn.disabled = local.selectedIds.size === 0 || Boolean(local.copyingClean || local.batchExportingClean || local.exportingClean);
       batchCleanBtn.title = '批量导出所选照片的无元数据净图';
       batchCleanBtn.setAttribute('title', '批量导出所选照片的无元数据净图');
       batchCleanBtn.setAttribute('aria-label', '批量导出所选照片的无元数据净图');
@@ -3203,6 +3405,7 @@ export function createPhotosSubApp(host = {}) {
     local.infoOpen = false;
     local.chromeHidden = false;
     local.shareMenuOpen = false;
+    local.copyingClean = false;
     local.confirmDelete = null;
     local.openAlbumId = '';
     local.moreMenuOpen = false;

@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 export const IMESSAGE_TAG_OPEN = '<imessage-app>';
 export const IMESSAGE_TAG_CLOSE = '</imessage-app>';
 export const IMESSAGE_START_MARKER = '<!--CYBER_PHONE_IMESSAGE_START';
@@ -136,7 +137,7 @@ export function formatIMessageShareToken({
   const cleanAuthor = cleanShareSegment(author, 48) || '匿名用户';
   const cleanSnippet = cleanShareSegment(
     snippet,
-    4800,
+    20000,
     { preserveNewlines: true }
   ) || '分享了一条内容';
 
@@ -445,22 +446,20 @@ function extractIMessagePartText(part) {
   if (isPlainObject(part)) {
     const quote = normalizeIMessageQuote(part.quote);
     const quotePrefix = quote ? `${formatIMessageQuoteToken(quote)} ` : '';
-    const text = clampString(part.text ?? part.original ?? '', 6000, '');
+    const text = clampString(part.text ?? part.original ?? '', 24000, '');
     if (text) return `${quotePrefix}${stripShareAnchorForPrompt(text)}`.trim();
     if (sanitizeIMessageImageUrl(part.imageUrl)) return `${quotePrefix}[图片：分享了一张照片]`.trim();
   }
   return '';
 }
 
+
+
 export function parseIMessageTranslation(text) {
-  const value = String(text ?? '');
-  const match = value.match(/^([\s\S]*?)⟡([\s\S]*?)⟡([\s\S]*)$/);
-  if (!match) {
-    return { original: value.trim(), translation: '' };
-  }
+  const res = splitMultiPairBilingualText(text);
   return {
-    original: (match[1] + match[3]).trim(),
-    translation: match[2].trim(),
+    original: res.original.trim(),
+    translation: res.hasTranslation ? res.translation.trim() : '',
   };
 }
 
@@ -503,7 +502,7 @@ export function dedupeIMessageList(messages, contactName) {
   const list = Array.isArray(messages) ? messages : [];
   for (let i = 0; i < list.length; i += 1) {
     const src = isPlainObject(list[i]) ? list[i] : {};
-    const rawOrig = clampString(src.original, 6000, '');
+    const rawOrig = clampString(src.original, 24000, '');
     if (!rawOrig) continue;
     const prefixQuote = parseIMessageQuotePrefix(rawOrig);
     const original = prefixQuote.hasQuote ? prefixQuote.body : rawOrig;
@@ -519,7 +518,7 @@ export function dedupeIMessageList(messages, contactName) {
       side: src.side === 'me' ? 'me' : 'other',
       time: normalizeIMessageTime(src.time),
       original,
-      translation: clampString(src.translation, 6000, ''),
+      translation: clampString(src.translation, 24000, ''),
       imageUrl: sanitizeIMessageImageUrl(src.imageUrl),
       moneyStatus,
       ...(quote ? { quote } : {}),
@@ -598,7 +597,7 @@ export function parseIMessageBlock(rawBlock, { userName = '' } = {}) {
               const sender = clampString(m.sender, 48, contact);
               const side = m.side === 'me' || isIMessageMeName(sender, userName) ? 'me' : 'other';
               const parsed = m.translation !== undefined
-                ? { original: clampString(m.original, 4000, ''), translation: clampString(m.translation, 4000, '') }
+                ? { original: clampString(m.original, 24000, ''), translation: clampString(m.translation, 24000, '') }
                 : parseIMessageTranslation(m.original ?? m.text ?? '');
               const qPre = parseIMessageQuotePrefix(parsed.original);
               const quote = normalizeIMessageQuote(m.quote) || (qPre.hasQuote ? qPre.quote : null);

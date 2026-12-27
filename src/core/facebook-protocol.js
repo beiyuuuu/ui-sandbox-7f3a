@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 export const FACEBOOK_COMMANDS = Object.freeze({
   refresh: '刷新Facebook',
   feed: '查看Facebook首页',
@@ -1062,8 +1063,14 @@ function parsePositionalPipeFields(kind, presetEventType, rawCols) {
       } else if (safeFacebookUrl(last)) {
         fields.image = last;
         fields.text = unescapePipeText(tailCols.slice(0, -1).join(' | '));
-      } else if (hasExplicitId && hasExplicitAudience && tailCols.length === 2 && !last.includes('⟡') && last.length <= 120) {
-        fields.text = unescapePipeText(tailCols[0]);
+      } else if (
+        hasExplicitId &&
+        hasExplicitAudience &&
+        last.length <= 280 &&
+        ((tailCols.length === 2 && (!last.includes('⟡') || /⟡\s*$/.test(tailCols[0]))) ||
+          (tailCols.length > 2 && /⟡\s*$/.test(tailCols[tailCols.length - 2])))
+      ) {
+        fields.text = unescapePipeText(tailCols.slice(0, -1).join(' | '));
         fields.image = last;
       } else {
         fields.text = unescapePipeText(tailCols.join(' | '));
@@ -2557,29 +2564,10 @@ export function applyFacebookCacheEdit(fbState, { type = '', key = '', base = nu
 /**
  * Splits `Original⟡中文译文⟡` text into original + translation parts.
  */
+
+
 export function splitFacebookTranslation(text) {
-  const value = String(text ?? '');
-  const start = value.indexOf('⟡');
-  if (start < 0) {
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const end = value.indexOf('⟡', start + 1);
-  if (end < 0) {
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const translation = value.slice(start + 1, end);
-  if (!translation.trim()) {
-    return {
-      original: value.slice(0, start) + value.slice(end + 1),
-      translation: '',
-      hasTranslation: false,
-    };
-  }
-  return {
-    original: value.slice(0, start),
-    translation,
-    hasTranslation: true,
-  };
+  return splitMultiPairBilingualText(text);
 }
 
 /* -------------------------------------------------------------------------- *
@@ -3080,7 +3068,7 @@ export function buildStandaloneFacebookPrompt({
   }
 
   focusLines.push(
-    '【双语输出铁律】：所有 post、comment 与 story 的 text= 必须 100% 采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文省略 ⟡...⟡！'
+    '【双语输出铁律】：所有 post、comment、story 的 text= 以及有图动态/快拍的 image= 画面描述，都必须 100% 采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只写纯英文或纯中文漏掉 ⟡...⟡！'
   );
 
   const routeHeader = `FB_ROUTE ${buildFacebookCommandHeader(kind, targetLabel)}`;

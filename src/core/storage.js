@@ -356,8 +356,10 @@ export function normalizeCustomAvatarKey(rawKey) {
     || s === '__live_self__'
   ) return s;
   if (s.startsWith('name:') || s.startsWith('handle:')) {
-    const body = s.slice(s.indexOf(':') + 1).trim();
-    return body ? `${s.slice(0, s.indexOf(':') + 1)}${body}` : '';
+    const prefix = s.slice(0, s.indexOf(':') + 1);
+    const rawBody = s.slice(s.indexOf(':') + 1).trim();
+    const body = prefix === 'handle:' ? rawBody.replace(/^@+/, '').trim() : rawBody;
+    return body ? `${prefix}${body}` : '';
   }
   return `name:${s}`;
 }
@@ -654,7 +656,7 @@ function normalizeContactList(rawList) {
 
 function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   if (!isPlainObject(raw)) return null;
-  const rawOrig = clampString(raw.original, 6000, '');
+  const rawOrig = clampString(raw.original, 24000, '');
   if (!rawOrig) return null;
   const prefixQuote = parseIMessageQuotePrefix(rawOrig);
   const original = prefixQuote.hasQuote ? prefixQuote.body : rawOrig;
@@ -662,7 +664,7 @@ function normalizeIMessageItem(raw, contactName = '', fallbackIdx = 0) {
   const sender = clampString(raw.sender, 48, contactName || '');
   const side = raw.side === 'me' ? 'me' : 'other';
   const time = clampString(raw.time, 48, 'Today') || 'Today';
-  const rawTr = clampString(raw.translation, 6000, '');
+  const rawTr = clampString(raw.translation, 24000, '');
   const trPrefix = rawTr ? parseIMessageQuotePrefix(rawTr) : null;
   const translation = trPrefix && trPrefix.hasQuote ? trPrefix.body : rawTr;
   const id = clampString(raw.id, 80, '') || `im_${fallbackIdx}_${side}_${time.replace(/\s+/g, '_')}`;
@@ -2404,7 +2406,7 @@ function mergeSingleIMessageChat(contact, incomingMessages, options = {}) {
     if (matchedIncoming || shouldCommitRemaining) {
       pushUnique({
         ...m,
-        translation: m.translation || clampString(matchedIncoming?.translation, 6000, ''),
+        translation: m.translation || clampString(matchedIncoming?.translation, 24000, ''),
         pending: false,
       });
     }
@@ -2954,7 +2956,7 @@ export function appendPendingIMessage(
   const normalizedParts = (Array.isArray(parts) ? parts : [])
     .map((p) => {
       if (typeof p === 'string') {
-        const rawText = clampString(p, 6000, '');
+        const rawText = clampString(p, 24000, '');
         if (!rawText) return null;
         const qPre = parseIMessageQuotePrefix(rawText);
         return {
@@ -2965,7 +2967,7 @@ export function appendPendingIMessage(
       }
       if (isPlainObject(p)) {
         const imageUrl = sanitizeIMessageImageUrl(p.imageUrl);
-        const rawText = clampString(p.text ?? p.original ?? '', 6000, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
+        const rawText = clampString(p.text ?? p.original ?? '', 24000, '') || (imageUrl ? '[图片：分享了一张照片]' : '');
         if (!rawText) return null;
         const qPre = parseIMessageQuotePrefix(rawText);
         const quote = normalizeIMessageQuote(p.quote) || (qPre.hasQuote ? qPre.quote : null);

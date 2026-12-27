@@ -445,7 +445,7 @@ export function createDefaultFacebookMockData() {
           images: [
             {
               url: '',
-              alt: '横店三号门夜色保姆车杯架特写：半杯插着吸管的芋泥波波奶茶旁放着翻开的《长夜灯火》第14集台词本',
+              alt: 'Close-up of the van cupholder outside Gate 3 at night: half a taro boba cup beside the open Episode 14 script⟡横店三号门夜色保姆车杯架特写：半杯插着吸管的芋泥波波奶茶旁放着翻开的《长夜灯火》第14集台词本⟡',
             },
           ],
           music: 'Midnight Rain - Acoustic Set',
@@ -517,11 +517,11 @@ export function createDefaultFacebookMockData() {
           images: [
             {
               url: '',
-              alt: '胶片剧照 1：细雨中的古装庭院檐下，暖光宫灯倒映在石板水洼里',
+              alt: '800T film still 1: warm palace lanterns reflecting in wet slate puddles under rainy courtyard eaves⟡胶片剧照 1：细雨中的古装庭院檐下，暖光宫灯倒映在石板水洼里⟡',
             },
             {
               url: '',
-              alt: '胶片剧照 2：场记板与反光板后方，黎曜与夏知微低头核对走位',
+              alt: '800T film still 2: behind the clapperboard and reflector, the leads lean close checking blocking notes⟡胶片剧照 2：场记板与反光板后方，黎曜与夏知微低头核对走位⟡',
             },
           ],
           music: 'Rainy Courtyard OST (Demo)',
@@ -1024,6 +1024,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         trSpan.hidden = !nextShowTr;
         toggle.textContent = nextShowTr ? 'See original' : 'See translation';
         toggle.setAttribute('aria-pressed', String(nextShowTr));
+        syncFacebookAltNodesForKey(translationKey, nextShowTr);
         if (typeof onLanguageToggle === 'function') {
           onLanguageToggle(nextShowTr);
         }
@@ -1565,53 +1566,62 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     return header;
   }
 
+  function isShowingFacebookTranslation(translationKey = '') {
+    const preferZh = local.defaultLang === 'zh';
+    if (!translationKey) return preferZh;
+    return preferZh
+      ? !local.translatedKeys.has(translationKey)
+      : local.translatedKeys.has(translationKey);
+  }
+
+  function resolveFacebookDisplayText(rawText, translationKey = '', fallback = '') {
+    const parts = splitFacebookTranslation(rawText);
+    if (!parts.hasTranslation) return parts.original || fallback;
+    return (
+      (isShowingFacebookTranslation(translationKey) ? parts.translation : parts.original) ||
+      parts.original ||
+      fallback
+    );
+  }
+
+  function buildSyncedFacebookAltNode(doc, rawAlt, translationKey, className, fallback = 'Post photo') {
+    const parts = splitFacebookTranslation(rawAlt);
+    if (!parts.hasTranslation) {
+      return makeEl(doc, 'span', className, parts.original || fallback);
+    }
+    const showTr = isShowingFacebookTranslation(translationKey);
+    const wrap = makeEl(doc, 'span', className);
+    wrap.dataset.fbSyncKey = translationKey;
+    const origSpan = makeEl(doc, 'span', 'st-cp-fb-alt-orig', parts.original);
+    origSpan.hidden = showTr;
+    const trSpan = makeEl(doc, 'span', 'st-cp-fb-alt-tr', parts.translation);
+    trSpan.hidden = !showTr;
+    wrap.appendChild(origSpan);
+    wrap.appendChild(trSpan);
+    return wrap;
+  }
+
+  function syncFacebookAltNodesForKey(translationKey, showTr) {
+    if (!translationKey || !rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    const nodes = rootEl.querySelectorAll('[data-fb-sync-key]');
+    for (const node of nodes) {
+      if (node.dataset.fbSyncKey !== translationKey) continue;
+      const origEl = node.querySelector('.st-cp-fb-alt-orig');
+      const trEl = node.querySelector('.st-cp-fb-alt-tr');
+      if (origEl) origEl.hidden = showTr;
+      if (trEl) trEl.hidden = !showTr;
+    }
+  }
+
   function buildPostText(doc, post) {
-    const expanded = local.expandedText.has(post.id);
-    const parts = splitFacebookTranslation(post.text);
     const translationKey = `post:${post.id}`;
-    const isOrigLong = parts.original.length > 280;
-    const isTrLong = parts.hasTranslation && parts.translation.length > 280;
-    const anyLong = isOrigLong || isTrLong;
-    const truncate = (val) =>
-      !expanded && val.length > 280 ? `${val.slice(0, 277).trimEnd()}… ` : val;
-
-    let toggle = null;
-    const syncSeeMoreVisibility = (showingTr) => {
-      if (!toggle) return;
-      const activeLen = showingTr ? parts.translation.length : parts.original.length;
-      toggle.hidden = activeLen <= 280;
-    };
-
-    const container = buildTranslatableText(
+    return buildTranslatableText(
       doc,
       post.text,
       'st-cp-fb-post-text',
       'div',
-      translationKey,
-      truncate,
-      syncSeeMoreVisibility
+      translationKey
     );
-
-    if (anyLong) {
-      toggle = makeEl(doc, 'button', 'st-cp-fb-text-toggle', expanded ? 'See less' : 'See more');
-      toggle.type = 'button';
-      toggle.dataset.fbStatic = 'true';
-      const preferZh = local.defaultLang === 'zh';
-      const currentShowTr =
-        parts.hasTranslation &&
-        (preferZh
-          ? !local.translatedKeys.has(translationKey)
-          : local.translatedKeys.has(translationKey));
-      syncSeeMoreVisibility(currentShowTr);
-      toggle.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (expanded) local.expandedText.delete(post.id);
-        else local.expandedText.add(post.id);
-        rerenderSelf();
-      });
-      container.appendChild(toggle);
-    }
-    return container;
   }
 
   function buildPostImages(doc, state, post) {
@@ -1623,11 +1633,13 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       `st-cp-fb-images${post.images.length === 1 ? ' st-cp-fb-single' : ''}`
     );
 
+    const translationKey = `post:${post.id}`;
     post.images.slice(0, 4).forEach((image, index) => {
+      const displayAlt = resolveFacebookDisplayText(image.alt, translationKey, 'Post photo');
       const imgBtn = buildButton(
         doc,
         'st-cp-fb-image-button',
-        `Open photo ${index + 1} of ${post.images.length}: ${image.alt || 'Post photo'}`,
+        `Open photo ${index + 1} of ${post.images.length}: ${displayAlt}`,
         (e) => {
           e.stopPropagation();
           openLightbox({
@@ -1661,14 +1673,16 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
         );
         topRow.appendChild(badge);
         fallback.appendChild(topRow);
-        fallback.appendChild(makeEl(doc, 'span', 'st-cp-fb-scene-caption', image.alt || 'Post photo'));
+        fallback.appendChild(
+          buildSyncedFacebookAltNode(doc, image.alt, translationKey, 'st-cp-fb-scene-caption', 'Post photo')
+        );
         imgBtn.appendChild(fallback);
       };
 
       if (image.url) {
         const photo = doc.createElement('img');
         photo.src = image.url;
-        photo.alt = image.alt || 'Post photo';
+        photo.alt = displayAlt;
         photo.loading = 'lazy';
         photo.referrerPolicy = 'no-referrer';
         photo.addEventListener('error', () => {
@@ -1768,7 +1782,10 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (origText) lines.push(origText);
       if (Array.isArray(targetPost.images) && targetPost.images.length > 0) {
         lines.push(
-          `[配图：${targetPost.images.map((img, i) => img?.alt || `照片${i + 1}`).join('；')}]`
+          `[配图：${targetPost.images.map((img, i) => {
+            const ap = splitFacebookTranslation(img?.alt || '');
+            return ap.original || ap.translation || `照片${i + 1}`;
+          }).join('；')}]`
         );
       }
       const commentLines = [];
@@ -2087,34 +2104,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     main.appendChild(actions);
 
     if (hasReplies) {
-      const expanded = local.expandedReplies.has(comment.id);
-      const count = comment.replies.length;
-      row.classList.toggle('is-replies-open', expanded);
-      if (!expanded) {
-        const toggle = buildButton(
-          doc,
-          'st-cp-fb-replies-toggle',
-          `View ${count} ${count === 1 ? 'reply' : 'replies'}`,
-          () => {
-            local.expandedReplies.add(comment.id);
-            rerenderSelf();
-          },
-          'chevron',
-          14,
-          1.9
-        );
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.appendChild(
-          makeEl(doc, 'span', '', `View ${count} ${count === 1 ? 'reply' : 'replies'}`)
-        );
-        main.appendChild(toggle);
-      } else {
-        const repliesBox = makeEl(doc, 'div', 'st-cp-fb-replies');
-        for (const replyComment of comment.replies) {
-          repliesBox.appendChild(buildCommentNode(doc, state, post, replyComment, true, owner.name));
-        }
-        main.appendChild(repliesBox);
+      row.classList.add('is-replies-open');
+      const repliesBox = makeEl(doc, 'div', 'st-cp-fb-replies');
+      for (const replyComment of comment.replies) {
+        repliesBox.appendChild(buildCommentNode(doc, state, post, replyComment, true, owner.name));
       }
+      main.appendChild(repliesBox);
     }
 
     row.appendChild(main);
@@ -2923,7 +2918,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           photoBtn.appendChild(img);
         } else {
           photoBtn.appendChild(createSvgIcon(doc, 'camera', 13, 1.9));
-          photoBtn.appendChild(makeEl(doc, 'span', '', (item.alt || 'Photo').slice(0, 32)));
+          photoBtn.appendChild(makeEl(doc, 'span', '', resolveFacebookDisplayText(item.alt, '', 'Photo').slice(0, 32)));
         }
         gallery.appendChild(photoBtn);
       });
@@ -3004,7 +2999,9 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       surface.appendChild(makeEl(doc, 'div', 'st-cp-fb-profile-friends', owner.friends));
     }
     if (owner.bio) {
-      surface.appendChild(makeEl(doc, 'p', 'st-cp-fb-profile-bio', owner.bio));
+      surface.appendChild(
+        buildTranslatableText(doc, owner.bio, 'st-cp-fb-profile-bio', 'div', `bio:${owner.id}`)
+      );
     }
 
     if (owner.work || owner.location) {

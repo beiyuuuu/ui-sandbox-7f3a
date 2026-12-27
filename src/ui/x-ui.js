@@ -472,7 +472,7 @@ export function createDefaultXMockData(charName = '黎曜', userName = '夏知�
             {
               type: 'photo',
               url: '',
-              alt: '米兰老城区雨夜铸铁阳台：黑色丝绒风衣搭在椅背上，圆桌旁放着写满批注的《长夜灯火》剧本与半杯意式浓缩',
+              alt: 'Rainy night wrought-iron balcony in Milan: a black velvet trench draped over a chair beside an annotated script and half an espresso⟡米兰老城区雨夜铸铁阳台：黑色丝绒风衣搭在椅背上，圆桌旁放着写满批注的《长夜灯火》剧本与半杯意式浓缩⟡',
             },
           ],
           quoteOf: null,
@@ -533,7 +533,7 @@ export function createDefaultXMockData(charName = '黎曜', userName = '夏知�
             protected: false,
             time: '1h',
             text: `Spotted outside Gate 3 before departure: two identical taro boba cups with handwritten "less ice, extra taro" stickers heading straight into ${host}’s van 👀 #LongNightDrama⟡出发前横店三号门路透：两杯贴着同款手写“少冰多芋泥”标签的奶茶径直进了${host}的保姆车 👀 #长夜灯火⟡`,
-            mediaAlt: '夜拍长焦画面：两杯同款手写“少冰多芋泥”贴纸的芋泥波波奶茶被护在怀里带上保姆车',
+            mediaAlt: 'Telephoto night shot: two identical taro boba cups with handwritten "less ice, extra taro" stickers carried into the van⟡夜拍长焦画面：两杯同款手写“少冰多芋泥”贴纸的芋泥波波奶茶被护在怀里带上保姆车⟡',
           },
           threadGroupId: '',
           threadIndex: 0,
@@ -986,6 +986,156 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     rerenderSelf();
   }
 
+  function isShowingXTranslation(key = '') {
+    if (local.defaultLang === 'zh') {
+      return key ? !local.translatedKeys.has(key) : true;
+    }
+    return key ? local.translatedKeys.has(key) : false;
+  }
+
+  function resolveXDisplayText(rawText, key = '', fallback = '') {
+    const parts = splitXTranslation(rawText);
+    if (!parts.hasTranslation) {
+      return parts.original || fallback;
+    }
+    return (isShowingXTranslation(key) ? parts.translation : parts.original) || parts.original || fallback;
+  }
+
+  function buildSyncedAltNode(doc, rawAlt, key, className, fallback = 'Editorial scene') {
+    const parts = splitXTranslation(rawAlt);
+    if (!parts.hasTranslation) {
+      return makeEl(doc, 'div', className, parts.original || fallback);
+    }
+    const showTr = isShowingXTranslation(key);
+    const wrap = makeEl(doc, 'div', className);
+    wrap.dataset.xSyncKey = key;
+    const zhSpan = makeEl(doc, 'span', 'st-cp-x-alt-zh', parts.translation);
+    zhSpan.hidden = !showTr;
+    const origSpan = makeEl(doc, 'span', 'st-cp-x-alt-orig', parts.original);
+    origSpan.hidden = showTr;
+    wrap.appendChild(zhSpan);
+    wrap.appendChild(origSpan);
+    return wrap;
+  }
+
+  function syncXAltNodesForKey(key) {
+    if (!key || !rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    const showTr = isShowingXTranslation(key);
+    const nodes = rootEl.querySelectorAll('[data-x-sync-key]');
+    for (const node of nodes) {
+      if (node.dataset.xSyncKey !== key) continue;
+      const zhEl = node.querySelector('.st-cp-x-alt-zh');
+      const origEl = node.querySelector('.st-cp-x-alt-orig');
+      if (zhEl) zhEl.hidden = !showTr;
+      if (origEl) origEl.hidden = showTr;
+    }
+  }
+
+  function extractXHashtags(strVal) {
+    const out = [];
+    const rx = /#[\w\u4e00-\u9fa5]+/g;
+    let m;
+    while ((m = rx.exec(String(strVal || ''))) !== null) {
+      out.push(m[0]);
+    }
+    return out;
+  }
+
+  function resolvePairedXTopicAliases(state, rawTopic) {
+    const base = String(rawTopic || '').trim();
+    if (!base) return { aliases: [], refreshTopic: '' };
+    const aliasMap = new Map();
+    const addAlias = (phrase) => {
+      const clean = String(phrase || '').replace(/⟡+/g, '').trim();
+      if (!clean) return;
+      const k = clean.toLowerCase();
+      if (!aliasMap.has(k)) aliasMap.set(k, clean);
+      const bare = clean.replace(/^#+/, '').trim();
+      if (bare && !aliasMap.has(bare.toLowerCase())) aliasMap.set(bare.toLowerCase(), bare);
+    };
+
+    const baseParts = splitXTranslation(base);
+    if (baseParts.hasTranslation) {
+      addAlias(baseParts.original);
+      addAlias(baseParts.translation);
+    } else {
+      addAlias(baseParts.original || base);
+    }
+
+    const matchesKnownAlias = (candidate) => {
+      const clean = String(candidate || '').replace(/⟡+/g, '').trim().toLowerCase();
+      if (!clean) return false;
+      const bare = clean.replace(/^#+/, '').trim();
+      return aliasMap.has(clean) || (Boolean(bare) && aliasMap.has(bare));
+    };
+
+    const inspectBilingual = (rawText, { isTrendTopic = false } = {}) => {
+      const parts = splitXTranslation(rawText);
+      if (!parts.hasTranslation) return;
+      if (isTrendTopic) {
+        const origTopic = parts.original.trim();
+        const trTopic = parts.translation.trim();
+        if (origTopic && trTopic && (matchesKnownAlias(origTopic) || matchesKnownAlias(trTopic))) {
+          addAlias(origTopic);
+          addAlias(trTopic);
+        }
+      }
+      const origTags = extractXHashtags(parts.original);
+      const trTags = extractXHashtags(parts.translation);
+      if (origTags.length === 0 || trTags.length === 0) return;
+      if (origTags.length === trTags.length) {
+        for (let i = 0; i < origTags.length; i += 1) {
+          if (matchesKnownAlias(origTags[i]) || matchesKnownAlias(trTags[i])) {
+            addAlias(origTags[i]);
+            addAlias(trTags[i]);
+          }
+        }
+      } else if (origTags.some(matchesKnownAlias) || trTags.some(matchesKnownAlias)) {
+        origTags.forEach(addAlias);
+        trTags.forEach(addAlias);
+      }
+    };
+
+    for (const tr of Array.isArray(state?.trends) ? state.trends : []) {
+      if (tr?.topic) inspectBilingual(tr.topic, { isTrendTopic: true });
+    }
+    for (const p of Array.isArray(state?.posts) ? state.posts : []) {
+      if (!p) continue;
+      inspectBilingual(p.text);
+      if (p.quoteOf?.text) inspectBilingual(p.quoteOf.text);
+      if (p.communityNote) inspectBilingual(p.communityNote);
+    }
+
+    const allCleanValues = [...aliasMap.values()];
+    const fullHashtags = allCleanValues.filter((v) => v.startsWith('#'));
+    const asciiHashtag = fullHashtags.find((v) => /^#[A-Za-z0-9_]+$/.test(v));
+    const cjkHashtag = fullHashtags.find((v) => /[\u4e00-\u9fa5]/.test(v));
+
+    let refreshTopic = '';
+    if (baseParts.hasTranslation) {
+      const origClean = baseParts.original.trim();
+      const trClean = baseParts.translation.trim();
+      refreshTopic =
+        origClean && trClean && origClean.toLowerCase() !== trClean.toLowerCase()
+          ? `${origClean} (${trClean})`
+          : (origClean || trClean);
+    } else if (asciiHashtag && cjkHashtag && asciiHashtag.toLowerCase() !== cjkHashtag.toLowerCase()) {
+      refreshTopic = `${asciiHashtag} (${cjkHashtag})`;
+    } else {
+      const asciiPhrase = allCleanValues.find((v) => /[A-Za-z]/.test(v) && !/[\u4e00-\u9fa5]/.test(v));
+      const cjkPhrase = allCleanValues.find((v) => /[\u4e00-\u9fa5]/.test(v));
+      refreshTopic =
+        asciiPhrase && cjkPhrase && asciiPhrase.toLowerCase() !== cjkPhrase.toLowerCase()
+          ? `${asciiPhrase} (${cjkPhrase})`
+          : (baseParts.original || base).replace(/⟡+/g, ' ').trim();
+    }
+
+    return {
+      aliases: [...aliasMap.keys()],
+      refreshTopic,
+    };
+  }
+
   function openMediaLightbox({ media, post = null, mediaIndex = 0, authorName, authorHandle, time }) {
     if (post && lastCallbacks && typeof lastCallbacks.onOpenMediaLightbox === 'function') {
       const mediaList = Array.isArray(post.media) && post.media.length > 0
@@ -1182,7 +1332,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         zhMainEl.hidden = nextShowOrig;
         origEl.hidden = !nextShowOrig;
         toggleBtn.textContent = nextShowOrig ? labels.show : labels.hide;
-        rerenderSelf();
+        syncXAltNodesForKey(key);
       });
 
       wrap.appendChild(zhMainEl);
@@ -1211,7 +1361,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       else local.translatedKeys.delete(key);
       toggleBtn.textContent = nextOpen ? labels.hide : labels.show;
       transBox.hidden = !nextOpen;
-      rerenderSelf();
+      syncXAltNodesForKey(key);
     });
 
     wrap.appendChild(toggleBtn);
@@ -1417,10 +1567,13 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       const card = makeEl(doc, 'button', 'st-cp-x-media-card');
       card.type = 'button';
       card.dataset.sceneTone = String(hashText(item.alt || `${post.id}:${index}`) % 5);
-      card.setAttribute(
-        'aria-label',
-        `查看媒体：${item.alt || (item.type === 'video' ? '视频画面' : '推文图片')}`
+      const postTransKey = `post:${post.id}`;
+      const displayAlt = resolveXDisplayText(
+        item.alt,
+        postTransKey,
+        item.type === 'video' ? '视频画面' : '推文图片'
       );
+      card.setAttribute('aria-label', `查看媒体：${displayAlt}`);
       card.addEventListener('click', (e) => {
         e.stopPropagation();
         openMediaLightbox({
@@ -1446,7 +1599,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         top.appendChild(makeEl(doc, 'span', 'st-cp-x-media-pill', 'ALT'));
         fallback.appendChild(top);
         fallback.appendChild(
-          makeEl(doc, 'div', 'st-cp-x-media-caption', item.alt || 'Editorial scene')
+          buildSyncedAltNode(doc, item.alt, postTransKey, 'st-cp-x-media-caption', 'Editorial scene')
         );
         card.appendChild(fallback);
       };
@@ -1455,7 +1608,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (safeUrl) {
         const img = doc.createElement('img');
         img.src = safeUrl;
-        img.alt = item.alt || 'Post media';
+        img.alt = displayAlt || 'Post media';
         img.loading = 'lazy';
         img.referrerPolicy = 'no-referrer';
         img.addEventListener('error', () => {
@@ -1521,9 +1674,10 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     if (quoteOf.mediaAlt) {
+      const quoteKey = `${keyPrefix}:quote:${quoteOf.id || quoteOf.authorHandle}`;
       const mediaTag = makeEl(doc, 'div', 'st-cp-x-quote-media-tag');
       mediaTag.appendChild(createSvgIcon(doc, 'photo', 12, 1.9));
-      mediaTag.appendChild(makeEl(doc, 'span', '', quoteOf.mediaAlt));
+      mediaTag.appendChild(buildSyncedAltNode(doc, quoteOf.mediaAlt, quoteKey, 'st-cp-x-quote-alt-text', 'Photo'));
       card.appendChild(mediaTag);
     }
 
@@ -1692,25 +1846,58 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     shareBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const lines = [];
-      const flags = [
-        post.protected ? '🔒锁推' : '',
-        post.isDeletedSnap ? '⚡秒删截屏' : '',
-      ].filter(Boolean);
-      const origBody = splitXTranslation(post.text).original;
-      if (flags.length > 0 || origBody) {
-        lines.push(`${flags.length > 0 ? `[${flags.join(' · ')}] ` : ''}${origBody}`.trim());
-      }
-      if (Array.isArray(post.media) && post.media.length > 0) {
-        lines.push(`[配图：${post.media.map((m) => m.alt || m.kind || '图片').join('；')}]`);
-      }
-      if (post.quoteOf) {
-        const qOrig = splitXTranslation(post.quoteOf.text).original;
-        lines.push(`[引用 ${post.quoteOf.authorName || ''} ${post.quoteOf.authorHandle || ''}：${qOrig}]`.replace(/\s+/g, ' ').trim());
-      }
-      if (post.communityNote) {
-        lines.push(`[社区背景信息：${splitXTranslation(post.communityNote).original}]`);
-      }
-      const orderedReplies = buildOrderedReplyRows(post.replies);
+      const threadPeers = post.threadGroupId && Array.isArray(lastState?.posts)
+        ? lastState.posts
+            .filter((p) => p && p.threadGroupId === post.threadGroupId)
+            .slice()
+            .sort((a, b) => (Number(a.threadIndex) || 0) - (Number(b.threadIndex) || 0))
+        : [];
+      const targetPosts = threadPeers.length > 1 ? threadPeers : [post];
+      const isMultiThread = targetPosts.length > 1;
+      const mergedReplies = [];
+      const seenReplyIds = new Set();
+
+      targetPosts.forEach((tp, idx) => {
+        if (idx > 0) lines.push('');
+        const flags = [
+          tp.protected ? '🔒锁推' : '',
+          tp.isDeletedSnap ? '⚡秒删截屏' : '',
+          isMultiThread ? `串推 ${idx + 1}/${targetPosts.length}` : '',
+        ].filter(Boolean);
+        const origBody = splitXTranslation(tp.text).original;
+        if (flags.length > 0 || origBody) {
+          lines.push(`${flags.length > 0 ? `[${flags.join(' · ')}] ` : ''}${origBody}`.trim());
+        }
+        if (Array.isArray(tp.media) && tp.media.length > 0) {
+          const cleanAlts = tp.media.map((m) => {
+            const mp = splitXTranslation(m?.alt || '');
+            return mp.original || mp.translation || m?.kind || '图片';
+          });
+          lines.push(`[配图：${cleanAlts.join('；')}]`);
+        }
+        if (tp.quoteOf) {
+          const qOrig = splitXTranslation(tp.quoteOf.text).original;
+          const qAltParts = splitXTranslation(tp.quoteOf.mediaAlt || '');
+          const qAlt = qAltParts.original || qAltParts.translation;
+          lines.push(
+            `[引用 ${tp.quoteOf.authorName || ''} ${tp.quoteOf.authorHandle || ''}：${qOrig}${qAlt ? ` (配图: ${qAlt})` : ''}]`
+              .replace(/\s+/g, ' ')
+              .trim()
+          );
+        }
+        if (tp.communityNote) {
+          lines.push(`[社区背景信息：${splitXTranslation(tp.communityNote).original}]`);
+        }
+        for (const r of Array.isArray(tp.replies) ? tp.replies : []) {
+          if (!r) continue;
+          const rKey = r.id || `${r.authorHandle}:${r.text}`;
+          if (seenReplyIds.has(rKey)) continue;
+          seenReplyIds.add(rKey);
+          mergedReplies.push(r);
+        }
+      });
+
+      const orderedReplies = buildOrderedReplyRows(mergedReplies);
       if (orderedReplies.length > 0) {
         lines.push('');
         lines.push(`【评论区 (${orderedReplies.length})】`);
@@ -1729,7 +1916,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         : (post.authorName || post.authorHandle || 'X');
       emit('onOpenShareToIMessage', {
         appId: 'x',
-        appLabel: 'X',
+        appLabel: isMultiThread ? `X 串推 (${targetPosts.length})` : 'X',
         itemId: post.id,
         author: authorLabel,
         snippet: lines.join('\n').trim() || '分享了一条推文',
@@ -2073,8 +2260,10 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     frag.appendChild(buildStatusBanners(doc, state, isGenerating, generatingLabel));
 
     if (local.topicFilter) {
+      const pairedTopic = resolvePairedXTopicAliases(state, local.topicFilter);
+      const displayFilterTopic = resolveXDisplayText(local.topicFilter);
       const filterBar = makeEl(doc, 'div', 'st-cp-x-topic-filter-bar');
-      filterBar.appendChild(makeEl(doc, 'strong', '', `话题聚焦：${local.topicFilter}`));
+      filterBar.appendChild(makeEl(doc, 'strong', '', `话题聚焦：${displayFilterTopic}`));
       const actions = makeEl(doc, 'div', 'st-cp-x-notif-actions');
       actions.style.marginTop = '0';
 
@@ -2083,7 +2272,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       fetchTopicBtn.addEventListener('click', () => {
         emit('onRefreshX', {
           kind: 'trend',
-          topic: local.topicFilter,
+          topic: pairedTopic.refreshTopic || local.topicFilter,
           handle: '',
           postId: '',
           deliveryMode: local.refreshDeliveryMode,
@@ -2101,22 +2290,24 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       filterBar.appendChild(actions);
       frag.appendChild(filterBar);
 
-      const needle = local.topicFilter.toLowerCase();
+      const needles = pairedTopic.aliases.length > 0
+        ? pairedTopic.aliases
+        : [local.topicFilter.toLowerCase(), local.topicFilter.toLowerCase().replace(/^#/, '')].filter(Boolean);
       const matchingPosts = state.posts.filter((p) => {
         const hay = `${p.text} ${p.communityNote} ${p.quoteOf?.text || ''} ${p.authorName} ${p.authorHandle}`.toLowerCase();
-        return hay.includes(needle) || hay.includes(needle.replace(/^#/, ''));
+        return needles.some((n) => n && hay.includes(n));
       });
       frag.appendChild(
         renderPostFeedList(
           doc,
           state,
           matchingPosts.length > 0 ? matchingPosts : state.posts.slice(0, 3),
-          `暂无「${local.topicFilter}」相关缓存推文`,
+          `暂无「${displayFilterTopic}」相关缓存推文`,
           '点击上方“刷新该话题”生成实时广场热议。',
           () =>
             emit('onRefreshX', {
               kind: 'trend',
-              topic: local.topicFilter,
+              topic: pairedTopic.refreshTopic || local.topicFilter,
               handle: '',
               postId: '',
               deliveryMode: local.refreshDeliveryMode,
@@ -2127,25 +2318,28 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     const q = local.searchQuery.trim().toLowerCase();
+    const qAliases = q ? resolvePairedXTopicAliases(state, q).aliases : [];
     const filteredTrends = q
-      ? state.trends.filter((t) =>
-          `${t.topic} ${t.category} ${t.summary}`.toLowerCase().includes(q)
-        )
+      ? state.trends.filter((t) => {
+          const hay = `${t.topic} ${t.category} ${t.summary}`.toLowerCase();
+          return hay.includes(q) || qAliases.some((a) => a && hay.includes(a));
+        })
       : state.trends;
 
     if (!q && filteredTrends.length > 0) {
       const top = filteredTrends[0];
       const hero = makeEl(doc, 'div', 'st-cp-x-hero-trend');
       hero.appendChild(makeEl(doc, 'div', 'st-cp-x-hero-kicker', `#1 ${top.category}`));
-      hero.appendChild(makeEl(doc, 'div', 'st-cp-x-hero-topic', top.topic));
+      hero.appendChild(makeEl(doc, 'div', 'st-cp-x-hero-topic', resolveXDisplayText(top.topic)));
       if (top.summary) {
-        hero.appendChild(makeEl(doc, 'div', 'st-cp-x-hero-sub', top.summary));
+        hero.appendChild(makeEl(doc, 'div', 'st-cp-x-hero-sub', resolveXDisplayText(top.summary)));
       }
       hero.addEventListener('click', () => {
         local.topicFilter = top.topic;
+        const paired = resolvePairedXTopicAliases(state, top.topic);
         emit('onRefreshX', {
           kind: 'trend',
-          topic: top.topic,
+          topic: paired.refreshTopic || resolveXDisplayText(top.topic),
           handle: '',
           postId: '',
           deliveryMode: local.refreshDeliveryMode,
@@ -2175,17 +2369,18 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
         main.appendChild(
           makeEl(doc, 'div', 'st-cp-x-trend-meta', `${trend.rank} · ${trend.category}`)
         );
-        main.appendChild(makeEl(doc, 'div', 'st-cp-x-trend-topic', trend.topic));
+        main.appendChild(makeEl(doc, 'div', 'st-cp-x-trend-topic', resolveXDisplayText(trend.topic)));
         if (trend.summary) {
-          main.appendChild(makeEl(doc, 'div', 'st-cp-x-trend-summary', trend.summary));
+          main.appendChild(makeEl(doc, 'div', 'st-cp-x-trend-summary', resolveXDisplayText(trend.summary)));
         }
         main.appendChild(makeEl(doc, 'div', 'st-cp-x-trend-count', trend.postsCount));
         row.appendChild(main);
         row.addEventListener('click', () => {
           local.topicFilter = trend.topic;
+          const paired = resolvePairedXTopicAliases(state, trend.topic);
           emit('onRefreshX', {
             kind: 'trend',
-            topic: trend.topic,
+            topic: paired.refreshTopic || resolveXDisplayText(trend.topic),
             handle: '',
             postId: '',
             deliveryMode: local.refreshDeliveryMode,
@@ -2197,9 +2392,10 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     }
 
     if (q) {
-      const matchingPosts = state.posts.filter((p) =>
-        `${p.text} ${p.authorName} ${p.authorHandle} ${p.communityNote}`.toLowerCase().includes(q)
-      );
+      const matchingPosts = state.posts.filter((p) => {
+        const hay = `${p.text} ${p.authorName} ${p.authorHandle} ${p.communityNote}`.toLowerCase();
+        return hay.includes(q) || qAliases.some((a) => a && hay.includes(a));
+      });
       if (matchingPosts.length > 0) {
         const postHead = makeEl(doc, 'div', 'st-cp-x-section-head', 'Matching Posts');
         listWrap.appendChild(postHead);
@@ -2294,7 +2490,7 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       );
       main.appendChild(actorRow);
 
-      main.appendChild(makeEl(doc, 'div', 'st-cp-x-notif-text', notif.text));
+      main.appendChild(makeEl(doc, 'div', 'st-cp-x-notif-text', resolveXDisplayText(notif.text)));
 
       if (notif.kind === 'lock_request') {
         const linkedProf = findProfileByHandle(state, notif.actorHandle);
@@ -2392,11 +2588,20 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
       const fromPost = state.posts.find(
         (p) => handleLookupKey(p.authorHandle) === handleLookupKey(local.viewingHandle)
       );
+      const resolvedHandle = found?.handle || fromPost?.authorHandle || local.viewingHandle;
+      const cleanResolvedHandle = str(resolvedHandle).trim().replace(/^@+/, '').toLowerCase();
+      const explicitRealName = str(found?.name || fromPost?.authorName).trim();
+      const hasDistinctRealName = Boolean(
+        explicitRealName
+        && !explicitRealName.startsWith('@')
+        && explicitRealName.replace(/^@+/, '').toLowerCase() !== cleanResolvedHandle
+      );
       profileData = {
         isOwn: false,
         accountMode: 'npc',
-        name: found?.name || fromPost?.authorName || local.viewingHandle.replace(/^@/, ''),
-        handle: found?.handle || fromPost?.authorHandle || local.viewingHandle,
+        hasDistinctRealName,
+        name: explicitRealName || local.viewingHandle.replace(/^@+/, ''),
+        handle: resolvedHandle,
         bio: found?.bio || '',
         location: found?.location || '',
         joined: 'Joined 2023',
@@ -2441,12 +2646,18 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     ring.setAttribute('aria-label', `上传 ${profileData.name || profileData.handle} 的头像`);
     ring.addEventListener('click', (e) => {
       e.stopPropagation();
+      const cleanH = str(profileData.handle).trim().replace(/^@+/, '').toLowerCase();
+      const rawName = str(profileData.name).trim();
+      const useHandleKey = !profileData.hasDistinctRealName
+        || !rawName
+        || rawName.startsWith('@')
+        || rawName.toLowerCase() === cleanH;
       const targetKey = isOwn
         ? (activeMode === 'priv' ? '__x_priv__' : '__self__')
-        : buildPersonAvatarKey(profileData.name || profileData.handle);
+        : (useHandleKey && cleanH ? `handle:${cleanH}` : buildPersonAvatarKey(rawName || cleanH));
       emit('onRequestAvatarUpload', {
         targetKey,
-        label: profileData.name || profileData.handle,
+        label: rawName || profileData.handle,
       });
     });
     ring.appendChild(
@@ -2521,7 +2732,15 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     card.appendChild(handleRow);
 
     if (profileData.bio) {
-      card.appendChild(buildRichEntityText(doc, profileData.bio, 'st-cp-x-profile-bio'));
+      card.appendChild(
+        buildTranslatableBlock(
+          doc,
+          profileData.bio,
+          `bio:${profileData.handle}`,
+          'st-cp-x-profile-bio',
+          { show: 'Translate bio', hide: 'Show original' }
+        )
+      );
     }
 
     const metaRow = makeEl(doc, 'div', 'st-cp-x-profile-meta-row');
@@ -2802,14 +3021,14 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     if (post.text) {
       detail.appendChild(
-        buildTranslatableBlock(doc, post.text, `detail:${post.id}`, 'st-cp-x-detail-text')
+        buildTranslatableBlock(doc, post.text, `post:${post.id}`, 'st-cp-x-detail-text')
       );
     }
 
     const mediaEl = buildMediaGrid(doc, post);
     if (mediaEl) detail.appendChild(mediaEl);
 
-    const quoteEl = buildQuoteCard(doc, state, post.quoteOf, `detail:${post.id}`);
+    const quoteEl = buildQuoteCard(doc, state, post.quoteOf, `post:${post.id}`);
     if (quoteEl) detail.appendChild(quoteEl);
 
     const noteEl = buildCommunityNote(doc, post);
@@ -3643,22 +3862,23 @@ export function createXSubApp({ getDoc, getWin, notifyIsland } = {}) {
     box.appendChild(top);
 
     const stage = makeEl(doc, 'div', 'st-cp-x-lightbox-stage');
+    const cleanLbAlt = resolveXDisplayText(lb.media?.alt || '', '', '');
     const safeUrl = safeXUrl(lb.media?.url || '');
     if (safeUrl) {
       const img = doc.createElement('img');
       img.src = safeUrl;
-      img.alt = lb.media?.alt || 'Media preview';
+      img.alt = cleanLbAlt || 'Media preview';
       stage.appendChild(img);
     } else {
       const sceneCard = makeEl(doc, 'div', 'st-cp-x-lightbox-card');
-      sceneCard.textContent = lb.media?.alt || '画面场景预览';
+      sceneCard.textContent = cleanLbAlt || '画面场景预览';
       stage.appendChild(sceneCard);
     }
     box.appendChild(stage);
 
-    if (lb.media?.alt) {
+    if (cleanLbAlt) {
       box.appendChild(
-        makeEl(doc, 'div', 'st-cp-x-lightbox-caption', `ALT · ${lb.media.alt}`)
+        makeEl(doc, 'div', 'st-cp-x-lightbox-caption', `ALT · ${cleanLbAlt}`)
       );
     }
 

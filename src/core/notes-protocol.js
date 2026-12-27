@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 /**
  * 赛博小手机 (Cyber Phone) · 原生「备忘录 (Notes)」核心协议、增量水位线游标与防吞状态机
  *
@@ -10,6 +11,7 @@
 
 export const NOTES_TAG_OPEN = '<notes_digest>';
 export const NOTES_TAG_CLOSE = '</notes_digest>';
+export const PINNED_PUBLIC_MEMORY_NOTE_ID = '__pinned_public_social_memory__';
 
 export const NOTES_TRACKED_APPS = Object.freeze([
   ['imessage', '信息'],
@@ -53,10 +55,18 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+
+
 function cleanLine(value, maxLen = 400) {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
-  return String(value)
-    .replace(EXCLUDED_CHARS, '')
+  const raw = String(value).replace(EXCLUDED_CHARS, '');
+  const normalized = raw.includes('⟡')
+    ? (() => {
+        const parts = splitMultiPairBilingualText(raw);
+        return parts.hasTranslation ? (parts.translation || parts.original) : parts.original;
+      })()
+    : raw;
+  return normalized
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
@@ -248,6 +258,8 @@ export function createFreshNotesState() {
   return {
     injectionMode: 'notes_curated',
     closeReminderEnabled: true,
+    publicMemoryEnabled: true,
+    publicMemoryNote: '',
     selectedDeltaApps: ALL_TRACKED_APP_IDS.slice(),
     focusDraft: '',
     activeNoteId: '',
@@ -277,12 +289,18 @@ export function normalizeNotesState(raw) {
     ? cleanLine(src.lastError, 320)
     : null;
 
+  const validActiveId = activeNoteId && (activeNoteId === PINNED_PUBLIC_MEMORY_NOTE_ID || seenIds.has(activeNoteId))
+    ? activeNoteId
+    : '';
+
   return {
     injectionMode: VALID_INJECTION_MODES.has(src.injectionMode) ? src.injectionMode : 'notes_curated',
     closeReminderEnabled: src.closeReminderEnabled !== false,
+    publicMemoryEnabled: src.publicMemoryEnabled !== false,
+    publicMemoryNote: cleanMultiline(src.publicMemoryNote, 4000),
     selectedDeltaApps: normalizeSelectedDeltaApps(src.selectedDeltaApps),
     focusDraft: cleanLine(src.focusDraft, 300),
-    activeNoteId: activeNoteId && seenIds.has(activeNoteId) ? activeNoteId : '',
+    activeNoteId: validActiveId,
     lastError,
     cursor: normalizeCursor(src.cursor),
     items,
@@ -1314,7 +1332,7 @@ export function setNotesFilterAppsState(notesState, selectedApps) {
 
 export function setNotesPrefsState(
   notesState,
-  { injectionMode, closeReminderEnabled, focusDraft, activeNoteId, lastError } = {}
+  { injectionMode, closeReminderEnabled, publicMemoryEnabled, publicMemoryNote, focusDraft, activeNoteId, lastError } = {}
 ) {
   const next = normalizeNotesState(notesState);
   if (injectionMode !== undefined && VALID_INJECTION_MODES.has(injectionMode)) {
@@ -1323,12 +1341,22 @@ export function setNotesPrefsState(
   if (closeReminderEnabled !== undefined) {
     next.closeReminderEnabled = Boolean(closeReminderEnabled);
   }
+  if (publicMemoryEnabled !== undefined) {
+    next.publicMemoryEnabled = Boolean(publicMemoryEnabled);
+  }
+  if (publicMemoryNote !== undefined) {
+    next.publicMemoryNote = typeof publicMemoryNote === 'string'
+      ? publicMemoryNote.replace(EXCLUDED_CHARS, '').replace(/\r\n?/g, '\n').slice(0, 4000)
+      : '';
+  }
   if (focusDraft !== undefined) {
     next.focusDraft = cleanLine(focusDraft, 300);
   }
   if (activeNoteId !== undefined) {
     const cleanId = cleanLine(activeNoteId, 96);
-    next.activeNoteId = cleanId && next.items.some((it) => it.id === cleanId) ? cleanId : '';
+    next.activeNoteId = cleanId && (cleanId === PINNED_PUBLIC_MEMORY_NOTE_ID || next.items.some((it) => it.id === cleanId))
+      ? cleanId
+      : '';
   }
   if (lastError !== undefined) {
     next.lastError = typeof lastError === 'string' && lastError.trim() ? cleanLine(lastError, 320) : null;

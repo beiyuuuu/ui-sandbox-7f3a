@@ -4453,29 +4453,117 @@ function createUICallbacks() {
     },
 
     onSaveAppearancePrefs: (patch = {}) => {
+      const context = getHostContext();
       const p = patch && typeof patch === 'object' ? patch : {};
+      const prevAvatars = { ...(runtimeState.prefs.customAvatars || {}) };
       const nextAvatars = p.clearAllAvatars === true
         ? {}
-        : { ...(runtimeState.prefs.customAvatars || {}) };
+        : { ...prevAvatars };
+      const pendingDiskUploads = [];
+      let chatAvatarsChanged = false;
+
+      if (
+        p.clearAllAvatars === true
+        && p.clearShadowedChatAvatar === true
+        && runtimeState.chatState?.avatars
+        && Object.keys(runtimeState.chatState.avatars).length > 0
+      ) {
+        runtimeState.chatState = clearAllChatAvatars(runtimeState.chatState);
+        chatAvatarsChanged = true;
+      }
+
       if (p.avatarPatch && typeof p.avatarPatch === 'object') {
         for (const [rawKey, rawVal] of Object.entries(p.avatarPatch)) {
           const k = normalizeCustomAvatarKey(rawKey);
           if (!k) continue;
           if (!rawVal) {
             delete nextAvatars[k];
+            if (p.clearShadowedChatAvatar === true && runtimeState.chatState?.avatars?.[k]) {
+              runtimeState.chatState = removeChatAvatar(runtimeState.chatState, { key: k });
+              chatAvatarsChanged = true;
+            }
           } else {
-            nextAvatars[k] = String(rawVal);
+            const valStr = String(rawVal);
+            nextAvatars[k] = valStr;
+            if (p.clearShadowedChatAvatar === true && runtimeState.chatState?.avatars?.[k]) {
+              runtimeState.chatState = removeChatAvatar(runtimeState.chatState, { key: k });
+              chatAvatarsChanged = true;
+            }
+            const dataMatch = /^data:image\/(webp|png|jpeg|jpg|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(valStr);
+            if (dataMatch) {
+              pendingDiskUploads.push({
+                key: k,
+                dataUrl: valStr,
+                format: dataMatch[1].toLowerCase().replace('jpeg', 'jpg'),
+                base64: dataMatch[2],
+              });
+            }
           }
         }
       }
-      runtimeState.prefs = savePrefs(getHostContext(), {
+
+      if (chatAvatarsChanged) {
+        saveChatState(context, runtimeState.chatState);
+      }
+
+      runtimeState.prefs = savePrefs(context, {
         ...runtimeState.prefs,
         ...(p.wallpaper !== undefined ? { wallpaper: String(p.wallpaper || '') } : {}),
         ...(p.wallpaperTextMode !== undefined ? { wallpaperTextMode: String(p.wallpaperTextMode || 'auto') } : {}),
         ...(p.wallpaperAutoTone !== undefined ? { wallpaperAutoTone: String(p.wallpaperAutoTone || 'light') } : {}),
         customAvatars: nextAvatars,
       });
+
+      // Reclaim any replaced or cleared custom-avatar disk files (`cp_custav_*`)
+      const activeUrls = new Set(Object.values(runtimeState.prefs.customAvatars || {}));
+      for (const oldUrl of Object.values(prevAvatars)) {
+        if (
+          typeof oldUrl === 'string'
+          && /^\/?user\/images\/st_cyber_phone\/cp_custav_[A-Za-z0-9_.-]+$/.test(oldUrl)
+          && !activeUrls.has(oldUrl)
+        ) {
+          cleanupOrphanUploadedDiskPaths(context, oldUrl.replace(/^\/+/, ''));
+        }
+      }
+
       renderAll();
+
+      // Asynchronously offload 512x512 HD base64 custom avatars to SillyTavern disk (`/api/images/upload`)
+      // when online so `localStorage` stays tiny even with dozens of custom avatars.
+      if (pendingDiskUploads.length > 0 && typeof context?.getRequestHeaders === 'function') {
+        void (async () => {
+          let swappedAny = false;
+          for (const item of pendingDiskUploads) {
+            try {
+              const liveCtx = getHostContext() || context;
+              const uploaded = await uploadCyberPhoneImage({
+                context: liveCtx,
+                base64: item.base64,
+                format: item.format,
+                dataUrl: item.dataUrl,
+                filenamePrefix: 'cp_custav',
+              });
+              if (!uploaded.ok || !uploaded.url || uploaded.offlineFallback) continue;
+              if (runtimeState.prefs?.customAvatars?.[item.key] !== item.dataUrl) {
+                cleanupOrphanUploadedDiskPaths(liveCtx, uploaded.diskPath);
+                continue;
+              }
+              runtimeState.prefs = savePrefs(liveCtx, {
+                ...runtimeState.prefs,
+                customAvatars: {
+                  ...(runtimeState.prefs.customAvatars || {}),
+                  [item.key]: uploaded.url,
+                },
+              });
+              swappedAny = true;
+            } catch {
+              // Keep inline 512x512 DataURL fallback seamlessly on upload error
+            }
+          }
+          if (swappedAny) renderAll();
+        })();
+      }
+
       return runtimeState.prefs;
     },
 
@@ -6419,12 +6507,15 @@ function createUICallbacks() {
 
     onUpdateNotesPrefs: (patch = {}) => {
       const context = getHostContext();
-      runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps?.notes, patch);
+      const safePatch = patch && typeof patch === 'object' ? patch : {};
+      runtimeState.chatState.apps.notes = setNotesPrefsState(runtimeState.chatState.apps?.notes, safePatch);
       saveChatState(context, runtimeState.chatState);
-      if (patch && Object.prototype.hasOwnProperty.call(patch, 'injectionMode')) {
+      if (Object.prototype.hasOwnProperty.call(safePatch, 'injectionMode')) {
         syncExtensionPrompt();
       }
-      renderAll();
+      if (!safePatch.silent) {
+        renderAll();
+      }
     },
 
     onGenerateNotesDigest: async ({ focusText = '' } = {}) => {

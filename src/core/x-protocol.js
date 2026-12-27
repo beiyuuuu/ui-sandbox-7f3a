@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 export const X_TAG_OPEN = '<x-app>';
 export const X_TAG_CLOSE = '</x-app>';
 
@@ -547,43 +548,10 @@ export function safeXUrl(url) {
 /**
  * Splits bilingual `Original⟡中文译文⟡` text cleanly.
  */
+
+
 export function splitXTranslation(text) {
-  const value = String(text ?? '');
-  const start = value.indexOf('⟡');
-  if (start < 0) {
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const end = value.indexOf('⟡', start + 1);
-  if (end < 0) {
-    const before = value.slice(0, start);
-    const unclosedTranslation = value.slice(start + 1).trim();
-    if (before.trim() && unclosedTranslation) {
-      return {
-        original: before,
-        translation: unclosedTranslation,
-        hasTranslation: true,
-      };
-    }
-    return { original: value, translation: '', hasTranslation: false };
-  }
-  const translation = value.slice(start + 1, end);
-  const before = value.slice(0, start);
-  const after = value.slice(end + 1);
-  if (!translation.trim()) {
-    return {
-      original: before + after,
-      translation: '',
-      hasTranslation: false,
-    };
-  }
-  const mergedOriginal = after.trim()
-    ? (before ? `${before.trimEnd()} ${after.trimStart()}` : after.trimStart())
-    : before;
-  return {
-    original: mergedOriginal,
-    translation,
-    hasTranslation: true,
-  };
+  return splitMultiPairBilingualText(text);
 }
 
 function normalizeMainAccount(raw, userName = '玩家') {
@@ -2663,8 +2631,8 @@ export function buildXTurnPrompt({
     '   - 世趋词条：[trend | rank=1 | category=Entertainment · Trending | topic=#TopicName | posts=84.2K posts | summary=一句话舆情摘要]',
     '   - 账号档案：[profile | handle=@liyao_official | name=黎曜 | verified=blue | protected=false | bio=简介 | location=Milan]',
     '     （首次初始化玩家大号可加 viewer_main=true；角色锁推私密小号设 protected=true，请求关注玩家小号设 request=true）',
-    '   - 推文（外语后紧跟 ⟡自然中文译文⟡；支持 thread/thread_index 串推、quote_id 引用、deleted=true 秒删截屏、note=社区背景信息打脸公关通稿）：',
-    '     [post | id=x201 | name=黎曜 | handle=@liyao_official | verified=blue | time=5m | alt=画面描述 | replies=120 | reposts=840 | likes=9200 | views=180K | text=English or multilingual tweet⟡自然中文译文⟡]',
+    '   - 推文（所有推文 text=、quote_text=、note= 与配图 alt= 均采用「地道英文原文⟡自然中文译文⟡」双语结构；支持 thread/thread_index 串推、quote_id 引用、deleted=true 秒删截屏、note=社区背景信息打脸公关通稿）：',
+    '     [post | id=x201 | name=黎曜 | handle=@liyao_official | verified=blue | time=5m | alt=English scene description⟡中文画面描述⟡ | replies=120 | reposts=840 | likes=9200 | views=180K | text=Authentic English tweet⟡自然中文译文⟡]',
     '     [post | id=x202 | name=3:15 AM | handle=@afterhours_ly | protected=true | deleted=true | thread=th_1 | thread_index=1 | time=2m | text=Locked alt confession...⟡锁推小号真心话……⟡]',
     '     [post | id=x203 | name=工作室 | handle=@studio | verified=gold | quote_id=x201 | note=Readers added context: ...⟡读者添加了背景信息：……⟡ | text=PR statement⟡公关声明⟡]',
     '   - 推文回复：[reply | post=x201 | parent=- | name=网友 | handle=@fan_01 | time=1m | likes=42 | text=Reply text⟡中文译文⟡]',
@@ -2761,7 +2729,7 @@ export function buildStandaloneXPrompt({
     '你是「赛博小手机 · X (Twitter)」后台双语社交舆论与大小号暗流生成引擎。',
     '只输出一个合法的 <x-app>...</x-app> 数据块，不要输出额外解释、开场白或 Markdown 代码块围栏。',
     '充分运用 X 平台特色：公开蓝标/金标账号 vs 🔒 锁推私密小号反差、多条串联的 Thread 串推、Quote Post 引用转发、⚡ 秒删截屏快照，以及专门拆穿嘴硬/公关通稿的 Community Notes（读者添加了背景信息）。',
-    '外语或海外推文请在原文末尾紧跟 ⟡自然地道的中文译文⟡（社区注释 note 同样支持 Original⟡中文译文⟡）。',
+    '所有推文 text=、回复 text=、内联 quote_text=、社区注释 note= 以及配图描述 alt= 请统一采用「地道英文原文⟡自然地道的中文译文⟡」双语结构。',
   ];
 
   if (includeBuiltinFormat) {
@@ -2953,7 +2921,7 @@ export function buildStandaloneXPrompt({
   }
 
   taskLines.push(
-    '【双语输出铁律】：每一条 [post|...] 与 [reply|...] 的 text=（以及内联 quote_text= 和 note=）都必须采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文漏掉 ⟡...⟡！'
+    '【双语输出铁律】：每一条 [post|...] 与 [reply|...] 的 text=（以及内联 quote_text=、note= 和有图推文的 alt= 画面简述）都必须采用「地道英文原文⟡地道中文译文⟡」双语结构（多段换行先用 \\n 写完英文再紧跟一对 ⟡完整多段中文译文⟡），严禁只输出纯中文或纯英文漏掉 ⟡...⟡！'
   );
 
   const seenXHandles = new Set(
@@ -3046,7 +3014,8 @@ export function buildXStoryActionText({
         48,
         '网友'
       );
-      const commentSnippet = cleanText(parentReply.text, 100, '');
+      const parentParts = splitXTranslation(parentReply.text);
+      const commentSnippet = cleanText(parentParts.original || parentParts.translation, 100, '');
       return `我切到${cleanLabel}，在 X 上 ${postAuthor} 的推文评论区回复了 ${commentAuthor}${commentSnippet ? `（「${commentSnippet}」）` : ''}：「${list[0]}」`;
     }
     return `我切到${cleanLabel}，在 X 上回复了 ${postAuthor} 的推文：「${list[0]}」`;

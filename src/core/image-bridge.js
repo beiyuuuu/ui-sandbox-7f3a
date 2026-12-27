@@ -12,6 +12,7 @@
  */
 
 import { stripBbiImageBlocks } from './memory-bridge.js';
+import { splitMultiPairBilingualText, formatCleanBilingualContext } from './bilingual.js';
 
 export const VALID_IMAGE_CHANNELS = new Set(['baibai', 'chatu8']);
 export const VALID_COMPRESSION_MODES = new Set(['webp_light', 'original_png']);
@@ -2909,11 +2910,47 @@ export async function compressGeneratedImageDataUrl(
           resolve(parsed);
           return;
         }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        if (Math.max(w, h) > Math.max(targetW, targetH) * 1.75) {
+          let curW = Math.max(targetW, Math.round(w * 0.5));
+          let curH = Math.max(targetH, Math.round(h * 0.5));
+          let stepCanvas = documentImpl.createElement('canvas');
+          stepCanvas.width = curW;
+          stepCanvas.height = curH;
+          let stepCtx = stepCanvas.getContext?.('2d');
+          if (stepCtx) {
+            stepCtx.imageSmoothingEnabled = true;
+            stepCtx.imageSmoothingQuality = 'high';
+            stepCtx.drawImage(img, 0, 0, curW, curH);
+            while (Math.max(curW, curH) > Math.max(targetW, targetH) * 1.75) {
+              const nextW = Math.max(targetW, Math.round(curW * 0.5));
+              const nextH = Math.max(targetH, Math.round(curH * 0.5));
+              const nextCanvas = documentImpl.createElement('canvas');
+              nextCanvas.width = nextW;
+              nextCanvas.height = nextH;
+              const nextCtx = nextCanvas.getContext?.('2d');
+              if (!nextCtx) break;
+              nextCtx.imageSmoothingEnabled = true;
+              nextCtx.imageSmoothingQuality = 'high';
+              nextCtx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+              stepCanvas = nextCanvas;
+              stepCtx = nextCtx;
+              curW = nextW;
+              curH = nextH;
+            }
+            ctx.drawImage(stepCanvas, 0, 0, curW, curH, 0, 0, targetW, targetH);
+          } else {
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+          }
+        } else {
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+        }
 
         let encoded = '';
+        const webpQuality = isAvatar ? 0.90 : 0.86;
         try {
-          const webp = canvas.toDataURL('image/webp', 0.86);
+          const webp = canvas.toDataURL('image/webp', webpQuality);
           if (typeof webp === 'string' && webp.startsWith('data:image/webp;base64,')) {
             encoded = webp;
           }
@@ -3478,17 +3515,55 @@ const WEIBO_MEDIA_TOKEN_RE = /\[(图片|配图|照片|Photo)\s*[:：]\s*([^\]\n]
  * Extracts `[图片：...]` / `[配图：...]` blocks from Weibo post content while preserving
  * regular Weibo yellow-face emojis like `[doge]`, `[允悲]`, `[笑cry]`.
  */
+function extractSingleWeiboMediaPart(partText) {
+  const src = String(partText || '');
+  if (!src) return { cleanText: '', captions: [] };
+  const captions = [];
+  const cleanText = src
+    .replace(WEIBO_MEDIA_TOKEN_RE, (_full, _kind, desc) => {
+      const cap = String(desc || '').trim();
+      if (cap && captions.length < 9) {
+        captions.push(cap);
+      }
+      return '';
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanText, captions };
+}
+
 export function extractWeiboMediaSegments(content) {
   const raw = String(content || '');
   if (!raw) return { cleanText: '', captions: [] };
+  if (!raw.includes('⟡')) {
+    return extractSingleWeiboMediaPart(raw);
+  }
+  const parts = splitMultiPairBilingualText(raw);
+  if (!parts.hasTranslation) {
+    return extractSingleWeiboMediaPart(parts.original);
+  }
+  const origRes = extractSingleWeiboMediaPart(parts.original);
+  const trRes = extractSingleWeiboMediaPart(parts.translation);
+  const cleanText =
+    origRes.cleanText && trRes.cleanText
+      ? `${origRes.cleanText}⟡${trRes.cleanText}⟡`
+      : (origRes.cleanText || trRes.cleanText);
+
   const captions = [];
-  const cleanText = raw.replace(WEIBO_MEDIA_TOKEN_RE, (_full, _kind, desc) => {
-    const cap = String(desc || '').trim();
-    if (cap && captions.length < 9) {
-      captions.push(cap);
+  if (origRes.captions.length > 0 && trRes.captions.length > 0) {
+    const total = Math.min(9, Math.max(origRes.captions.length, trRes.captions.length));
+    for (let i = 0; i < total; i += 1) {
+      const oc = origRes.captions[i] || '';
+      const tc = trRes.captions[i] || '';
+      if (oc && tc) {
+        captions.push(oc === tc ? oc : `${oc}⟡${tc}⟡`);
+      } else {
+        captions.push(tc || oc);
+      }
     }
-    return '';
-  }).replace(/\n{3,}/g, '\n\n').trim();
+  } else {
+    captions.push(...(trRes.captions.length > 0 ? trRes.captions : origRes.captions).slice(0, 9));
+  }
   return { cleanText, captions };
 }
 
@@ -4012,7 +4087,11 @@ export function buildMediaTaggerContext({
   const sceneKind = (appId === 'facebook' && (target.isStory || fbMatchedStory))
     ? 'Facebook Story 竖版限时快拍（3:4 竖构图优先）'
     : (SCENE_KIND_LABELS[appId] || `${appId} 配图`);
-  const caption = clampString(target.caption || '', 800, '一张手机拍摄的日常照片');
+  const caption = clampString(
+    formatCleanBilingualContext(target.caption || '', { both: true }),
+    800,
+    '一张手机拍摄的日常照片'
+  );
   const mediaIndex = Math.max(0, Number(target.mediaIndex) || 0);
   const totalMediaCount = Math.max(1, Number(target.totalMediaCount) || 1);
 
@@ -4065,7 +4144,10 @@ export function buildMediaTaggerContext({
         : (clampString(m.sender || '', 60, '') || (!isGroupChat ? contact?.name : '') || '对方');
       if (senderName && senderName !== '对方') namesToCheck.push(senderName);
       const marker = (start + i === center) ? '【←当前要显影的这张照片】' : '';
-      return `${senderName}: ${m.original}${marker}`;
+      const msgText = m.translation
+        ? `${formatCleanBilingualContext(m.original)}（译：${formatCleanBilingualContext(m.translation)}）`
+        : formatCleanBilingualContext(m.original, { both: true });
+      return `${senderName}: ${msgText}${marker}`;
     });
     const rel = clampString(contact?.memory?.relationshipStatus || '', 200, '');
     if (contact?.name && !isGroupChat) namesToCheck.push(contact.name);
@@ -4083,54 +4165,85 @@ export function buildMediaTaggerContext({
     ].filter(Boolean).join('\n');
   } else if (appId === 'weibo') {
     const post = (apps.weibo?.posts || []).find((p) => p && p.id === target.postId) || null;
+    const wbCleanBody = post?.content
+      ? formatCleanBilingualContext(extractWeiboMediaSegments(post.content).cleanText || post.content, { both: true })
+      : '';
     const cmts = Array.isArray(post?.comments) ? post.comments.slice(0, 5) : [];
     sourceContext = [
       post?.topicTag ? `话题：${post.topicTag}` : '',
-      `博文正文：${post?.content || caption}`,
-      cmts.length > 0 ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName}: ${c.content}`).join('\n')}` : '',
+      `博文正文：${wbCleanBody || caption}`,
+      cmts.length > 0
+        ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName || '网友'}: ${formatCleanBilingualContext(c.content)}`).join('\n')}`
+        : '',
     ].filter(Boolean).join('\n');
   } else if (appId === 'wechat') {
     const m = (apps.wechat?.moments || []).find((x) => x && x.id === target.postId) || null;
+    const wxBody = formatCleanBilingualContext(m?.text ?? m?.content ?? '', { both: true });
     const cmts = Array.isArray(m?.comments) ? m.comments.slice(0, 5) : [];
     sourceContext = [
       m?.location ? `定位：${m.location}` : '',
-      `朋友圈正文：${m?.content || caption}`,
-      cmts.length > 0 ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName}${c.target ? ` 回复 ${c.target}` : ''}: ${c.content}`).join('\n')}` : '',
+      `朋友圈正文：${wxBody || caption}`,
+      cmts.length > 0
+        ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.author || c.authorName || '好友'}${c.target ? ` 回复 ${c.target}` : ''}: ${formatCleanBilingualContext(c.content ?? c.text ?? '')}`).join('\n')}`
+        : '',
     ].filter(Boolean).join('\n');
   } else if (appId === 'x') {
     const p = (apps.x?.posts || []).find((x) => x && x.id === target.postId) || null;
+    const xBody = formatCleanBilingualContext(p?.text ?? p?.content ?? '', { both: true });
     const replies = Array.isArray(p?.replies) ? p.replies.slice(0, 5) : [];
     sourceContext = [
-      `推文正文：${p?.content || caption}`,
-      replies.length > 0 ? `【前 ${replies.length} 条回复】\n${replies.map((r) => `- ${r.authorName}: ${r.content}`).join('\n')}` : '',
+      `推文正文：${xBody || caption}`,
+      replies.length > 0
+        ? `【前 ${replies.length} 条回复】\n${replies.map((r) => `- ${r.authorName || r.authorHandle || '网友'}: ${formatCleanBilingualContext(r.text ?? r.content ?? '')}`).join('\n')}`
+        : '',
     ].filter(Boolean).join('\n');
   } else if (appId === 'facebook') {
     const p = fbMatchedPost;
+    const fbPeople = Array.isArray(apps.facebook?.people) ? apps.facebook.people : [];
+    const fbViewerId = apps.facebook?.viewer?.id || 'me';
+    const resolveFbAuthor = (c) => {
+      if (c?.authorName) return c.authorName;
+      const aid = String(c?.author || '').trim();
+      if (!aid) return '好友';
+      if (aid === fbViewerId || aid === 'me') return userName;
+      const hit = fbPeople.find((person) => person && person.id === aid);
+      return hit?.name || aid;
+    };
     if (p) {
+      const fbBody = formatCleanBilingualContext(p.text ?? p.content ?? '', { both: true });
       const cmts = Array.isArray(p.comments) ? p.comments.slice(0, 5) : [];
       sourceContext = [
         p.feeling ? `心情/状态：${p.feeling}` : '',
+        p.people || p.taggedPeople ? `同行人：${p.people || p.taggedPeople}` : '',
         p.location ? `定位：${p.location}` : '',
-        `帖子正文：${p.content || p.text || caption}`,
-        cmts.length > 0 ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${c.authorName || c.author}: ${c.content || c.text}`).join('\n')}` : '',
+        `帖子正文：${fbBody || caption}`,
+        cmts.length > 0
+          ? `【前 ${cmts.length} 条评论】\n${cmts.map((c) => `- ${resolveFbAuthor(c)}: ${formatCleanBilingualContext(c.text ?? c.content ?? '')}`).join('\n')}`
+          : '',
       ].filter(Boolean).join('\n');
     } else if (fbMatchedStory) {
+      const cleanStoryAlt = formatCleanBilingualContext(fbMatchedStory.image?.alt || '', { both: true });
+      const cleanStoryText = formatCleanBilingualContext(fbMatchedStory.text || '', { both: true });
       sourceContext = [
         '载体特性：Facebook 24小时限时竖版快拍（日常随手一拍瞬间）',
-        fbMatchedStory.image?.alt ? `快拍画面简述：${fbMatchedStory.image.alt}` : '',
-        fbMatchedStory.text ? `快拍配文短句：${fbMatchedStory.text}` : '',
+        cleanStoryAlt ? `快拍画面简述：${cleanStoryAlt}` : '',
+        cleanStoryText ? `快拍配文短句：${cleanStoryText}` : '',
       ].filter(Boolean).join('\n');
     } else {
       sourceContext = `快拍/动态描述：${caption}`;
     }
   } else if (appId === 'forum') {
     const p = (apps.forum?.posts || []).find((x) => x && x.id === target.postId) || null;
+    const rdTitle = formatCleanBilingualContext(p?.title || '', { both: true });
+    const rdBody = formatCleanBilingualContext(p?.body || '', { both: true });
     const cmts = Array.isArray(p?.comments) ? p.comments.slice(0, 5) : [];
     sourceContext = [
       p?.community ? `版块：${p.community}` : '',
-      p?.title ? `帖子标题：${p.title}` : '',
-      `帖子正文：${p?.body || caption}`,
-      cmts.length > 0 ? `【前 ${cmts.length} 条楼层】\n${cmts.map((c) => `- ${c.author}: ${c.body}`).join('\n')}` : '',
+      rdTitle ? `帖子标题：${rdTitle}` : '',
+      `帖子正文：${rdBody || caption}`,
+      cmts.length > 0
+        ? `【前 ${cmts.length} 条楼层】\n${cmts.map((c) => `- ${c.author || '网友'}: ${formatCleanBilingualContext(c.body || '')}`).join('\n')}`
+        : '',
     ].filter(Boolean).join('\n');
   } else if (appId === 'live') {
     const lv = apps.live || {};
@@ -5384,6 +5497,13 @@ export async function exportCleanImageWithoutMetadata({
     }
   }
 
+  // Verify genuine 3-channel JPEG via binary SOI+marker magic (`FF D8 FF`), never trusting `.jpg`
+  // file extensions alone (a renamed PNG still carries `89 50 4E 47` and alpha-LSB stealth data;
+  // lossless WebP VP8L also carries an 8-bit alpha channel and is NOT exempt).
+  const sourceIsAlphaFreeJpeg = (rawFetchedBytes && rawFetchedBytes.length >= 3)
+    ? (rawFetchedBytes[0] === 0xff && rawFetchedBytes[1] === 0xd8 && rawFetchedBytes[2] === 0xff)
+    : /^data:image\/jpe?g[;,]/i.test(safeUrl);
+
   // Layer 1: Offscreen Canvas pixel redraw + NovelAI stealth alpha-LSB scrub
   if (doc && typeof doc.createElement === 'function' && typeof ImageCtor === 'function') {
     let tempObjectUrl = '';
@@ -5413,38 +5533,47 @@ export async function exportCleanImageWithoutMetadata({
           ctx.drawImage(img, 0, 0, w, h);
           let strippedStealth = false;
           if (typeof ctx.getImageData === 'function' && typeof ctx.putImageData === 'function') {
-            const imgData = ctx.getImageData(0, 0, w, h);
-            if (imgData && imgData.data) {
-              strippedStealth = scrubStealthAlphaInPlace(imgData.data);
-              ctx.putImageData(imgData, 0, 0);
+            try {
+              const imgData = ctx.getImageData(0, 0, w, h);
+              if (imgData && imgData.data && imgData.data.length === w * h * 4) {
+                strippedStealth = scrubStealthAlphaInPlace(imgData.data);
+                ctx.putImageData(imgData, 0, 0);
+              }
+            } catch (readbackErr) {
+              // If source has an alpha channel (PNG / WebP / GIF), abort Layer 1 immediately
+              // so callers never receive an unscrubbed PNG pretending Layer 1 succeeded.
+              if (!sourceIsAlphaFreeJpeg) throw readbackErr;
             }
           }
 
-          let canvasBytes = null;
-          if (typeof canvas.toBlob === 'function') {
-            const blobFromCanvas = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-            if (blobFromCanvas && typeof blobFromCanvas.arrayBuffer === 'function') {
-              canvasBytes = new Uint8Array(await blobFromCanvas.arrayBuffer());
+          if (strippedStealth || sourceIsAlphaFreeJpeg) {
+            let canvasBytes = null;
+            if (typeof canvas.toBlob === 'function') {
+              const blobFromCanvas = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+              if (blobFromCanvas && typeof blobFromCanvas.arrayBuffer === 'function') {
+                canvasBytes = new Uint8Array(await blobFromCanvas.arrayBuffer());
+              }
             }
-          }
-          if (!canvasBytes && typeof canvas.toDataURL === 'function') {
-            canvasBytes = decodeDataUrlToBytes(canvas.toDataURL('image/png'));
-          }
+            if (!canvasBytes && typeof canvas.toDataURL === 'function') {
+              canvasBytes = decodeDataUrlToBytes(canvas.toDataURL('image/png'));
+            }
 
-          if (canvasBytes && canvasBytes.length > 0) {
-            const stripped = stripImageMetadataBytes(canvasBytes);
-            const cleanBlob = typeof Blob === 'function'
-              ? new Blob([stripped.bytes], { type: 'image/png' })
-              : null;
-            return {
-              ok: true,
-              blob: cleanBlob,
-              bytes: stripped.bytes,
-              mimeType: 'image/png',
-              fileName: `${stem}_clean.png`,
-              strippedStealth,
-              removedCount: stripped.removedCount,
-            };
+            if (canvasBytes && canvasBytes.length > 0) {
+              const stripped = stripImageMetadataBytes(canvasBytes);
+              const cleanBlob = typeof Blob === 'function'
+                ? new Blob([stripped.bytes], { type: 'image/png' })
+                : null;
+              return {
+                ok: true,
+                blob: cleanBlob,
+                bytes: stripped.bytes,
+                mimeType: 'image/png',
+                fileName: `${stem}_clean.png`,
+                strippedStealth,
+                sourceIsAlphaFreeJpeg,
+                removedCount: stripped.removedCount,
+              };
+            }
           }
         }
       }
@@ -5470,6 +5599,7 @@ export async function exportCleanImageWithoutMetadata({
       mimeType: stripped.mimeType,
       fileName: `${stem}_clean.${stripped.ext || 'png'}`,
       strippedStealth: false,
+      sourceIsAlphaFreeJpeg,
       removedCount: stripped.removedCount,
     };
   }
@@ -5481,6 +5611,7 @@ export async function exportCleanImageWithoutMetadata({
     mimeType: '',
     fileName: '',
     strippedStealth: false,
+    sourceIsAlphaFreeJpeg: false,
     removedCount: 0,
     error: '无法读取原图字节进行无痕导出',
   };

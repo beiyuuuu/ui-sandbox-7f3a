@@ -45,7 +45,7 @@ import {
   parseIMessageQuotePrefix,
   summarizeIMessageTextForQuote,
 } from '../core/imessage-protocol.js';
-import { parseHumanSocialCount } from '../core/protocol.js';
+import { parseHumanSocialCount, splitWeiboTranslation } from '../core/protocol.js';
 import { PRESET_SLOT_CATALOG } from '../core/memory-bridge.js';
 import {
   sanitizeCustomMediaUrl,
@@ -1089,6 +1089,7 @@ export function createCyberPhoneUI(callbacks) {
     modelListOpen: { phone: true, ai: true },
     presetListOpen: { phone: true, ai: true },
     imLightbox: null,
+    wbCollapsedTranslations: new Set(),
     mediaLightbox: null,
     shareSheet: null,
     imCurrency: '',
@@ -2192,11 +2193,12 @@ export function createCyberPhoneUI(callbacks) {
       ? `认证：${info.verifyLabel}`
       : (info.badgeText ? `标签：${info.badgeText}` : '');
     const statsPart = `粉丝 ${fmtCount(info.followers, '0')} · 微博 ${info.authoredPosts.length}`;
-    const cleanBio = str(info.bio).replace(/\s+/g, ' ').trim().slice(0, 36);
+    const cleanBio = splitWeiboTranslation(str(info.bio)).original.replace(/\s+/g, ' ').trim().slice(0, 240);
     const bioPart = cleanBio ? `简介：${cleanBio}` : '';
-    const latestText = info.authoredPosts[0] && info.authoredPosts[0].content
-      ? str(info.authoredPosts[0].content).replace(/\s+/g, ' ').trim().slice(0, 34)
-      : '';
+    const latestParts = info.authoredPosts[0] && info.authoredPosts[0].content
+      ? splitWeiboTranslation(str(info.authoredPosts[0].content))
+      : { original: '', translation: '' };
+    const latestText = (latestParts.translation || latestParts.original).replace(/\s+/g, ' ').trim().slice(0, 240);
     const latestPart = latestText ? `近况：「${latestText}」` : '';
     const snippet = [verifyPart, statsPart, bioPart, latestPart].filter(Boolean).join(' · ') || `${info.name} 的微博个人主页`;
     openShareToIMessage({
@@ -2217,11 +2219,12 @@ export function createCyberPhoneUI(callbacks) {
       ? (acc.verifyType !== 'none' ? `认证：${acc.verifyLabel}` : `头衔：${acc.verifyLabel}`)
       : '';
     const statsPart = `粉丝 ${fmtCount(acc.followers, '0')} · 微博 ${mine.length}`;
-    const cleanBio = str(acc.bio).replace(/\s+/g, ' ').trim().slice(0, 36);
+    const cleanBio = splitWeiboTranslation(str(acc.bio)).original.replace(/\s+/g, ' ').trim().slice(0, 240);
     const bioPart = cleanBio ? `简介：${cleanBio}` : '';
-    const latestText = mine[0] && mine[0].content
-      ? str(mine[0].content).replace(/\s+/g, ' ').trim().slice(0, 34)
-      : '';
+    const latestParts = mine[0] && mine[0].content
+      ? splitWeiboTranslation(str(mine[0].content))
+      : { original: '', translation: '' };
+    const latestText = (latestParts.translation || latestParts.original).replace(/\s+/g, ' ').trim().slice(0, 240);
     const latestPart = latestText ? `近况：「${latestText}」` : '';
     const snippet = [verifyPart, statsPart, bioPart, latestPart].filter(Boolean).join(' · ') || `${name} 的微博个人主页`;
     openShareToIMessage({
@@ -4042,15 +4045,43 @@ export function createCyberPhoneUI(callbacks) {
     )) || null;
   }
 
+  function formatLightboxItemCaption(rawCap, fallbackLabel) {
+    const raw = str(rawCap).trim();
+    if (!raw) return { displayCaption: fallbackLabel, developCaption: fallbackLabel };
+    const parts = splitWeiboTranslation(raw);
+    if (!parts.hasTranslation) {
+      const clean = parts.original.trim() || fallbackLabel;
+      return { displayCaption: clean, developCaption: clean };
+    }
+    const preferZh = vm.prefs?.defaultLanguage !== 'en';
+    const displayCaption = (preferZh ? parts.translation : parts.original).trim() || parts.original.trim() || fallbackLabel;
+    const developCaption = parts.translation && parts.original && parts.translation !== parts.original
+      ? `${parts.translation.trim()} (${parts.original.trim()})`
+      : displayCaption;
+    return { displayCaption, developCaption };
+  }
+
   function openMediaLightbox(payload) {
     if (!isObj(payload)) return;
     const items = Array.isArray(payload.items) && payload.items.length > 0
-      ? payload.items.map((it, i) => ({
-          mediaIndex: Number.isFinite(Number(it?.mediaIndex)) ? Number(it.mediaIndex) : i,
-          caption: str(it?.caption).trim() || `配图 ${i + 1}`,
-          url: sanitizeGeneratedImageUrl(it?.url || ''),
-        }))
-      : [{ mediaIndex: 0, caption: str(payload.caption).trim() || '配图', url: sanitizeGeneratedImageUrl(payload.url || '') }];
+      ? payload.items.map((it, i) => {
+          const caps = formatLightboxItemCaption(it?.rawCaption ?? it?.caption, `配图 ${i + 1}`);
+          return {
+            mediaIndex: Number.isFinite(Number(it?.mediaIndex)) ? Number(it.mediaIndex) : i,
+            caption: caps.displayCaption,
+            developCaption: caps.developCaption,
+            url: sanitizeGeneratedImageUrl(it?.url || ''),
+          };
+        })
+      : (() => {
+          const caps = formatLightboxItemCaption(payload.rawCaption ?? payload.caption, '配图');
+          return [{
+            mediaIndex: 0,
+            caption: caps.displayCaption,
+            developCaption: caps.developCaption,
+            url: sanitizeGeneratedImageUrl(payload.url || ''),
+          }];
+        })();
     const idx = clamp(Number(payload.mediaIndex) || 0, 0, Math.max(0, items.length - 1));
     ui.mediaLightbox = {
       appId: str(payload.appId) || 'weibo',
@@ -4124,7 +4155,7 @@ export function createCyberPhoneUI(callbacks) {
         isAltAccount: lb.isAltAccount,
         mediaIndex: curItem.mediaIndex,
         totalMediaCount: lb.totalMediaCount,
-        caption: curItem.caption,
+        caption: curItem.developCaption || curItem.caption,
         currentUrl: resolveLiveMediaUrl(lb, curItem.mediaIndex) || curItem.url,
         rerollImageOnly: isRerollOnly,
         userDirection: (useDirectTag || isRerollOnly) ? '' : lb.userDirection.trim(),
@@ -4962,16 +4993,31 @@ export function createCyberPhoneUI(callbacks) {
     }
     if (p.clearAllAvatars === true) {
       vm.prefs.customAvatars = {};
+      if (p.clearShadowedChatAvatar) {
+        vm.prefs.chatAvatars = {};
+        if (isObj(vm.avatars)) vm.avatars = {};
+      }
     } else if (isObj(p.avatarPatch)) {
       const nextMap = { ...(vm.prefs.customAvatars || {}) };
+      const nextChatMap = p.clearShadowedChatAvatar && isObj(vm.prefs.chatAvatars)
+        ? { ...vm.prefs.chatAvatars }
+        : null;
       for (const [rk, rv] of Object.entries(p.avatarPatch)) {
         const ck = normalizeCustomAvatarKey(rk);
         if (!ck) continue;
         const cv = sanitizeCustomMediaUrl(rv, { maxDataLen: 4000000 });
-        if (cv) nextMap[ck] = cv;
-        else delete nextMap[ck];
+        if (cv) {
+          nextMap[ck] = cv;
+        } else {
+          delete nextMap[ck];
+        }
+        if (nextChatMap && nextChatMap[ck]) {
+          delete nextChatMap[ck];
+          if (isObj(vm.avatars)) delete vm.avatars[ck];
+        }
       }
       vm.prefs.customAvatars = nextMap;
+      if (nextChatMap) vm.prefs.chatAvatars = nextChatMap;
     }
     emit('onSaveAppearancePrefs', p);
     if (toastText) notifyIsland(toastText, toastKind);
@@ -4998,10 +5044,12 @@ export function createCyberPhoneUI(callbacks) {
         img.onerror = () => reject(new Error('头像图片解码失败'));
         img.onload = () => {
           try {
-            const side = 160;
-            const w = Math.max(1, img.naturalWidth || img.width || side);
-            const hgt = Math.max(1, img.naturalHeight || img.height || side);
+            const maxSide = 512;
+            const maxEncodedLen = 380000;
+            const w = Math.max(1, img.naturalWidth || img.width || maxSide);
+            const hgt = Math.max(1, img.naturalHeight || img.height || maxSide);
             const crop = Math.min(w, hgt);
+            const side = Math.max(1, Math.min(maxSide, crop));
             const sx = Math.max(0, Math.round((w - crop) / 2));
             const sy = Math.max(0, Math.round((hgt - crop) / 2));
             const canvas = doc.createElement('canvas');
@@ -5014,22 +5062,64 @@ export function createCyberPhoneUI(callbacks) {
               else reject(new Error('浏览器无法处理头像画布'));
               return;
             }
+
+            // Progressive 2x halving downsampler avoids single-pass box-filter aliasing
+            // when shrinking 1024px–4096px illustrations/screenshots down to 512x512.
+            const drawSquareCropHighQuality = (destCtx) => {
+              destCtx.imageSmoothingEnabled = true;
+              destCtx.imageSmoothingQuality = 'high';
+              if (crop <= side * 1.75) {
+                destCtx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
+                return;
+              }
+              let curSide = Math.max(side, Math.round(crop * 0.5));
+              let stepCanvas = doc.createElement('canvas');
+              stepCanvas.width = curSide;
+              stepCanvas.height = curSide;
+              let stepCtx = stepCanvas.getContext && stepCanvas.getContext('2d');
+              if (!stepCtx) {
+                destCtx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
+                return;
+              }
+              stepCtx.imageSmoothingEnabled = true;
+              stepCtx.imageSmoothingQuality = 'high';
+              stepCtx.drawImage(img, sx, sy, crop, crop, 0, 0, curSide, curSide);
+              while (curSide > side * 1.75) {
+                const nextSide = Math.max(side, Math.round(curSide * 0.5));
+                const nextCanvas = doc.createElement('canvas');
+                nextCanvas.width = nextSide;
+                nextCanvas.height = nextSide;
+                const nextCtx = nextCanvas.getContext && nextCanvas.getContext('2d');
+                if (!nextCtx) break;
+                nextCtx.imageSmoothingEnabled = true;
+                nextCtx.imageSmoothingQuality = 'high';
+                nextCtx.drawImage(stepCanvas, 0, 0, curSide, curSide, 0, 0, nextSide, nextSide);
+                stepCanvas = nextCanvas;
+                stepCtx = nextCtx;
+                curSide = nextSide;
+              }
+              destCtx.drawImage(stepCanvas, 0, 0, curSide, curSide, 0, 0, side, side);
+            };
+
             let out = '';
             try {
               ctx.clearRect(0, 0, side, side);
-              ctx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
-              const webp = canvas.toDataURL('image/webp', 0.86);
-              if (webp.startsWith('data:image/webp') && webp.length <= 115000) {
-                out = webp;
+              drawSquareCropHighQuality(ctx);
+              for (const q of [0.92, 0.86, 0.78]) {
+                const webp = canvas.toDataURL('image/webp', q);
+                if (typeof webp === 'string' && webp.startsWith('data:image/webp') && webp.length <= maxEncodedLen) {
+                  out = webp;
+                  break;
+                }
               }
             } catch (_) { /* fallback to jpeg */ }
             if (!out) {
               ctx.fillStyle = '#ffffff';
               ctx.fillRect(0, 0, side, side);
-              ctx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
-              for (const q of [0.85, 0.72, 0.56]) {
+              drawSquareCropHighQuality(ctx);
+              for (const q of [0.92, 0.84, 0.74, 0.62]) {
                 out = canvas.toDataURL('image/jpeg', q);
-                if (out.length <= 115000) break;
+                if (out.length <= maxEncodedLen) break;
               }
             }
             const clean = sanitizeCustomMediaUrl(out, { maxDataLen: 4000000 });
@@ -5134,7 +5224,7 @@ export function createCyberPhoneUI(callbacks) {
       try {
         const dataUrl = await compressAvatarFileToDataUrl(f);
         saveAppearancePatch(
-          { avatarPatch: { [target.targetKey]: dataUrl } },
+          { avatarPatch: { [target.targetKey]: dataUrl }, clearShadowedChatAvatar: true },
           `已更新「${target.label || '头像'}」的自定义头像`,
           'success'
         );
@@ -5466,19 +5556,61 @@ export function createCyberPhoneUI(callbacks) {
     return out;
   }
 
+  function buildWeiboBilingualNodes(rawText, key, contentClass) {
+    const parts = splitWeiboTranslation(rawText);
+    if (!parts.hasTranslation) {
+      return [richText(parts.original, contentClass)];
+    }
+    const collapsed = ui.wbCollapsedTranslations.has(key);
+    const toggleBtn = h('button', {
+      type: 'button',
+      class: 'st-cp-wb-trans-toggle',
+      text: collapsed ? '查看译文' : '收起译文',
+      onclick: (e) => {
+        e.stopPropagation();
+        if (ui.wbCollapsedTranslations.has(key)) ui.wbCollapsedTranslations.delete(key);
+        else ui.wbCollapsedTranslations.add(key);
+        paint(true);
+      },
+    });
+    const out = [richText(parts.original, contentClass), toggleBtn];
+    if (!collapsed) {
+      out.push(
+        h('div', { class: 'st-cp-wb-trans-box' },
+          richText(parts.translation, 'st-cp-wb-trans-text'))
+      );
+    }
+    return out;
+  }
+
   function formatWeiboPostFullShareText(p) {
     const lines = [];
     const topic = str(p.topicTag).trim();
-    const body = str(p.content).trim();
+    const wbMedia = extractWeiboMediaSegments(p.content);
+    const bodyParts = splitWeiboTranslation(wbMedia.cleanText);
+    const body = bodyParts.hasTranslation && bodyParts.translation
+      ? `${bodyParts.original}\n[译文：${bodyParts.translation}]`
+      : bodyParts.original.trim();
     if (topic && !body.includes(topic)) lines.push(topic);
     if (body) lines.push(body);
+    if (wbMedia.captions.length > 0) {
+      const cleanCaps = wbMedia.captions.map((cap) => {
+        const cp = splitWeiboTranslation(cap);
+        return cp.translation || cp.original || cap;
+      });
+      lines.push(`[配图：${cleanCaps.join('；')}]`);
+    }
     const comments = arr(p.comments).filter((c) => c && str(c.content).trim());
     if (comments.length > 0) {
       lines.push('');
       lines.push(`【评论区 (${comments.length})】`);
       for (const c of comments) {
         const badge = str(c.badgeText).trim();
-        lines.push(`• ${str(c.authorName).trim() || '网友'}${badge ? ` [${badge}]` : ''}：${str(c.content).trim()}`);
+        const cp = splitWeiboTranslation(c.content);
+        const cText = cp.hasTranslation && cp.translation
+          ? `${cp.original}（译：${cp.translation}）`
+          : cp.original.trim();
+        lines.push(`• ${str(c.authorName).trim() || '网友'}${badge ? ` [${badge}]` : ''}：${cText}`);
       }
     }
     return lines.join('\n').trim() || '分享了一条微博';
@@ -5699,17 +5831,21 @@ export function createCyberPhoneUI(callbacks) {
         const wbMedia = extractWeiboMediaSegments(p.content);
         const nodes = [];
         if (wbMedia.cleanText) {
-          nodes.push(richText(wbMedia.cleanText, 'st-cp-post__content'));
+          nodes.push(...buildWeiboBilingualNodes(wbMedia.cleanText, `wb:post:${p.id}`, 'st-cp-post__content'));
         } else if (wbMedia.captions.length === 0) {
           nodes.push(h('div', { class: 'st-cp-post__content st-cp-muted', text: '（这条微博没有文字）' }));
         }
         if (wbMedia.captions.length > 0) {
           const genMap = isObj(p.generatedImages) ? p.generatedImages : {};
-          const items = wbMedia.captions.map((cap, idx) => ({
-            mediaIndex: idx,
-            caption: cap,
-            url: sanitizeGeneratedImageUrl(genMap[String(idx)] || ''),
-          }));
+          const items = wbMedia.captions.map((cap, idx) => {
+            const cp = splitWeiboTranslation(cap);
+            return {
+              mediaIndex: idx,
+              caption: (cp.translation || cp.original || cap).trim(),
+              rawCaption: cap,
+              url: sanitizeGeneratedImageUrl(genMap[String(idx)] || ''),
+            };
+          });
           const mediaGrid = h('div', { class: `st-cp-wb-media-grid${items.length === 1 ? ' is-single' : ''}` },
             items.map((it) => h('button', {
               type: 'button',
@@ -5837,7 +5973,7 @@ export function createCyberPhoneUI(callbacks) {
                 if (win && typeof win.getSelection === 'function' && String(win.getSelection() || '').trim()) return;
                 setWeiboReplyTarget(pid, c);
               },
-            }, richText(c.content || '（空评论）', 'st-cp-comment__content')),
+            }, ...buildWeiboBilingualNodes(c.content || '（空评论）', `wb:cmt:${pid}:${c.id}`, 'st-cp-comment__content')),
             h('div', { class: 'st-cp-comment__foot' },
               h('button', {
                 type: 'button',
@@ -5966,7 +6102,8 @@ export function createCyberPhoneUI(callbacks) {
     const acc = activeAccount();
     const isAltAcct = wb.activeAccount === 'alt';
     const postMedia = extractWeiboMediaSegments(p.content);
-    const postSnippet = str(postMedia.cleanText || p.content).replace(/\s+/g, ' ').trim().slice(0, 72);
+    const postCleanParts = splitWeiboTranslation(postMedia.cleanText || p.content);
+    const postSnippet = str(postCleanParts.translation || postCleanParts.original).replace(/\s+/g, ' ').trim().slice(0, 72);
 
     const acctHint = isAltAcct
       ? `当前用匿名小号 @${accountName(acc)} 评论（外人不知皮下是你）· 点击切换为大号`
@@ -7834,7 +7971,7 @@ export function createCyberPhoneUI(callbacks) {
         type: 'button',
         class: 'st-cp-avatar-reset-link',
         onclick: () => saveAppearancePatch(
-          { avatarPatch: { [buildPersonAvatarKey(contact.name)]: '' } },
+          { avatarPatch: { [buildPersonAvatarKey(contact.name)]: '' }, clearShadowedChatAvatar: true },
           `已恢复「${contact.name}」默认头像`,
           'info'
         ),
@@ -12620,10 +12757,18 @@ export function createCyberPhoneUI(callbacks) {
             h('span', { class: 'st-cp-avatar-cam-badge', 'aria-hidden': 'true' }, icon('photo')));
             attachCustomAvatarImg(selfAvPreview, selfAvatarUrl);
 
-            const otherAvatarEntries = Object.keys(vm.prefs.customAvatars || {}).filter((k) => k !== '__self__');
+            const combinedOtherAvatarKeys = new Set([
+              ...Object.keys(vm.prefs.customAvatars || {}),
+              ...Object.keys(vm.prefs.chatAvatars || {}),
+            ]);
+            combinedOtherAvatarKeys.delete('__self__');
+            const otherAvatarEntries = Array.from(combinedOtherAvatarKeys);
             const labelForAvatarKey = (k) => {
               if (k === '__weibo_alt__') return '微博小号';
               if (k === '__x_priv__') return 'X 锁推小号';
+              if (k === '__forum_self__') return 'Reddit 账号';
+              if (k === '__live_self__') return 'TikTok 账号';
+              if (k.startsWith('handle:')) return `@${k.slice(7)}`;
               return k.replace(/^(?:name|handle):/, '');
             };
 
@@ -12708,7 +12853,11 @@ export function createCyberPhoneUI(callbacks) {
                       type: 'button',
                       class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
                       'data-cp-focus': 'set-avatar-clear-self',
-                      onclick: () => saveAppearancePatch({ avatarPatch: { __self__: '' } }, '已恢复我的默认头像', 'info'),
+                      onclick: () => saveAppearancePatch(
+                        { avatarPatch: { __self__: '' }, clearShadowedChatAvatar: true },
+                        '已恢复我的默认头像',
+                        'info'
+                      ),
                     }, '重置') : null)),
                 otherAvatarEntries.length > 0 ? h('div', { class: 'st-cp-set-avatar-chips' },
                   ...otherAvatarEntries.map((ak) => h('button', {
@@ -12716,7 +12865,7 @@ export function createCyberPhoneUI(callbacks) {
                     class: 'st-cp-chip',
                     title: '点击恢复该角色默认头像',
                     onclick: () => saveAppearancePatch(
-                      { avatarPatch: { [ak]: '' } },
+                      { avatarPatch: { [ak]: '' }, clearShadowedChatAvatar: true },
                       `已恢复「${labelForAvatarKey(ak)}」默认头像`,
                       'info'
                     ),
@@ -12724,7 +12873,11 @@ export function createCyberPhoneUI(callbacks) {
                   otherAvatarEntries.length > 1 ? h('button', {
                     type: 'button',
                     class: 'st-cp-chip st-cp-chip--danger',
-                    onclick: () => saveAppearancePatch({ clearAllAvatars: true }, '已清空全部自定义头像', 'info'),
+                    onclick: () => saveAppearancePatch(
+                      { clearAllAvatars: true, clearShadowedChatAvatar: true },
+                      '已清空全部自定义头像',
+                      'info'
+                    ),
                   }, '全部重置') : null) : null),
               h('div', { class: 'st-cp-row st-cp-row--stack' },
                 h('div', { class: 'st-cp-set-media-line' },
@@ -12893,6 +13046,7 @@ export function createCyberPhoneUI(callbacks) {
       ui.topicFilter = '';
       ui.personFilter = null;
       ui.relationEditing = '';
+      ui.wbCollapsedTranslations.clear();
       ui.mediaLightbox = null;
       ui.shareSheet = null;
       ui.drafts = {

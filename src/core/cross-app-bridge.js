@@ -1,6 +1,9 @@
 import { parseIMessageShareContent, parseIMessageMoneyContent, parseIMessageImageContent } from './imessage-protocol.js';
 import { splitWeChatTranslation } from './wechat-protocol.js';
 import { splitFacebookTranslation } from './facebook-protocol.js';
+import { splitXTranslation } from './x-protocol.js';
+import { splitWeiboTranslation } from './protocol.js';
+import { extractWeiboMediaSegments } from './image-bridge.js';
 
 const ORG_OR_FAN_ACCOUNT_RE = /(?:官微|官方|官博|工作室|集团|公司|事务所|实验室|战队|后援会|粉丝团|超话|站姐|资讯|日报|周刊|委员会|协会|学院|大学|\bbot\b|\bofficial\b|\bstudio\b|\bfanclub\b)/i;
 
@@ -8,9 +11,27 @@ function isObj(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function cleanWeiboPostText(rawContent, maxLen = 68) {
+  const seg = extractWeiboMediaSegments(rawContent || '');
+  const textParts = splitWeiboTranslation(seg.cleanText || '');
+  const textChosen = textParts.hasTranslation
+    ? (textParts.translation || textParts.original)
+    : textParts.original;
+  const cleanBody = cleanOneLine(textChosen, maxLen);
+  if (cleanBody) return cleanBody;
+  if (seg.captions.length > 0) {
+    const capParts = splitWeiboTranslation(seg.captions[0]);
+    const capChosen = capParts.hasTranslation ? (capParts.translation || capParts.original) : capParts.original;
+    const cleanCap = cleanOneLine(capChosen, Math.max(16, maxLen - 6));
+    return cleanCap ? `[配图：${cleanCap}]` : '[分享图片]';
+  }
+  return '';
+}
+
 function cleanOneLine(value, maxLen = 80) {
   const s = String(value ?? '')
-    .replace(/⟡[\s\S]*?⟡/g, '')
+    .replace(/⟡[\s\S]*?⟡/g, ' ')
+    .replace(/⟡[^⟡]*$/g, '')
     .replace(/\r?\n+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -130,10 +151,12 @@ export function buildCrossAppContextForIMessage(
     directoryContact = null,
     charName = '',
     userName = '玩家',
+    includePublicSocial = true,
   } = {}
 ) {
   const apps = isObj(chatState?.apps) ? chatState.apps : {};
   if (contactRecord?.isGroup && Array.isArray(contactRecord.members) && contactRecord.members.length >= 2) {
+    if (!includePublicSocial) return '';
     const memberSnips = [];
     for (const memberName of contactRecord.members.slice(0, 6)) {
       const singleCtx = buildCrossAppContextForIMessage(chatState, {
@@ -142,6 +165,7 @@ export function buildCrossAppContextForIMessage(
         directoryContact: null,
         charName,
         userName,
+        includePublicSocial,
       });
       if (singleCtx) {
         const compactLines = singleCtx
@@ -201,7 +225,7 @@ export function buildCrossAppContextForIMessage(
 
   // 1. Weibo presence of targetContact + visible player `main` Weibo activity
   const wb = apps.weibo;
-  if (isObj(wb)) {
+  if (includePublicSocial && isObj(wb)) {
     const cMain = wbContactsMain.find((c) => c && matchesTarget(c.name, c.handle)) || null;
     const cAlt = wbContactsAlt.find((c) => c && matchesTarget(c.name, c.handle)) || null;
     const wbPosts = Array.isArray(wb.posts) ? wb.posts : [];
@@ -246,7 +270,7 @@ export function buildCrossAppContextForIMessage(
         cMain?.relationNote || cMain?.badgeText || theirPosts[0]?.badgeText || ''
       );
       const relText = cMain ? weiboRelationText(cMain.relation, playerMainWbName) : '';
-      const latestBits = theirPosts.slice(0, 2).map((p) => `「${cleanOneLine(p.content, 46)}」`);
+      const latestBits = theirPosts.slice(0, 2).map((p) => `「${cleanWeiboPostText(p.content, 46)}」`).filter((x) => x !== '「」');
       const parts = [
         `你本人已开通微博账号「${wbNick}」${wbHandle ? `(${wbHandle})` : ''}${vText ? ` [${vText}]` : ''}`,
         relText,
@@ -269,7 +293,7 @@ export function buildCrossAppContextForIMessage(
     const playerMainPosts = wbPosts.filter((p) => p && p.isPlayerPost && p.accountMode !== 'alt');
     if (playerMainPosts.length > 0 || playerCommentsOnThem.length > 0 || playerRepliesToTheirComment.length > 0) {
       const postSnips = playerMainPosts.slice(0, 2).map((p) => {
-        const text = cleanOneLine(p.content, 54);
+        const text = cleanWeiboPostText(p.content, 54);
         const tagsYou = matchesTarget(text) || seedNames.some((n) => text.toLowerCase().includes(normKey(n)));
         return `${tagsYou ? '【艾特/提及了你】' : ''}「${text}」`;
       });
@@ -290,7 +314,7 @@ export function buildCrossAppContextForIMessage(
 
   // 2. X (Twitter) presence of targetContact + visible player `main` public tweets
   const xApp = apps.x;
-  if (isObj(xApp)) {
+  if (includePublicSocial && isObj(xApp)) {
     const xProf = xProfiles.find((p) => p && matchesTarget(p.name, p.handle)) || null;
     const xPosts = Array.isArray(xApp.posts) ? xApp.posts : [];
     const theirTweets = xPosts.filter((p) => p && !p.isPlayerPost && matchesTarget(p.authorName, p.authorHandle));
@@ -320,7 +344,7 @@ export function buildCrossAppContextForIMessage(
 
   // 3. Facebook presence of targetContact + visible player FB posts (`friends` posts ONLY if `fbPerson.friend === 'friends'`)
   const fb = apps.facebook;
-  if (isObj(fb)) {
+  if (includePublicSocial && isObj(fb)) {
     const fbPeople = Array.isArray(fb.people) ? fb.people : [];
     const viewerId = fb.viewer?.id || 'me';
     const fbPerson = fbPeople.find((p) => p && p.id !== viewerId && matchesTarget(p.name, p.id)) || null;
@@ -387,7 +411,7 @@ export function buildCrossAppContextForIMessage(
 
   // 5. TikTok LIVE presence of targetContact
   const live = apps.live;
-  if (isObj(live)) {
+  if (includePublicSocial && isObj(live)) {
     const rooms = Array.isArray(live.rooms) ? live.rooms : [];
     const theirRoom = rooms.find((r) => r && matchesTarget(r.hostName));
     if (theirRoom) {
@@ -631,10 +655,19 @@ export function buildCrossAppContextForSocialApp(
     const wbRecent = (Array.isArray(apps.weibo.posts) ? apps.weibo.posts : [])
       .filter((p) => p && !(p.isPlayerPost && p.accountMode === 'alt'))
       .slice(0, 2)
-      .map((p) => `${cleanOneLine(p.authorName, 14)}：「${cleanOneLine(p.content, 38)}」`);
+      .map((p) => {
+        const txt = cleanWeiboPostText(p.content, 38);
+        return txt ? `${cleanOneLine(p.authorName, 14)}：「${txt}」` : '';
+      })
+      .filter(Boolean);
     if (wbRecent.length > 0) crossFeedLines.push(`- 微博近期公开动态：${wbRecent.join('；')}`);
   }
   if (targetAppId !== 'x' && isObj(apps.x)) {
+    const xTrends = (Array.isArray(apps.x.trends) ? apps.x.trends : [])
+      .slice(0, 3)
+      .map((t) => cleanOneLine(t?.topic, 20))
+      .filter(Boolean);
+    if (xTrends.length > 0) crossFeedLines.push(`- X 实时趋势：${xTrends.join('、')}`);
     const xRecent = (Array.isArray(apps.x.posts) ? apps.x.posts : [])
       .filter((p) => p && !p.protected && p.accountMode !== 'priv' && !p.isDeletedSnap)
       .slice(0, 2)
@@ -669,10 +702,10 @@ export function buildCrossAppContextForSocialApp(
     if (w && (w.verifyType === 'blue_v' || isOrgOrFanName(w.name))) addOrgSeed(w.name);
   }
   for (const wp of Array.isArray(apps.weibo?.posts) ? apps.weibo.posts : []) {
-    if (wp && !wp.isPlayerPost && (wp.verifyType === 'blue_v' || isOrgOrFanName(wp.authorName))) addOrgSeed(wp.authorName);
+    if (wp && !wp.isPlayerPost && wp.accountMode !== 'alt' && (wp.verifyType === 'blue_v' || isOrgOrFanName(wp.authorName))) addOrgSeed(wp.authorName);
   }
   for (const xp of xProfiles) {
-    if (xp && (xp.verified === 'gold' || isOrgOrFanName(xp.name))) addOrgSeed(xp.name);
+    if (xp && !xp.protected && !xp.viewerMain && !xp.viewerPriv && (xp.verified === 'gold' || isOrgOrFanName(xp.name))) addOrgSeed(xp.name);
   }
   for (const fp of fbPeople) {
     if (fp && fp.id !== fbViewerId && isOrgOrFanName(fp.name)) addOrgSeed(fp.name);
@@ -682,14 +715,14 @@ export function buildCrossAppContextForSocialApp(
     const matcher = buildTargetMatcher([orgName], []);
     const bits = [];
     const wbOrg = wbMainContacts.find((w) => w && matcher(w.name, w.handle))
-      || (Array.isArray(apps.weibo?.posts) ? apps.weibo.posts.find((p) => p && !p.isPlayerPost && matcher(p.authorName, p.authorHandle)) : null);
+      || (Array.isArray(apps.weibo?.posts) ? apps.weibo.posts.find((p) => p && !p.isPlayerPost && p.accountMode !== 'alt' && matcher(p.authorName, p.authorHandle)) : null);
     if (wbOrg) {
       const wn = cleanOneLine(wbOrg.name || wbOrg.authorName, 20);
       const wh = cleanOneLine(wbOrg.handle || wbOrg.authorHandle || '', 20);
       const rel = wbOrg.relation === 'mutual' ? '·与玩家大号互关' : wbOrg.relation === 'following' ? '·玩家大号已关注' : '';
       bits.push(`微博「${wn}」${wh ? `(${wh})` : ''}${rel}`);
     }
-    const xOrg = xProfiles.find((x) => x && matcher(x.name, x.handle));
+    const xOrg = xProfiles.find((x) => x && !x.protected && !x.viewerMain && !x.viewerPriv && matcher(x.name, x.handle));
     if (xOrg) {
       bits.push(`X「${cleanOneLine(xOrg.name, 20)}」(${cleanOneLine(xOrg.handle, 20)})${xOrg.following ? '·已关注' : ''}`);
     }
@@ -702,7 +735,18 @@ export function buildCrossAppContextForSocialApp(
     }
   }
 
-  if (imBridgeLines.length === 0 && rosterLines.length === 0 && orgLines.length === 0 && crossFeedLines.length === 0) {
+  const publicMemoryEnabled = apps.notes?.publicMemoryEnabled !== false;
+  const pinnedPublicNote = publicMemoryEnabled
+    ? String(apps.notes?.publicMemoryNote || '').trim().slice(0, 2400)
+    : '';
+
+  if (
+    imBridgeLines.length === 0 &&
+    rosterLines.length === 0 &&
+    orgLines.length === 0 &&
+    crossFeedLines.length === 0 &&
+    !pinnedPublicNote
+  ) {
     return '';
   }
 
@@ -719,16 +763,269 @@ export function buildCrossAppContextForSocialApp(
     );
   }
 
-  if (rosterLines.length > 0) {
+  if (publicMemoryEnabled && rosterLines.length > 0) {
     out.push(`${secNo++}. 熟人跨平台账号与互关对照（提及或登场时必须原名复用既有账号与亲疏关系，严禁另起新号）：`, ...rosterLines);
   }
-  if (orgLines.length > 0) {
+  if (publicMemoryEnabled && orgLines.length > 0) {
     out.push(`${secNo++}. 已建档企业 / 机构 / 工作室跨平台对照（同一机构再次发声须原样复用既有的显示大名与 @handle，严禁同主体另起第二个名字）：`, ...orgLines);
   }
-  if (crossFeedLines.length > 0) {
+  if (publicMemoryEnabled && crossFeedLines.length > 0) {
     out.push(`${secNo++}. 手机其他平台公开动态速览：`, ...crossFeedLines);
   }
-  return out.join('\n');
+  if (pinnedPublicNote) {
+    out.push(`${secNo++}. 玩家备忘录置顶《线上社媒公共记忆补充》（全网已知公域背景）：`, pinnedPublicNote);
+  }
+  return out.length > 1 ? out.join('\n') : '';
+}
+
+function readableZhOrOrig(parts, maxLen = 64) {
+  const chosen = parts.hasTranslation ? (parts.translation || parts.original) : parts.original;
+  return cleanOneLine(chosen, maxLen);
+}
+
+/**
+ * Builds the real-time panoramic view of the phone's Cross-App Public Social Memory
+ * for the pinned top card inside the Notes (`备忘录`) app.
+ * Strictly includes ONLY public-facing social state (zero Weibo `alt`, zero X `priv`/`protected`,
+ * zero Facebook `friends`-only posts, zero WeChat private Moments, zero 1-on-1 private iMessages).
+ */
+export function buildPublicSocialMemoryOverview(
+  chatState,
+  { charName = '', userName = '玩家' } = {}
+) {
+  const apps = isObj(chatState?.apps) ? chatState.apps : {};
+  const fbViewerId = apps.facebook?.viewer?.id || 'me';
+  const dirItems = Array.isArray(apps.contacts?.items) ? apps.contacts.items : [];
+  const wbMainContacts = Array.isArray(apps.weibo?.contacts?.main) ? apps.weibo.contacts.main : [];
+  const xProfiles = Array.isArray(apps.x?.profiles) ? apps.x.profiles : [];
+  const fbPeople = Array.isArray(apps.facebook?.people) ? apps.facebook.people : [];
+  const imContacts = Array.isArray(apps.imessage?.contacts) ? apps.imessage.contacts : [];
+
+  // 1. Hot searches & global trends
+  const trendSectionLines = [];
+  let trendCount = 0;
+  const wbHots = (Array.isArray(apps.weibo?.hotSearches) ? apps.weibo.hotSearches : [])
+    .slice(0, 5)
+    .map((h) => {
+      const tag = cleanOneLine(h?.tag, 24);
+      if (!tag) return '';
+      const badge = cleanOneLine(h?.badge, 4);
+      return `${tag}${badge ? `[${badge}]` : ''}`;
+    })
+    .filter(Boolean);
+  if (wbHots.length > 0) {
+    trendCount += wbHots.length;
+    trendSectionLines.push(`· 微博热搜：${wbHots.join('、')}`);
+  }
+
+  const xTrends = (Array.isArray(apps.x?.trends) ? apps.x.trends : [])
+    .slice(0, 5)
+    .map((t) => readableZhOrOrig(splitXTranslation(t?.topic || ''), 24))
+    .filter(Boolean);
+  if (xTrends.length > 0) {
+    trendCount += xTrends.length;
+    trendSectionLines.push(`· X 实时趋势：${xTrends.join('、')}`);
+  }
+
+  // 2. Recent strictly-public posts across Weibo, X, Facebook & public Live rooms
+  const feedSectionLines = [];
+  let publicPostCount = 0;
+
+  const wbPublicPosts = (Array.isArray(apps.weibo?.posts) ? apps.weibo.posts : [])
+    .filter((p) => p && !(p.isPlayerPost && p.accountMode === 'alt'))
+    .slice(0, 4);
+  for (const p of wbPublicPosts) {
+    const body = cleanWeiboPostText(p.content || '', 68);
+    if (!body) continue;
+    publicPostCount += 1;
+    feedSectionLines.push(`· [微博] ${cleanOneLine(p.authorName, 16)}：「${body}」`);
+  }
+
+  const xPublicPosts = (Array.isArray(apps.x?.posts) ? apps.x.posts : [])
+    .filter((p) => p && !p.protected && p.accountMode !== 'priv' && !p.isDeletedSnap)
+    .slice(0, 4);
+  for (const p of xPublicPosts) {
+    const body = readableZhOrOrig(splitXTranslation(p.text || ''), 68);
+    if (!body) continue;
+    publicPostCount += 1;
+    const hdl = cleanOneLine(p.authorHandle, 18);
+    feedSectionLines.push(`· [X] ${cleanOneLine(p.authorName, 16)}${hdl ? ` (${hdl})` : ''}：「${body}」`);
+  }
+
+  const fbPublicPosts = (Array.isArray(apps.facebook?.posts) ? apps.facebook.posts : [])
+    .filter((p) => p && p.audience === 'public')
+    .slice(0, 4);
+  for (const p of fbPublicPosts) {
+    const owner = fbPeople.find((o) => o && o.id === p.author);
+    const name = p.author === fbViewerId ? userName : (owner?.name || p.author);
+    const body = readableZhOrOrig(splitFacebookTranslation(p.text || ''), 68);
+    if (!body) continue;
+    publicPostCount += 1;
+    feedSectionLines.push(`· [Facebook] ${cleanOneLine(name, 16)}：「${body}」`);
+  }
+
+  const liveRooms = (Array.isArray(apps.live?.rooms) ? apps.live.rooms : []).slice(0, 2);
+  for (const r of liveRooms) {
+    if (!r || (!r.hostName && !r.title)) continue;
+    publicPostCount += 1;
+    feedSectionLines.push(
+      `· [TikTok 直播] ${cleanOneLine(r.hostName, 16)}：《${cleanOneLine(r.title, 28)}》`
+    );
+  }
+
+  // 3. Cross-platform person & organization account registries (exact logic from buildCrossAppContextForSocialApp)
+  const personSeeds = [];
+  const seenPersonKeys = new Set();
+  const addPersonSeed = (name, aliases = []) => {
+    const clean = cleanOneLine(name, 24);
+    if (!clean || isOrgOrFanName(clean)) return;
+    const k = normKey(clean);
+    if (!k || k === normKey(userName) || seenPersonKeys.has(k)) return;
+    seenPersonKeys.add(k);
+    personSeeds.push({ name: clean, aliases: Array.isArray(aliases) ? aliases : [] });
+  };
+  if (charName) addPersonSeed(charName);
+  for (const c of imContacts.slice(0, 16)) {
+    if (!c) continue;
+    if (c.isGroup && Array.isArray(c.members)) {
+      for (const gm of c.members.slice(0, 8)) addPersonSeed(gm);
+    } else {
+      addPersonSeed(c.name, c.aliases);
+    }
+  }
+  for (const d of dirItems.slice(0, 24)) if (d) addPersonSeed(d.name, d.aliases);
+  for (const w of wbMainContacts.slice(0, 24)) {
+    if (w && (w.relation === 'mutual' || w.relation === 'following' || w.relation === 'follower')) {
+      addPersonSeed(w.name);
+    }
+  }
+  for (const xp of xProfiles.slice(0, 20)) {
+    if (xp && !xp.viewerMain && !xp.viewerPriv && !xp.protected) addPersonSeed(xp.name);
+  }
+
+  const rosterLines = [];
+  for (const p of personSeeds.slice(0, 24)) {
+    const matcher = buildTargetMatcher([p.name, ...p.aliases], []);
+    const badges = [];
+    const dirHit = dirItems.find((d) => d && matcher(d.name));
+    if (dirHit && (dirHit.relation || dirHit.title)) {
+      badges.push(`身份：${[cleanOneLine(dirHit.relation, 12), cleanOneLine(dirHit.title, 14)].filter(Boolean).join('·')}`);
+    }
+    const wbHit = wbMainContacts.find((w) => w && matcher(w.name, w.handle));
+    if (wbHit) {
+      const relMap = { mutual: '大号⇄互关', following: '大号已关注', follower: '关注了大号' };
+      const vMap = { gold_v: '金V', blue_v: '蓝V', red_v: '红V' };
+      badges.push(
+        `微博「${cleanOneLine(wbHit.name, 16)}」${wbHit.handle ? `(${cleanOneLine(wbHit.handle, 18)})` : ''}${vMap[wbHit.verifyType] ? `[${vMap[wbHit.verifyType]}]` : ''}${relMap[wbHit.relation] ? `·${relMap[wbHit.relation]}` : ''}`
+      );
+    }
+    const xHit = xProfiles.find((x) => x && !x.protected && matcher(x.name, x.handle));
+    if (xHit) {
+      badges.push(`X「${cleanOneLine(xHit.name, 16)}」(${cleanOneLine(xHit.handle, 18)})${xHit.following ? '·已关注' : ''}`);
+    }
+    const fbHit = fbPeople.find((f) => f && f.id !== fbViewerId && matcher(f.name, f.id));
+    if (fbHit && fbHit.friend === 'friends') {
+      badges.push('FB好友');
+    }
+    if (badges.length > 0) {
+      rosterLines.push(`· ${p.name}：${badges.join(' ｜ ')}`);
+    }
+  }
+
+  const orgSeeds = [];
+  const seenOrgKeys = new Set();
+  const addOrgSeed = (name) => {
+    const clean = cleanOneLine(name, 28);
+    if (!clean) return;
+    const k = compactKey(clean.replace(/(?:的)?(?:官方微博|官方账号|官方帐号|官方主页|官方推特|官微|官博)$/i, ''));
+    if (!k || k.length < 2 || seenOrgKeys.has(k) || seenPersonKeys.has(normKey(clean))) return;
+    seenOrgKeys.add(k);
+    orgSeeds.push(clean);
+  };
+  for (const w of wbMainContacts) {
+    if (w && (w.verifyType === 'blue_v' || isOrgOrFanName(w.name))) addOrgSeed(w.name);
+  }
+  for (const wp of Array.isArray(apps.weibo?.posts) ? apps.weibo.posts : []) {
+    if (wp && !wp.isPlayerPost && wp.accountMode !== 'alt' && (wp.verifyType === 'blue_v' || isOrgOrFanName(wp.authorName))) addOrgSeed(wp.authorName);
+  }
+  for (const xp of xProfiles) {
+    if (xp && !xp.protected && !xp.viewerMain && !xp.viewerPriv && (xp.verified === 'gold' || isOrgOrFanName(xp.name))) addOrgSeed(xp.name);
+  }
+  for (const fp of fbPeople) {
+    if (fp && fp.id !== fbViewerId && isOrgOrFanName(fp.name)) addOrgSeed(fp.name);
+  }
+
+  const orgLines = [];
+  for (const orgName of orgSeeds.slice(0, 16)) {
+    const matcher = buildTargetMatcher([orgName], []);
+    const bits = [];
+    const wbOrg = wbMainContacts.find((w) => w && matcher(w.name, w.handle))
+      || (Array.isArray(apps.weibo?.posts) ? apps.weibo.posts.find((p) => p && !p.isPlayerPost && p.accountMode !== 'alt' && matcher(p.authorName, p.authorHandle)) : null);
+    if (wbOrg) {
+      const wn = cleanOneLine(wbOrg.name || wbOrg.authorName, 20);
+      const wh = cleanOneLine(wbOrg.handle || wbOrg.authorHandle || '', 20);
+      const rel = wbOrg.relation === 'mutual' ? '·大号互关' : wbOrg.relation === 'following' ? '·大号已关注' : '';
+      bits.push(`微博「${wn}」${wh ? `(${wh})` : ''}${rel}`);
+    }
+    const xOrg = xProfiles.find((x) => x && !x.protected && !x.viewerMain && !x.viewerPriv && matcher(x.name, x.handle));
+    if (xOrg) {
+      bits.push(`X「${cleanOneLine(xOrg.name, 20)}」(${cleanOneLine(xOrg.handle, 20)})${xOrg.following ? '·已关注' : ''}`);
+    }
+    const fbOrg = fbPeople.find((f) => f && f.id !== fbViewerId && matcher(f.name, f.id));
+    if (fbOrg) {
+      bits.push(`FB公共主页「${cleanOneLine(fbOrg.name, 20)}」`);
+    }
+    if (bits.length > 0) {
+      orgLines.push(`· ${orgName}：${bits.join(' ｜ ')}`);
+    }
+  }
+
+  const hasLiveContent =
+    trendSectionLines.length > 0 ||
+    feedSectionLines.length > 0 ||
+    rosterLines.length > 0 ||
+    orgLines.length > 0;
+
+  const blocks = [];
+  if (trendSectionLines.length > 0) {
+    blocks.push(`【全网实时热搜与趋势】\n${trendSectionLines.join('\n')}`);
+  }
+  if (feedSectionLines.length > 0) {
+    blocks.push(`【各平台近期公开动态（跨 App 互通池）】\n${feedSectionLines.join('\n')}`);
+  }
+  if (rosterLines.length > 0) {
+    blocks.push(`【熟人跨平台账号与互关映射】\n${rosterLines.join('\n')}`);
+  }
+  if (orgLines.length > 0) {
+    blocks.push(`【已建档企业 / 机构 / 工作室官方号】\n${orgLines.join('\n')}`);
+  }
+
+  const sectionsText = hasLiveContent
+    ? blocks.join('\n\n')
+    : '当前暂无已缓存的跨平台公开社媒动态。\n去微博、X 或 Facebook 刷新一次动态后，这里会自动实时汇总线上刷新跨 App 发给 AI 的公域记忆（热搜趋势、公开动态、角色与机构跨平台账号唯一名录）。';
+
+  const summaryBits = [];
+  if (wbHots.length > 0) summaryBits.push(wbHots[0]);
+  else if (xTrends.length > 0) summaryBits.push(xTrends[0]);
+  if (publicPostCount > 0) summaryBits.push(`${publicPostCount} 条公域动态`);
+  if (rosterLines.length > 0) summaryBits.push(`${rosterLines.length} 位跨平台角色`);
+  if (orgLines.length > 0) summaryBits.push(`${orgLines.length} 家机构号`);
+
+  const summaryLine = summaryBits.length > 0
+    ? summaryBits.join(' · ')
+    : '刷一次微博 / X / FB 后自动实时汇总跨 App 公域记忆';
+
+  return {
+    hasLiveContent,
+    summaryLine,
+    sectionsText,
+    stats: {
+      trendCount,
+      publicPostCount,
+      personCount: rosterLines.length,
+      orgCount: orgLines.length,
+    },
+  };
 }
 
 export function buildCrossAppPhoneContext({
@@ -746,13 +1043,21 @@ export function buildCrossAppPhoneContext({
   const scope = String(appId || '').trim().toLowerCase();
   if (!isObj(chatState)) return '';
   if (scope === 'imessage' || scope === 'imessage_profile') {
-    return buildCrossAppContextForIMessage(chatState, {
+    const publicEnabled = chatState.apps?.notes?.publicMemoryEnabled !== false;
+    const baseIm = buildCrossAppContextForIMessage(chatState, {
       contactName: imessageContactName,
       contactRecord: imessageContactRecord,
       directoryContact,
       charName,
       userName,
+      includePublicSocial: publicEnabled,
     });
+    if (!publicEnabled) return baseIm;
+    const extraNote = String(chatState.apps?.notes?.publicMemoryNote || '').trim().slice(0, 2400);
+    if (extraNote) {
+      return [baseIm, `【玩家备忘录置顶 · 线上社媒公共记忆补充】\n${extraNote}`].filter(Boolean).join('\n\n');
+    }
+    return baseIm;
   }
   if (['weibo', 'x', 'facebook', 'wechat', 'live'].includes(scope)) {
     return buildCrossAppContextForSocialApp(chatState, {

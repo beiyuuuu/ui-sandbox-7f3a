@@ -1,3 +1,4 @@
+import { splitMultiPairBilingualText } from './bilingual.js';
 export const WEIBO_START_MARKER = '<!--CYBER_PHONE_WEIBO_START';
 export const WEIBO_END_MARKER = 'CYBER_PHONE_WEIBO_END-->';
 export const WEIBO_OPEN_TAG = '<weibo>';
@@ -31,6 +32,12 @@ const DISPLAY_STRIP_PATTERNS = [
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+
+
+export function splitWeiboTranslation(text) {
+  return splitMultiPairBilingualText(text);
 }
 
 function clampString(value, maxLen = 500, fallback = '') {
@@ -1763,7 +1770,7 @@ export function buildStandaloneSquarePrompt({
       '字段约定：',
       '1. hot 行第 2 列必须是完整热搜词条（如 #金港赛道破纪录#），第 4 列才是 爆/沸/热/新（无标可留空），严禁把 "爆/沸/热/新" 填进词条列！',
       '2. post 行认证可选 gold_v / red_v / blue_v / marketing / fan / passerby；第 6 列「转,评,赞」用英文逗号写三个数字（如 120,340,1800）。',
-      '3. 文风贴合角色真实身份圈层与中文微博冲浪语感，纯文本勿用 HTML；注意带空格的英文或双词全名艾特（如 @Eunice Winslow 或 @eunice winslow）代表该完整姓名对应的同一个人（如玩家或对应角色），切勿把姓和名拆成只剩第一个单词的陌生人！',
+      '3. 微博是华语公共社交主场：华语角色、本土网友及面向国内受众营业的官方蓝V一律使用地道中文发博与评论；仅当明确设定为不通中文的外国角色或海外原声账号确需发外语微博/外语评论时，必须在该条末尾紧跟一对 ⟡地道中文译文⟡，严禁输出不带中文翻译的纯英文微博！纯文本勿用 HTML；带空格的双词全名艾特（如 @Eunice Winslow）代表同一个人，切勿拆成陌生人！',
       '4. 无论是普通热评、网友互怼、博主回复还是官方蓝V控评，每一条都必须单独另起一行完整写成 comment|对应postId|回复人昵称|头衔|赞数|回复 @某人：内容 —— 严禁省略开头的 comment|postId| 直接裸写“昵称|赞数|回复:...”，严禁插入评论ID/父评ID列，也严禁用 \\n 把追评拼在上一条评论末尾！'
     );
   }

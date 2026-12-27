@@ -131,6 +131,7 @@ const SOURCE_APP_LABELS = {
   imessage: '信息',
   live: 'TikTok 直播',
   camera: '头像工坊',
+  ai: 'AI 助手',
   upload: '本地导入',
 };
 
@@ -297,6 +298,9 @@ function humanizeUsageLabels(rawUsages) {
     } else if (s.startsWith('iMessage:')) {
       const rest = s.slice('iMessage:'.length).split('/')[0];
       label = rest ? `信息 · ${rest}` : '信息聊天图片';
+    } else if (s.startsWith('AI助手:')) {
+      const rest = s.slice('AI助手:'.length).split('/')[0];
+      label = rest ? `AI 助手 · ${rest}` : 'AI 助手附图';
     } else {
       label = s.split(':')[0] || '应用内引用';
     }
@@ -409,6 +413,21 @@ function computeFastUsageStamp(chatState) {
       }
     }
   }
+  const ait = Array.isArray(apps.ai?.threads) ? apps.ai.threads : [];
+  parts.push(`ai:${ait.length}`);
+  for (let i = 0; i < ait.length; i += 1) {
+    const msgs = ait[i]?.messages;
+    if (Array.isArray(msgs)) {
+      for (let j = 0; j < msgs.length; j += 1) {
+        const imgs = msgs[j]?.images;
+        if (Array.isArray(imgs) && imgs.length) {
+          parts.push(`ai${i}_${j}:${imgs.map((u) => String(u || '').slice(-20)).join(',')}`);
+        } else if (msgs[j]?.imageUrl) {
+          parts.push(`ai${i}_${j}:${String(msgs[j].imageUrl).slice(-20)}`);
+        }
+      }
+    }
+  }
   return parts.join('|');
 }
 
@@ -422,7 +441,6 @@ export function createPhotosSubApp(host = {}) {
     moreMenuOpen: false,
     selectMode: false,
     selectedIds: new Set(),
-    deleteInheritedDisk: false,
     // Viewer state
     detailId: '',
     pendingOpenDetailId: '',
@@ -1254,16 +1272,30 @@ export function createPhotosSubApp(host = {}) {
       title: customTitle || (ids.length === 1 ? '将从本聊天相册中移除这张照片，若其正被用作头像或动态配图也会同步解绑。' : `将从本聊天相册中移除所选的 ${ids.length} 张照片。`),
       buttonText: ids.length === 1 ? '删除照片' : `删除 ${ids.length} 张照片`,
       hasInheritedInBatch,
+      hasLocalInBatch: targets.some((it) => !it.isInherited),
+      deleteLocalDisk: false,
+      deleteInheritedDisk: false,
     };
     local.moreMenuOpen = false;
     local.shareMenuOpen = false;
     rerender();
   }
 
-  function executeConfirmedDelete() {
+  async function executeConfirmedDelete() {
     if (!local.confirmDelete) return;
-    const ids = local.confirmDelete.photoIds.slice();
+    const { photoIds: ids, deleteLocalDisk, deleteInheritedDisk } = local.confirmDelete;
+    if (
+      (deleteLocalDisk || deleteInheritedDisk)
+      && typeof globalThis.window?.confirm === 'function'
+      && !globalThis.window.confirm(
+        '永久删除所选原图和缩略图？其他聊天、分支和 JSON 备份可能仍在使用这些文件，删除后无法恢复。'
+      )
+    ) return;
+    const chatKey = local.lastChatKey;
     local.confirmDelete = null;
+    rerender();
+    const result = await emit('onDeletePhotos', { photoIds: ids, deleteLocalDisk, deleteInheritedDisk });
+    if (!result?.ok || local.lastChatKey !== chatKey) return;
     if (local.detailId && ids.includes(local.detailId)) {
       local.detailId = '';
       local.infoOpen = false;
@@ -1273,10 +1305,6 @@ export function createPhotosSubApp(host = {}) {
     if (local.selectMode && local.selectedIds.size === 0) {
       local.selectMode = false;
     }
-    emit('onDeletePhotos', {
-      photoIds: ids,
-      deleteInheritedDisk: local.deleteInheritedDisk,
-    });
     rerender();
   }
 
@@ -1308,21 +1336,21 @@ export function createPhotosSubApp(host = {}) {
       {
         id: 'social',
         title: '社交动态',
-        items: enriched.filter((x) => x.kind === 'social'),
+        items: enriched.filter((x) => x.kind === 'social' || (x.kind === 'upload' && x.sourceApp === 'facebook')),
         icon: 'sparkles',
         isPrimary: true,
       },
       {
         id: 'imessage',
         title: '信息私聊',
-        items: enriched.filter((x) => x.kind === 'imessage'),
+        items: enriched.filter((x) => x.kind === 'imessage' || (x.kind === 'upload' && x.sourceApp === 'imessage')),
         icon: 'albums',
         isPrimary: true,
       },
       {
         id: 'upload',
         title: '本地导入',
-        items: enriched.filter((x) => x.isUploaded),
+        items: enriched.filter((x) => x.isDirectUpload),
         icon: 'upload',
         isPrimary: true,
       },
@@ -1403,7 +1431,8 @@ export function createPhotosSubApp(host = {}) {
       const displayUrl = item.url;
       const thumbDisplayUrl = item.thumbUrl || '';
       const isActive = Boolean(displayUrl && urlSet.has(displayUrl));
-      const isUploaded = item.sourceApp === 'upload' || item.kind === 'upload';
+      const isDirectUpload = item.sourceApp === 'upload';
+      const isUploaded = isDirectUpload || item.kind === 'upload';
       const isInherited = Boolean(item.originChatKey && chatKey && item.originChatKey !== chatKey);
       const isFavorite = local.optimisticFavs.has(item.id)
         ? Boolean(local.optimisticFavs.get(item.id))
@@ -1414,6 +1443,7 @@ export function createPhotosSubApp(host = {}) {
         displayUrl,
         thumbDisplayUrl,
         isActive,
+        isDirectUpload,
         isUploaded,
         isInherited,
         isFavorite,
@@ -1422,8 +1452,8 @@ export function createPhotosSubApp(host = {}) {
       enriched[i] = enrichedItem;
       byId.set(enrichedItem.id, enrichedItem);
       totalBytes += Number(enrichedItem.byteSize) || 0;
-      if (!isActive && !isUploaded) unreferencedItems.push(enrichedItem);
-      if (isUploaded) uploadedItems.push(enrichedItem);
+      if (!isActive && !isDirectUpload) unreferencedItems.push(enrichedItem);
+      if (isDirectUpload) uploadedItems.push(enrichedItem);
       if (isInherited) inheritedItems.push(enrichedItem);
     }
 
@@ -1533,7 +1563,7 @@ export function createPhotosSubApp(host = {}) {
     }
 
     let dotEl = null;
-    if (!item.isActive && !item.isUploaded) {
+    if (!item.isActive && !item.isDirectUpload) {
       dotEl = makeEl(doc, 'span', 'st-cp-ph-tile__unused-dot');
       dotEl.title = '未引用历史备选图';
       tile.appendChild(dotEl);
@@ -1776,7 +1806,7 @@ export function createPhotosSubApp(host = {}) {
         requestDeleteConfirmation(
           unreferencedItems.map((x) => x.id),
           enriched,
-          `将一键清理 ${unreferencedItems.length} 张未被当前头像或帖子引用的重 Roll 历史备选图，释放磁盘空间。`
+          `将一键清理 ${unreferencedItems.length} 张未被当前头像或帖子引用的重 Roll 历史备选图。默认保留磁盘文件。`
         );
       });
       unrefRow.appendChild(quickClean);
@@ -1806,29 +1836,6 @@ export function createPhotosSubApp(host = {}) {
     });
     inhRow.appendChild(inhMain);
     utilList.appendChild(inhRow);
-
-    if (inheritedItems.length > 0) {
-      const guardRow = makeEl(doc, 'div', 'st-cp-ph-switchrow');
-      const guardInfo = makeEl(doc, 'div', 'st-cp-ph-switchrow__info');
-      guardInfo.appendChild(makeEl(doc, 'div', 'st-cp-ph-switchrow__title', '删除时连同父分支原文件物理删除'));
-      guardInfo.appendChild(
-        makeEl(doc, 'div', 'st-cp-ph-switchrow__sub', '默认关闭以保护原聊天分支不破图')
-      );
-      guardRow.appendChild(guardInfo);
-
-      const sw = makeEl(doc, 'button', `st-cp-ph-ios-switch${local.deleteInheritedDisk ? ' is-on' : ''}`);
-      sw.type = 'button';
-      sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-checked', String(local.deleteInheritedDisk));
-      sw.setAttribute('aria-label', '删除时连同父分支共享原文件物理删除');
-      sw.appendChild(makeEl(doc, 'span', 'st-cp-ph-ios-switch__knob'));
-      sw.addEventListener('click', () => {
-        local.deleteInheritedDisk = !local.deleteInheritedDisk;
-        rerender();
-      });
-      guardRow.appendChild(sw);
-      utilList.appendChild(guardRow);
-    }
 
     // Row C: Camera Studio shortcut
     const camRow = makeEl(doc, 'button', 'st-cp-ph-utilrow__tap st-cp-ph-utilrow--single');
@@ -1916,7 +1923,8 @@ export function createPhotosSubApp(host = {}) {
     shareMenu.appendChild(origBtn);
 
     const negPromptText = String(detail.negative || detail.rawNegative || '').trim();
-    const canReapplyFromMenu = !detail.isActive && !detail.isUploaded;
+    const hasReapplySlot = Boolean(detail.avatarTargetKey || detail.sourcePostId || detail.sourceApp === 'live');
+    const canReapplyFromMenu = !detail.isActive && !detail.isDirectUpload && hasReapplySlot;
     if (detail.prompt || detail.nl || negPromptText || canReapplyFromMenu) {
       shareMenu.appendChild(makeEl(doc, 'div', 'st-cp-ph-popmenu__sep'));
     }
@@ -2005,9 +2013,11 @@ export function createPhotosSubApp(host = {}) {
     const exif = makeEl(doc, 'div', 'st-cp-ph-exif');
     const exifHead = makeEl(doc, 'div', 'st-cp-ph-exif__top');
     const lensLeft = makeEl(doc, 'div', 'st-cp-ph-exif__lens');
-    const cameraHeading = detail.isUploaded
+    const cameraHeading = detail.isDirectUpload
       ? (detail.backend ? `本地导入 · ${detail.backend}` : '本地导入原图')
-      : (detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio');
+      : detail.isUploaded
+        ? `${srcLabel} · ${detail.backend || '玩家上传原图'}`
+        : (detail.backend ? `AI Studio · ${detail.backend}` : 'CyberPhone AI Studio');
     lensLeft.appendChild(makeEl(doc, 'div', 'st-cp-ph-exif__camera', cameraHeading));
     lensLeft.appendChild(
       makeEl(
@@ -2040,7 +2050,7 @@ export function createPhotosSubApp(host = {}) {
     exif.appendChild(specStrip);
 
     const usageFoot = makeEl(doc, 'div', 'st-cp-ph-exif__usage');
-    if (detail.isUploaded) {
+    if (detail.isDirectUpload) {
       usageFoot.appendChild(
         makeEl(doc, 'span', 'st-cp-ph-exif__pill is-uploaded', '本地导入 · 支持复制与导出无元数据净图')
       );
@@ -2121,7 +2131,9 @@ export function createPhotosSubApp(host = {}) {
       const sFoot = makeEl(doc, 'div', 'st-cp-ph-infosheet__foot');
       const cleanBusy = Boolean(local.copyingClean || local.exportingClean || local.batchExportingClean);
 
-      if (!detail.isUploaded && !detail.isActive) {
+      const hasReapplySlot = Boolean(detail.avatarTargetKey || detail.sourcePostId || detail.sourceApp === 'live');
+      const showReapplyRow = !detail.isDirectUpload && !detail.isActive && hasReapplySlot;
+      if (showReapplyRow) {
         const reapplyRowBtn = makeEl(doc, 'button', 'st-cp-ph-infosheet__reapply', '重新应用这张照片到原位置');
         reapplyRowBtn.type = 'button';
         reapplyRowBtn.addEventListener('click', () => {
@@ -2137,7 +2149,7 @@ export function createPhotosSubApp(host = {}) {
       const copyCleanRowBtn = makeEl(
         doc,
         'button',
-        `st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn${!detail.isUploaded && !detail.isActive ? ' is-secondary' : ''}`
+        `st-cp-ph-infosheet__reapply st-cp-ph-infosheet__cleanbtn${showReapplyRow ? ' is-secondary' : ''}`
       );
       copyCleanRowBtn.type = 'button';
       copyCleanRowBtn.disabled = cleanBusy;
@@ -2520,11 +2532,14 @@ export function createPhotosSubApp(host = {}) {
     vd.titleEl.textContent = detail.title ? `${detail.title}` : srcLabel;
     vd.subtitleEl.textContent = [detail.title ? srcLabel : '', timeStr].filter(Boolean).join(' · ') || '刚刚';
 
-    // Top-right status / quick action pill
-    const topRightSig = `${detail.id}|${detail.isUploaded ? 1 : 0}|${detail.isActive ? 1 : 0}|${local.copyingClean ? 1 : 0}|${local.exportingClean ? 1 : 0}`;
+    // Top-right status / quick action pill (direct local imports show quick clean pills;
+    // chat/app photos show a single compact status/reapply pill so 336px phone titles never crowd,
+    // while Share menu & Info sheet provide clean copy/export for all photos)
+    const hasReapplySlot = Boolean(detail.avatarTargetKey || detail.sourcePostId || detail.sourceApp === 'live');
+    const topRightSig = `${detail.id}|${detail.isDirectUpload ? 1 : 0}|${detail.isActive ? 1 : 0}|${hasReapplySlot ? 1 : 0}|${local.copyingClean ? 1 : 0}|${local.exportingClean ? 1 : 0}`;
     if (topRightSig !== vd.topRightSig) {
       vd.vRight.replaceChildren();
-      if (detail.isUploaded) {
+      if (detail.isDirectUpload) {
         const cleanBusy = Boolean(local.copyingClean || local.exportingClean);
         const copyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill st-cp-ph-viewer__cleanpill');
         copyPill.type = 'button';
@@ -2551,7 +2566,9 @@ export function createPhotosSubApp(host = {}) {
           exportCleanPhoto(detail, srcLabel);
         });
         vd.vRight.appendChild(cleanPill);
-      } else if (!detail.isActive) {
+      } else if (detail.isActive) {
+        vd.vRight.appendChild(makeEl(doc, 'span', 'st-cp-ph-viewer__activepill', '使用中'));
+      } else if (hasReapplySlot) {
         const applyPill = makeEl(doc, 'button', 'st-cp-ph-viewer__applypill', '设为当前使用');
         applyPill.type = 'button';
         applyPill.setAttribute('data-ph-action', 'reapply-photo');
@@ -2560,7 +2577,7 @@ export function createPhotosSubApp(host = {}) {
         });
         vd.vRight.appendChild(applyPill);
       } else {
-        vd.vRight.appendChild(makeEl(doc, 'span', 'st-cp-ph-viewer__activepill', '使用中'));
+        vd.vRight.appendChild(makeEl(doc, 'span', 'st-cp-ph-viewer__activepill is-unused', '未引用'));
       }
       vd.topRightSig = topRightSig;
     }
@@ -3061,7 +3078,7 @@ export function createPhotosSubApp(host = {}) {
 
   function syncActionSheetLayer(doc) {
     const sig = local.confirmDelete
-      ? `open:${local.confirmDelete.photoIds.join(',')}:${local.confirmDelete.hasInheritedInBatch ? 1 : 0}:${local.deleteInheritedDisk ? 1 : 0}:${local.confirmDelete.title}`
+      ? `open:${local.confirmDelete.photoIds.join(',')}:${local.confirmDelete.hasInheritedInBatch ? 1 : 0}:${local.confirmDelete.deleteLocalDisk}:${local.confirmDelete.deleteInheritedDisk}:${local.confirmDelete.title}`
       : 'closed';
     if (sig === lastActionSheetSig) return;
     lastActionSheetSig = sig;
@@ -3083,23 +3100,19 @@ export function createPhotosSubApp(host = {}) {
     const group = makeEl(doc, 'div', 'st-cp-ph-actionsheet__group');
     group.appendChild(makeEl(doc, 'div', 'st-cp-ph-actionsheet__msg', local.confirmDelete.title));
 
-    if (local.confirmDelete.hasInheritedInBatch) {
-      const inhOpt = makeEl(doc, 'button', 'st-cp-ph-actionsheet__opt');
-      inhOpt.type = 'button';
-      inhOpt.appendChild(
-        makeEl(
-          doc,
-          'span',
-          '',
-          local.deleteInheritedDisk ? '✓ 同时物理删除父分支共享文件' : '保护父分支共享文件（仅移出本分支）'
-        )
-      );
-      inhOpt.addEventListener('click', () => {
-        local.deleteInheritedDisk = !local.deleteInheritedDisk;
+    const addDiskOption = (key, label) => {
+      const chosen = local.confirmDelete[key];
+      const opt = makeEl(doc, 'button', 'st-cp-ph-actionsheet__opt', (chosen ? '☑ ' : '☐ ') + label);
+      opt.type = 'button';
+      opt.setAttribute('aria-pressed', String(chosen));
+      opt.addEventListener('click', () => {
+        local.confirmDelete[key] = !chosen;
         rerender();
       });
-      group.appendChild(inhOpt);
-    }
+      group.appendChild(opt);
+    };
+    if (local.confirmDelete.hasLocalInBatch) addDiskOption('deleteLocalDisk', '同时永久删除本聊天原图和缩略图');
+    if (local.confirmDelete.hasInheritedInBatch) addDiskOption('deleteInheritedDisk', '同时永久删除父分支共享文件');
 
     const delBtn = makeEl(doc, 'button', 'st-cp-ph-actionsheet__del', local.confirmDelete.buttonText);
     delBtn.type = 'button';
@@ -3133,7 +3146,7 @@ export function createPhotosSubApp(host = {}) {
           : (a.items[0] ? resolveBestThumbUrl(a.items[0]) : '');
         return `${a.id}:${a.items.length}:${covers}`;
       });
-      return `albums_home|${model.chatKey}|${local.deleteInheritedDisk ? 1 : 0}|${model.totalBytes}|${albParts.join(';')}`;
+      return `albums_home|${model.chatKey}|${model.totalBytes}|${albParts.join(';')}`;
     }
 
     const items = model.currentGridItems;

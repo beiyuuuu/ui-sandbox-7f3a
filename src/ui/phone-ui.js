@@ -1082,7 +1082,7 @@ export function createCyberPhoneUI(callbacks) {
       commentDelivery: {},
     },
     chatEpoch: 0,
-    pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, hostWbSync: false, presetImport: false, dataImport: false, dataExport: false },
+    pending: { post: false, comments: new Set(), refresh: false, test: false, aiTest: false, catalogPhone: false, catalogAi: false, inspect: false, relation: new Set(), sync: false, imessage: false, wbImport: false, hostWbSync: false, presetImport: false, dataImport: false, dataClear: false, dataExport: false },
     walletTab: 'phone',
     localCatalog: { source: '', currentModel: '', models: [], proxyPresets: [], byPreset: {} },
     catalogStatus: { phone: null, ai: null },
@@ -3766,16 +3766,18 @@ export function createCyberPhoneUI(callbacks) {
       ai: vm.ai,
       chatState: { apps: { ai: vm.ai } },
     };
-    const safeAiCall = (name, payload) => {
+    const safeAiCall = (name, payload, { rethrow = false } = {}) => {
       try {
         const res = payload === undefined ? emit(name) : emit(name, payload);
         if (res && typeof res.then === 'function') {
+          if (rethrow) return res;
           return res.catch((err) => {
             notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
           });
         }
         return res;
       } catch (err) {
+        if (rethrow) throw err;
         notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
         return undefined;
       }
@@ -3784,7 +3786,7 @@ export function createCyberPhoneUI(callbacks) {
       onSwitchScreen: (s, opts) => switchScreen(s, opts),
       onToggleOpen: (next) => setOpen(next),
       onOpenWalletAiApi: () => switchScreen('wallet', { walletTab: 'ai' }),
-      onSendAiMessage: (payload) => safeAiCall('onSendAiMessage', payload),
+      onSendAiMessage: (payload) => safeAiCall('onSendAiMessage', payload, { rethrow: true }),
       onRegenerateAiMessage: (payload) => safeAiCall('onRegenerateAiMessage', payload),
       onNewAiThread: (payload) => safeAiCall('onNewAiThread', payload),
       onSelectAiThread: (payload) => safeAiCall('onSelectAiThread', payload),
@@ -4535,6 +4537,7 @@ export function createCyberPhoneUI(callbacks) {
 
   function buildFacebook() {
     const fbVm = {
+      chatKey: vm.chatKey,
       charName: vm.charName,
       userName: vm.userName,
       isGenerating: vm.isGenerating,
@@ -4547,11 +4550,18 @@ export function createCyberPhoneUI(callbacks) {
     const safeFbCall = (name, payload) => {
       try {
         const res = emit(name, payload);
-        if (res && typeof res.catch === 'function') {
-          res.catch((err) => notifyIsland(errText(err, '操作失败，请稍后重试'), 'error'));
+        if (res && typeof res.then === 'function') {
+          return res.catch((err) => {
+            const msg = errText(err, '操作失败，请稍后重试');
+            notifyIsland(msg, 'error');
+            return { ok: false, error: msg };
+          });
         }
+        return res;
       } catch (err) {
-        notifyIsland(errText(err, '操作失败，请稍后重试'), 'error');
+        const msg = errText(err, '操作失败，请稍后重试');
+        notifyIsland(msg, 'error');
+        return { ok: false, error: msg };
       }
     };
     const fbCallbacks = {
@@ -9125,24 +9135,18 @@ export function createCyberPhoneUI(callbacks) {
       paint(true);
     };
 
-    const confirmDeleteSelectedIMessages = () => {
+    const confirmDeleteSelectedIMessages = async () => {
       if (ui.imSelectedIds.size === 0) return;
-      const idsToDelete = [...ui.imSelectedIds];
-      const delSet = new Set(idsToDelete);
-      contact.messages = contact.messages.filter((m) => m && !delSet.has(m.id));
-      contact.translatedMessageIds = arr(contact.translatedMessageIds).filter((id) => !delSet.has(id));
-      const lastRemaining = contact.messages.length > 0 ? contact.messages[contact.messages.length - 1] : null;
-      contact.original = lastRemaining ? lastRemaining.original : '';
-      contact.translation = lastRemaining ? lastRemaining.translation : '';
-      if (lastRemaining && lastRemaining.time) contact.time = lastRemaining.time;
+      const epoch = ui.chatEpoch;
+      const result = await emit('onDeleteIMessageMessages', {
+        contactId: str(contact.id).trim(),
+        contactName,
+        messageIds: [...ui.imSelectedIds],
+      });
+      if (!result?.ok || epoch !== ui.chatEpoch) return;
       ui.imSelectMode = false;
       ui.imSelectedIds.clear();
       paint(true);
-      emit('onDeleteIMessageMessages', {
-        contactId: str(contact.id).trim(),
-        contactName,
-        messageIds: idsToDelete,
-      });
     };
 
     const isGroup = Boolean(contact.isGroup);
@@ -12610,45 +12614,59 @@ export function createCyberPhoneUI(callbacks) {
   }
 
   async function handleImportPhoneDataFile(file) {
-    if (!file || ui.pending.dataImport) return;
+    if (!file || ui.pending.dataImport || ui.pending.dataClear) return;
+    const epoch = ui.chatEpoch;
     ui.pending.dataImport = true;
     ui.dataStatus = null;
     paint(true);
     try {
       const jsonText = await readFileText(file);
+      if (epoch !== ui.chatEpoch) return;
       const res = await callAsync('onImportPhoneData', {
         jsonText,
         fileName: str(file.name) || 'cyber-phone-backup.json',
       });
-      const r = isObj(res) ? res : { ok: false, error: '导入未返回结果' };
-      const ok = r.ok === true;
-      const restoredCount = isObj(r.counts) && num(r.counts.totalItems) !== null
-        ? Math.max(0, Math.floor(num(r.counts.totalItems)))
-        : null;
-      const msg = str(r.message) || (ok
-        ? `已导入恢复备份${restoredCount !== null ? `（共 ${restoredCount} 条数据）` : ''}`
-        : (str(r.error) || '这不是有效的小手机数据备份 JSON 文件'));
-      ui.dataStatus = { ok, text: msg };
+      if (epoch !== ui.chatEpoch || res?.stale) return;
+      const msg = str(res?.message) || '导入未返回结果';
+      ui.dataStatus = res?.cancelled ? null : { ok: res?.ok === true, text: msg };
       ui.confirmClearData = false;
-      notifyIsland(msg, ok ? 'success' : 'error');
+      if (res?.ok || res?.cancelled) notifyIsland(msg, 'info');
     } catch (err) {
+      if (epoch !== ui.chatEpoch) return;
       const msg = errText(err, '导入小手机数据失败');
       ui.dataStatus = { ok: false, text: msg };
       notifyIsland(msg, 'error');
     } finally {
-      ui.pending.dataImport = false;
-      paint(true);
+      if (epoch === ui.chatEpoch) {
+        ui.pending.dataImport = false;
+        paint(true);
+      }
     }
   }
 
-  function handleConfirmClearPhoneData() {
+  async function handleConfirmClearPhoneData() {
+    if (ui.pending.dataImport || ui.pending.dataClear) return;
+    const epoch = ui.chatEpoch;
+    ui.pending.dataClear = true;
     ui.confirmClearData = false;
-    ui.inspectorResult = null;
-    ui.inspectorKey = '';
-    emit('onClearPhoneData');
-    ui.dataStatus = { ok: true, text: '已清空当前聊天的小手机数据，主聊天注入已归零' };
-    notifyIsland('已清空小手机数据（主聊天 0 字注入）', 'success');
+    ui.dataStatus = null;
     paint(true);
+    try {
+      const result = await callAsync('onClearPhoneData');
+      if (epoch !== ui.chatEpoch || result?.stale) return;
+      if (result?.ok) {
+        ui.inspectorResult = null;
+        ui.inspectorKey = '';
+      }
+      ui.dataStatus = { ok: result?.ok === true, text: result?.message || '清空未完成' };
+    } catch (err) {
+      if (epoch === ui.chatEpoch) ui.dataStatus = { ok: false, text: errText(err, '清空失败') };
+    } finally {
+      if (epoch === ui.chatEpoch) {
+        ui.pending.dataClear = false;
+        paint(true);
+      }
+    }
   }
 
   /* ---------------------------- 版本与更新记录 ---------------------------- */
@@ -12840,21 +12858,22 @@ export function createCyberPhoneUI(callbacks) {
             type: 'button',
             class: 'st-cp-btn st-cp-btn--ghost st-cp-btn--sm',
             'data-cp-focus': 'set-import-data',
-            disabled: ui.pending.dataImport ? true : null,
+            disabled: ui.pending.dataImport || ui.pending.dataClear ? true : null,
             onclick: () => dataFileInput.click(),
           }, icon('upload'), ui.pending.dataImport ? '导入中…' : '导入恢复 (.json)'),
           h('button', {
             type: 'button',
             class: 'st-cp-btn st-cp-btn--danger st-cp-btn--sm',
             'data-cp-focus': 'set-clear-data',
+            disabled: ui.pending.dataImport || ui.pending.dataClear ? true : null,
             onclick: () => { ui.confirmClearData = true; paint(true); },
-          }, icon('trash'), '一键清空小手机数据'))),
+          }, icon('trash'), ui.pending.dataClear ? '清空中…' : '一键清空小手机数据'))),
     ];
     if (ui.confirmClearData) {
       dataRows.push(h('div', { class: 'st-cp-row st-cp-row--confirm', role: 'alert' },
         h('span', {
           class: 'st-cp-row__desc',
-          text: '确定清空当前这条聊天里的全部帖子、热搜、私信、朋友圈、直播与 AI 记录吗？（全局设置、挂载的世界书/预设和桌面图标开关会保留，主聊天注入也会立刻清零）',
+          text: '确定清空当前聊天的小手机记录和相册索引吗？保留磁盘图片、全局设置、世界书、预设和桌面布局。请先导出 JSON，清空后需要备份才能恢复记录。',
         }),
         h('div', { class: 'st-cp-row__btns' },
           h('button', {
@@ -13268,6 +13287,9 @@ export function createCyberPhoneUI(callbacks) {
       ui.imMatterEditing = null;
       ui.imRenameDraft = '';
       ui.confirmClearData = false;
+      ui.pending.dataImport = false;
+      ui.pending.dataClear = false;
+      ui.dataStatus = null;
       ui.scroll = {};
       ui.imSelectMode = false;
       ui.imSelectedIds.clear();

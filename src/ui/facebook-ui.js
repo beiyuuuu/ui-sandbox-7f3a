@@ -665,6 +665,8 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
   let lastState = null;
   let lastScrollEl = null;
   let lastScrollKey = '';
+  let resetEpoch = 0;
+  let lastChatKey = '';
 
   function resolveDoc() {
     if (typeof getDoc === 'function') {
@@ -697,19 +699,24 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     if (!fn) return false;
     try {
       const res = fn(payload);
-      if (res && typeof res.catch === 'function') {
-        res.catch((err) => {
-          toast(err instanceof Error ? err.message : '操作未能完成', 'error');
+      if (res && typeof res.then === 'function') {
+        return res.catch((err) => {
+          const msg = err instanceof Error ? err.message : '操作未能完成';
+          toast(msg, 'error');
+          return { ok: false, error: msg };
         });
       }
-      return true;
+      return res !== undefined ? res : true;
     } catch (err) {
-      toast(err instanceof Error ? err.message : '操作未能完成', 'error');
-      return false;
+      const msg = err instanceof Error ? err.message : '操作未能完成';
+      toast(msg, 'error');
+      return { ok: false, error: msg };
     }
   }
 
   function resetState() {
+    resetEpoch += 1;
+    lastChatKey = '';
     local.view = 'feed';
     local.feedScope = 'all';
     local.manualFriendDraft = '';
@@ -1188,9 +1195,13 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
   function openPhotoPickerSheet() {
     const composer = local.composer;
+    const initPhotos = Array.isArray(composer?.photos) && composer.photos.length > 0
+      ? composer.photos.slice(0, composer?.storyMode ? 1 : 4)
+      : (composer?.photo ? [composer.photo] : []);
     local.overlay = {
       kind: 'mediaSheet',
-      draftPhoto: composer?.photo || '',
+      draftPhotos: initPhotos,
+      draftPhoto: initPhotos[0] || '',
       draftDesc: composer?.photoDesc || '',
       uploading: false,
       error: '',
@@ -1206,6 +1217,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     local.composer = {
       storyMode: Boolean(storyMode),
       draft: '',
+      photos: [],
       photo: '',
       photoDesc: '',
       audience: 'public',
@@ -1218,7 +1230,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       },
     };
     local.overlay = openPhotoSheet
-      ? { kind: 'mediaSheet', draftPhoto: '', draftDesc: '', uploading: false, error: '' }
+      ? { kind: 'mediaSheet', draftPhotos: [], draftPhoto: '', draftDesc: '', uploading: false, error: '' }
       : null;
     rerenderSelf();
   }
@@ -3346,17 +3358,42 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       if (!textVal && !validImg) return;
 
       const parentCommentId = replyTarget ? replyTarget.id : null;
+      const savedReplyTarget = replyTarget;
+      const savedPhotoOpen = showPhoto;
+      const savedRawImg = rawImg;
       if (parentCommentId) local.expandedReplies.add(parentCommentId);
       local.commentDrafts.set(post.id, '');
       local.commentReplyTo.delete(post.id);
       local.commentPhotoOpen.delete(post.id);
       local.commentImageUrl.delete(post.id);
-      emit('onCommentFacebook', {
+      const restoreCommentDraft = () => {
+        if (!local.commentDrafts.get(post.id)) {
+          local.commentDrafts.set(post.id, textVal);
+        }
+        if (savedReplyTarget && !local.commentReplyTo.has(post.id)) {
+          local.commentReplyTo.set(post.id, savedReplyTarget);
+        }
+        if (savedPhotoOpen) {
+          local.commentPhotoOpen.add(post.id);
+          if (savedRawImg && !local.commentImageUrl.get(post.id)) {
+            local.commentImageUrl.set(post.id, savedRawImg);
+          }
+        }
+        rerenderSelf();
+      };
+      const reqResetEpoch = resetEpoch;
+      Promise.resolve(emit('onCommentFacebook', {
         postId: post.id,
         parentCommentId,
         text: textVal,
         image: validImg,
         deliveryMode: 'silent_refresh',
+      })).then((res) => {
+        if (!res || res.aborted || resetEpoch !== reqResetEpoch) return;
+        if (res.ok === false) restoreCommentDraft();
+      }).catch(() => {
+        if (resetEpoch !== reqResetEpoch) return;
+        restoreCommentDraft();
       });
       rerenderSelf();
     });
@@ -3526,16 +3563,19 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     draft.value = composer.draft;
     body.appendChild(draft);
 
-    const hasMediaAttachment = Boolean(composer.photo || composer.photoDesc.trim());
+    const composerPhotos = Array.isArray(composer.photos) && composer.photos.length > 0
+      ? composer.photos
+      : (composer.photo ? [composer.photo] : []);
+    const hasMediaAttachment = Boolean(composerPhotos.length > 0 || composer.photoDesc.trim());
     if (hasMediaAttachment) {
       const attachment = makeEl(doc, 'div', 'st-cp-fb-attachment');
       const mainArea = makeEl(doc, 'div', 'st-cp-fb-attachment-main');
       mainArea.addEventListener('click', openPhotoPickerSheet);
 
       const thumb = makeEl(doc, 'div', 'st-cp-fb-attachment-thumb');
-      if (composer.photo) {
+      if (composerPhotos[0]) {
         const thumbImg = doc.createElement('img');
-        thumbImg.src = composer.photo;
+        thumbImg.src = composerPhotos[0];
         thumbImg.alt = composer.photoDesc.trim() || 'Selected photo';
         thumbImg.referrerPolicy = 'no-referrer';
         thumb.appendChild(thumbImg);
@@ -3544,14 +3584,15 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       }
       mainArea.appendChild(thumb);
 
+      const photoCountLabel = composerPhotos.length > 1 ? `已附 ${composerPhotos.length} 张手机照片` : '已附手机照片';
       const info = makeEl(doc, 'div', 'st-cp-fb-attachment-info');
       info.appendChild(
         makeEl(
           doc,
           'span',
           'st-cp-fb-attachment-title',
-          composer.photo
-            ? (composer.photoDesc.trim() ? '已附照片与画面描述' : '已附手机照片')
+          composerPhotos.length > 0
+            ? (composer.photoDesc.trim() ? `${photoCountLabel}与画面描述` : photoCountLabel)
             : '已添加照片画面描述'
         )
       );
@@ -3583,6 +3624,7 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
           'st-cp-fb-iconbtn st-cp-fb-iconbtn--ghost',
           '移除照片或描述',
           () => {
+            composer.photos = [];
             composer.photo = '';
             composer.photoDesc = '';
             rerenderSelf();
@@ -3617,8 +3659,12 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
     submitBtn.type = 'button';
     submitBtn.style.marginLeft = 'auto';
     const canSubmit = () =>
-      !isGenerating &&
-      Boolean(composer.draft.trim() || composer.photo || composer.photoDesc.trim());
+      !isGenerating && Boolean(
+        composer.draft.trim()
+        || (Array.isArray(composer.photos) && composer.photos.length > 0)
+        || composer.photo
+        || composer.photoDesc.trim()
+      );
     submitBtn.disabled = !canSubmit();
 
     draft.addEventListener('input', () => {
@@ -3628,21 +3674,44 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
     submitBtn.addEventListener('click', () => {
       if (!canSubmit()) return;
-      emit('onPublishFacebook', {
-        storyMode: composer.storyMode,
-        text: composer.draft.trim(),
-        image: composer.photo,
-        alt: composer.photoDesc.trim(),
-        audience: composer.audience,
-        music: composer.extras.music.trim(),
-        taggedPeople: composer.extras.taggedPeople.trim(),
-        location: composer.extras.location.trim(),
-        feeling: composer.extras.feeling.trim(),
-        deliveryMode: 'silent_refresh',
-      });
+      const outPhotos = Array.isArray(composer.photos) && composer.photos.length > 0
+        ? composer.photos.slice(0, composer.storyMode ? 1 : 4)
+        : (composer.photo ? [composer.photo] : []);
+      const savedComposer = {
+        ...composer,
+        photos: [...outPhotos],
+        extras: { ...composer.extras },
+      };
       local.view = 'feed';
       local.composer = null;
       local.overlay = null;
+      const restoreComposerDraft = () => {
+        if (!local.composer) {
+          local.composer = savedComposer;
+          local.view = 'composer';
+          rerenderSelf();
+        }
+      };
+      const reqResetEpoch = resetEpoch;
+      Promise.resolve(emit('onPublishFacebook', {
+        storyMode: savedComposer.storyMode,
+        text: savedComposer.draft.trim(),
+        image: outPhotos[0] || '',
+        images: outPhotos,
+        alt: savedComposer.photoDesc.trim(),
+        audience: savedComposer.audience,
+        music: savedComposer.extras.music.trim(),
+        taggedPeople: savedComposer.extras.taggedPeople.trim(),
+        location: savedComposer.extras.location.trim(),
+        feeling: savedComposer.extras.feeling.trim(),
+        deliveryMode: 'silent_refresh',
+      })).then((res) => {
+        if (!res || res.aborted || resetEpoch !== reqResetEpoch) return;
+        if (res.ok === false) restoreComposerDraft();
+      }).catch(() => {
+        if (resetEpoch !== reqResetEpoch) return;
+        restoreComposerDraft();
+      });
       rerenderSelf();
     });
 
@@ -3772,9 +3841,19 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
 
       const form = makeEl(doc, 'form', 'st-cp-fb-dialog-body');
 
+      const isStorySheet = Boolean(local.composer?.storyMode);
+      const maxSheetPhotos = isStorySheet ? 1 : 4;
+      if (!Array.isArray(ov.draftPhotos)) {
+        ov.draftPhotos = ov.draftPhoto ? [ov.draftPhoto] : [];
+      }
+
       const fileInput = doc.createElement('input');
       fileInput.type = 'file';
       fileInput.accept = 'image/*';
+      if (!isStorySheet) {
+        fileInput.multiple = true;
+        fileInput.setAttribute('multiple', 'multiple');
+      }
       fileInput.className = 'st-cp-sr-only';
       fileInput.tabIndex = -1;
       form.appendChild(fileInput);
@@ -3784,37 +3863,47 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       uploadBtn.type = 'button';
       uploadBtn.disabled = Boolean(ov.uploading);
       uploadBtn.appendChild(createSvgIcon(doc, 'upload', 16, 2));
-      uploadBtn.appendChild(
-        makeEl(
-          doc,
-          'span',
-          '',
-          ov.uploading ? '正在读取压缩…' : (ov.draftPhoto ? '更换手机相册照片' : '上传手机相册照片')
-        )
-      );
+      const btnText = ov.uploading
+        ? '正在读取压缩…'
+        : isStorySheet
+          ? (ov.draftPhotos.length > 0 ? '更换手机相册照片' : '上传手机相册照片')
+          : (ov.draftPhotos.length >= maxSheetPhotos
+              ? '已满 4 张（点击重新选择）'
+              : ov.draftPhotos.length > 0
+                ? `继续添加照片（${ov.draftPhotos.length}/4）`
+                : '上传手机相册照片（最多 4 张）');
+      uploadBtn.appendChild(makeEl(doc, 'span', '', btnText));
       uploadBtn.addEventListener('click', () => {
         if (!ov.uploading) fileInput.click();
       });
       uploadRow.appendChild(uploadBtn);
       form.appendChild(uploadRow);
 
-      if (ov.draftPhoto) {
-        const previewCard = makeEl(doc, 'div', 'st-cp-fb-photo-preview-card');
-        const previewImg = doc.createElement('img');
-        previewImg.src = ov.draftPhoto;
-        previewImg.alt = ov.draftDesc.trim() || '已选照片预览';
-        previewImg.referrerPolicy = 'no-referrer';
-        previewCard.appendChild(previewImg);
+      if (ov.draftPhotos.length > 0) {
+        ov.draftPhotos.forEach((photoSrc, pIdx) => {
+          const previewCard = makeEl(doc, 'div', 'st-cp-fb-photo-preview-card');
+          const previewImg = doc.createElement('img');
+          previewImg.src = photoSrc;
+          previewImg.alt = ov.draftDesc.trim() || `已选照片预览 ${pIdx + 1}`;
+          previewImg.referrerPolicy = 'no-referrer';
+          previewCard.appendChild(previewImg);
 
-        const clearPhotoBtn = makeEl(doc, 'button', 'st-cp-fb-photo-preview-clear', '移除照片');
-        clearPhotoBtn.type = 'button';
-        clearPhotoBtn.addEventListener('click', () => {
-          ov.draftPhoto = '';
-          ov.error = '';
-          rerenderSelf();
+          const clearPhotoBtn = makeEl(
+            doc,
+            'button',
+            'st-cp-fb-photo-preview-clear',
+            ov.draftPhotos.length > 1 ? `移除第 ${pIdx + 1} 张` : '移除照片'
+          );
+          clearPhotoBtn.type = 'button';
+          clearPhotoBtn.addEventListener('click', () => {
+            ov.draftPhotos.splice(pIdx, 1);
+            ov.draftPhoto = ov.draftPhotos[0] || '';
+            ov.error = '';
+            rerenderSelf();
+          });
+          previewCard.appendChild(clearPhotoBtn);
+          form.appendChild(previewCard);
         });
-        previewCard.appendChild(clearPhotoBtn);
-        form.appendChild(previewCard);
       }
 
       form.appendChild(makeEl(doc, 'label', 'st-cp-fb-cache-field', '照片画面描述（可只写描述不传图）'));
@@ -3848,15 +3937,25 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       form.appendChild(errEl);
 
       fileInput.addEventListener('change', async () => {
-        const file = fileInput.files && fileInput.files[0];
+        const chosen = Array.from(fileInput.files || []).filter(Boolean);
         fileInput.value = '';
-        if (!file) return;
+        if (chosen.length === 0) return;
         ov.uploading = true;
         ov.error = '';
         rerenderSelf();
         try {
-          const compressed = await compressFacebookPhotoFile(doc, file);
-          ov.draftPhoto = compressed;
+          const baseList = (isStorySheet || ov.draftPhotos.length >= maxSheetPhotos)
+            ? []
+            : ov.draftPhotos.slice();
+          const remain = Math.max(1, maxSheetPhotos - baseList.length);
+          for (const f of chosen.slice(0, remain)) {
+            const compressed = await compressFacebookPhotoFile(doc, f);
+            if (compressed && !baseList.includes(compressed)) {
+              baseList.push(compressed);
+            }
+          }
+          ov.draftPhotos = baseList.slice(0, maxSheetPhotos);
+          ov.draftPhoto = ov.draftPhotos[0] || '';
         } catch (err) {
           ov.error = err instanceof Error ? err.message : '读取手机照片失败';
         } finally {
@@ -3879,16 +3978,20 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         if (ov.uploading) return;
-        const cleanPhoto = ov.draftPhoto ? safeFacebookUrl(ov.draftPhoto) : '';
+        const cleanPhotos = (Array.isArray(ov.draftPhotos) ? ov.draftPhotos : (ov.draftPhoto ? [ov.draftPhoto] : []))
+          .map((u) => safeFacebookUrl(u))
+          .filter(Boolean)
+          .slice(0, maxSheetPhotos);
         const cleanDesc = ov.draftDesc.trim();
-        if (!cleanPhoto && !cleanDesc) {
-          ov.error = '请上传一张手机照片，或填写照片画面描述。';
+        if (cleanPhotos.length === 0 && !cleanDesc) {
+          ov.error = '请上传手机照片，或填写照片画面描述。';
           errEl.textContent = ov.error;
           errEl.hidden = false;
           return;
         }
         if (local.composer) {
-          local.composer.photo = cleanPhoto;
+          local.composer.photos = cleanPhotos;
+          local.composer.photo = cleanPhotos[0] || '';
           local.composer.photoDesc = cleanDesc;
         }
         closeOverlay();
@@ -4146,6 +4249,11 @@ export function createFacebookSubApp({ getDoc, getWin, notifyIsland } = {}) {
    * ------------------------------------------------------------------------ */
 
   function render(vm, callbacks) {
+    const nextChatKey = str(vm?.chatKey || '').trim();
+    if (lastChatKey && nextChatKey && lastChatKey !== nextChatKey) {
+      resetEpoch += 1;
+    }
+    if (nextChatKey) lastChatKey = nextChatKey;
     lastVm = vm;
     lastCallbacks = isObj(callbacks) ? callbacks : {};
     const doc = resolveDoc();

@@ -45,6 +45,7 @@ import {
   buildFacebookRoutePrompt,
   buildStandaloneFacebookPrompt,
   findFacebookComment,
+  collectPendingFacebookVisionImages,
 } from './src/core/facebook-protocol.js';
 import {
   normalizeLiveState,
@@ -161,6 +162,8 @@ import {
   savePrefs,
   loadChatState,
   saveChatState,
+  saveChatStateAsync,
+  flushPendingMetadataSave,
   cancelPendingMetadataSave,
   getCharacterKey,
   isEnabledForCharacter,
@@ -319,7 +322,6 @@ import {
   buildStandaloneAvatarStudioPrompt,
   appendPhotoRecord,
   removePhotoRecords,
-  diffOrphanedChatUploadDiskPaths,
   reapplyPhotoRecord,
   togglePhotoRecordsFavorite,
   findRerollSpecForTarget,
@@ -337,8 +339,10 @@ let isActivated = false;
 let uiInstance = null;
 let disposers = [];
 let liveLikeSaveTimer = null;
+let liveLikeMetadata = null;
 
 function cancelPendingLiveLikeSave() {
+  liveLikeMetadata = null;
   if (liveLikeSaveTimer !== null) {
     clearTimeout(liveLikeSaveTimer);
     liveLikeSaveTimer = null;
@@ -410,10 +414,16 @@ function scheduleLiveLikeSave() {
   if (liveLikeSaveTimer !== null) {
     clearTimeout(liveLikeSaveTimer);
   }
-  liveLikeSaveTimer = setTimeout(() => {
-    liveLikeSaveTimer = null;
-    saveChatState(getHostContext(), runtimeState.chatState);
-  }, 450);
+  liveLikeMetadata = getHostContext()?.chatMetadata;
+  liveLikeSaveTimer = setTimeout(flushLiveLikes, 450);
+}
+
+function flushLiveLikes() {
+  if (liveLikeSaveTimer === null) return;
+  const context = getHostContext();
+  const sameChat = context?.chatMetadata === liveLikeMetadata;
+  cancelPendingLiveLikeSave();
+  if (sameChat) saveChatState(context, runtimeState.chatState);
 }
 
 const runtimeState = {
@@ -476,12 +486,42 @@ function cleanupOrphanUploadedDiskPaths(context, ...diskPaths) {
   }
 }
 
-function purgeOrphanedChatUploads(context, prevChatState, nextChatState) {
-  const orphans = diffOrphanedChatUploadDiskPaths(prevChatState, nextChatState);
-  if (orphans.length > 0) {
-    cleanupOrphanUploadedDiskPaths(context, ...orphans);
+// A chat can share images with older backups and branches. Removing a reference
+// never proves a file is unused. Only the explicit album action may delete it.
+let pendingChatChange = null;
+
+async function commitPhoneChange(context, nextState) {
+  const fail = (message) => {
+    setStatusBanner(message, 'error', 5000);
+    notifyIsland(message, 'error');
+    return { ok: false, message };
+  };
+  if (pendingChatChange) return fail('正在保存，请稍后再试。');
+  if (runtimeState.isGenerating || runtimeState.liveFrameGenerating || runtimeState.cameraTask?.batchRunning) {
+    return fail('请等当前生成结束后再操作。');
   }
-  return orphans;
+  const chatKey = getChatKey(context);
+  const metadata = context?.chatMetadata;
+  const token = {};
+  pendingChatChange = token;
+  const isCurrent = () => {
+    const live = getHostContext();
+    return pendingChatChange === token && getChatKey(live) === chatKey && live?.chatMetadata === metadata;
+  };
+  // Fold any delayed likes into the same rollback snapshot.
+  try {
+    flushLiveLikes();
+    const saved = await saveChatStateAsync(context, nextState, isCurrent);
+    if (!isCurrent()) return { ok: false, stale: true };
+    if (!saved) return fail('保存期间聊天有新修改，已保留新内容，请重新检查。');
+    runtimeState.chatState = saved;
+    return { ok: true };
+  } catch {
+    if (!isCurrent()) return { ok: false, stale: true };
+    return fail('酒馆未能保存，操作已中止，原图已保留。');
+  } finally {
+    if (pendingChatChange === token) pendingChatChange = null;
+  }
 }
 
 function getHostContext() {
@@ -846,31 +886,41 @@ async function prepareAppPromptContext(
         : (appId === 'notes_digest'
             ? 'notes'
             : ((appId === 'media_tagger' || appId === 'avatar_studio') ? 'weibo' : appId)));
-  if (!isAiUserScope) {
+  const emptyWbEval = {
+    text: '',
+    activeEntriesCount: 0,
+    constantHitCount: 0,
+    selectiveHitCount: 0,
+    hasEnabledBooks: false,
+    totalBoundBooks: 0,
+  };
+  if (!isAiUserScope && enabledForContext) {
     await refreshHostWorldbooks(context, { silentRender: true });
   }
   const charName = isAiUserScope ? '' : getCharName(context);
   const userName = getUserName(context);
-  const rawPersona = incognitoNoPersona ? '' : getUserPersona(context);
+  const rawPersona = (!enabledForContext || incognitoNoPersona) ? '' : getUserPersona(context);
   const slotInfo = inspectPresetSlots(runtimeState.presets, appId);
-  const recentFloors = isAiUserScope ? [] : getRecentChatFloors(context, 16);
+  const recentFloors = (isAiUserScope || !enabledForContext) ? [] : getRecentChatFloors(context, 16);
   const recentText = recentFloors.slice(-8).join('\n');
   const actionText = [buildAppActionScanHint(wbAppId), extraActionText].filter(Boolean).join('\n');
-  let hostWbEval = isAiUserScope
-    ? { text: '', activeEntriesCount: 0, constantHitCount: 0, selectiveHitCount: 0, hasEnabledBooks: false, totalBoundBooks: 0 }
+  let hostWbEval = (isAiUserScope || !enabledForContext)
+    ? emptyWbEval
     : evaluateHostWorldbooks(
         runtimeState.loadedHostBooks,
         runtimeState.hostWorldbookOverrides,
         { recentText, recentFloors, actionText, charName, userName }
       );
-  const appWbEval = evaluateAppWorldbooks(runtimeState.worldbooks[wbAppId], {
-    recentText,
-    recentFloors,
-    actionText,
-    charName,
-    userName,
-  });
-  let combinedWbText = [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
+  const appWbEval = !enabledForContext
+    ? emptyWbEval
+    : evaluateAppWorldbooks(runtimeState.worldbooks[wbAppId], {
+        recentText,
+        recentFloors,
+        actionText,
+        charName,
+        userName,
+      });
+  let combinedWbText = !enabledForContext ? '' : [hostWbEval.text, appWbEval.text].filter(Boolean).join('\n\n');
   const contactsSummary = isAiUserScope ? '' : buildContactsPoolSummary(runtimeState.chatState.apps.contacts);
   const crossAppContextText = (!enabledForContext || isAiUserScope)
     ? ''
@@ -1930,15 +1980,21 @@ async function runSilentIMessageUpdate({
   playerParts = [],
   isFaceTime = false,
   label = '正在等待对方回复…',
+  preAcquiredGenEpoch = null,
 } = {}) {
   const context = getHostContext();
   const startChatKey = getChatKey(context);
-  if (runtimeState.isGenerating) {
-    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
-    return;
+  let genEpoch = preAcquiredGenEpoch;
+  if (genEpoch === null) {
+    if (runtimeState.isGenerating || pendingChatChange) {
+      notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
+      return;
+    }
+    genEpoch = acquireGenerationLock(label);
+  } else {
+    if (runtimeState.genEpoch !== genEpoch) return;
+    runtimeState.generatingLabel = label;
   }
-
-  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.imessage.lastError = null;
   renderAll();
 
@@ -2034,13 +2090,15 @@ async function runSilentIMessageUpdate({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'imessage'),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
-      onVisionFallback: ({ reason } = {}) => {
+      onVisionFallback: ({ reason, failedCount = 0, loadedCount = 0 } = {}) => {
         notifyIsland(
           reason === 'no_tavern_helper'
             ? '未启用酒馆助手，图片已自动降级按文字描述发送'
             : reason === 'image_load_failed'
               ? '图片读取失败，已自动降级按文字描述发送'
-              : '当前刷帖模型不支持直接识图，已自动降级按文字描述发送',
+              : reason === 'partial_image_load_failed'
+                ? `有 ${failedCount} 张图片读取失败已跳过，已附其余 ${loadedCount} 张图并重排编号`
+                : '当前刷帖模型不支持直接识图，已自动降级按文字描述发送',
           'info'
         );
       },
@@ -2071,7 +2129,6 @@ async function runSilentIMessageUpdate({
     });
 
     runtimeState.chatState = merged.state;
-    purgeOrphanedChatUploads(context, prevImState, runtimeState.chatState);
     saveChatState(getHostContext() || context, runtimeState.chatState);
     syncExtensionPrompt();
 
@@ -2248,15 +2305,21 @@ async function runSilentRedditUpdate({
 async function runSilentFacebookUpdate({
   request = { kind: 'refresh' },
   label = '正在刷新 Facebook…',
+  preAcquiredGenEpoch = null,
 } = {}) {
   const context = getHostContext();
   const startChatKey = getChatKey(context);
-  if (runtimeState.isGenerating) {
-    notifyIsland('上一轮后台请求仍在进行中，请稍候', 'info');
-    return;
+  let genEpoch = preAcquiredGenEpoch;
+  if (genEpoch === null) {
+    if (runtimeState.isGenerating || pendingChatChange) {
+      notifyIsland('上一轮后台请求或保存仍在进行中，请稍候', 'info');
+      return;
+    }
+    genEpoch = acquireGenerationLock(label);
+  } else {
+    if (runtimeState.genEpoch !== genEpoch) return;
+    runtimeState.generatingLabel = label;
   }
-
-  const genEpoch = acquireGenerationLock(label);
   runtimeState.chatState.apps.facebook.lastError = null;
   renderAll();
 
@@ -2292,9 +2355,10 @@ async function runSilentFacebookUpdate({
       includeBuiltinFormat: !ctxPack.slotInfo.hasPreset,
     });
     // Attach real uploaded player photo(s) onto the Facebook action user prompt BEFORE preset finalization
-    // so trailing `after` user entries in custom presets never steal the vision attachment.
-    if (request && (request.kind === 'publish' || request.kind === 'comment')) {
+    // (covering immediate `publish`/`comment` AND default `manual_only` `refresh`/`feed`/`post` pending activities).
+    if (request && ['publish', 'comment', 'refresh', 'feed', 'post'].includes(request.kind)) {
       const fbVisionUrls = [];
+      let fbVisionLabels = [];
       const pushFbVisionUrl = (rawU) => {
         const cleanU = sanitizeGeneratedImageUrl(rawU || '', { maxDataLen: 8000000 });
         if (cleanU && !fbVisionUrls.includes(cleanU) && fbVisionUrls.length < 4) {
@@ -2315,13 +2379,21 @@ async function runSilentFacebookUpdate({
             pushFbVisionUrl(typeof imgEntry === 'string' ? imgEntry : imgEntry?.url);
           }
         }
+      } else {
+        const pendingVision = collectPendingFacebookVisionImages(fbNow, {
+          targetPostId: request.kind === 'post' ? (request.postId || '') : '',
+        });
+        for (const u of pendingVision.urls) pushFbVisionUrl(u);
+        fbVisionLabels = pendingVision.labels;
       }
       if (fbVisionUrls.length > 0 && Array.isArray(baseOrderedPrompts)) {
         for (let i = baseOrderedPrompts.length - 1; i >= 0; i -= 1) {
           const pm = baseOrderedPrompts[i];
           if (pm && pm.role === 'user') {
             const origContent = String(pm.content || '');
-            const visionHint = `\n\n（已同步附上本条 Facebook ${request.kind === 'comment' ? '评论' : request.storyId ? '快拍' : '动态'}的真实图片 ×${fbVisionUrls.length}，请直接观察画面细节让好友自然互动评论）`;
+            const visionHint = fbVisionLabels.length > 0
+              ? `\n\n（已同步附上待互动的真实上传图片 ×${fbVisionUrls.length}：${fbVisionLabels.join('；')}。请直接观察真实画面细节，让好友在对应动态或评论下自然互动）`
+              : `\n\n（已同步附上本条 Facebook ${request.kind === 'comment' ? '评论' : request.storyId ? '快拍' : '动态'}的真实图片 ×${fbVisionUrls.length}，请直接观察画面细节让好友自然互动评论）`;
             baseOrderedPrompts[i] = {
               ...pm,
               content: `${origContent}${visionHint}`,
@@ -2345,13 +2417,15 @@ async function runSilentFacebookUpdate({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, 'facebook'),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
-      onVisionFallback: ({ reason } = {}) => {
+      onVisionFallback: ({ reason, failedCount = 0, loadedCount = 0 } = {}) => {
         notifyIsland(
           reason === 'no_tavern_helper'
             ? '未启用酒馆助手，Facebook 图片已按文字描述生成互动'
             : reason === 'image_load_failed'
               ? 'Facebook 图片读取失败，已按文字描述生成互动'
-              : '当前模型不支持识图，Facebook 动态已按文字描述生成互动',
+              : reason === 'partial_image_load_failed'
+                ? `有 ${failedCount} 张 Facebook 图片读取失败已跳过，已附其余 ${loadedCount} 张图识图`
+                : '当前模型不支持识图，Facebook 动态已按文字描述生成互动',
           'info'
         );
       },
@@ -3406,22 +3480,44 @@ async function runManualRefreshAiPublicDossier({ silentIfNoSource = false } = {}
 
 async function offloadInlineChatImageIfOnline(context, rawUrl, filenamePrefix = 'cp_chat') {
   const strUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!strUrl) return { url: '', diskPath: '' };
+  if (!strUrl) {
+    return { url: '', diskPath: '', format: '', width: 0, height: 0, size: '', byteSize: 0 };
+  }
   const dataMatch = /^data:image\/(webp|png|jpeg|jpg|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(strUrl);
-  if (!dataMatch || typeof context?.getRequestHeaders !== 'function') {
-    return { url: strUrl, diskPath: '' };
+  if (!dataMatch) {
+    const extMatch = /\.(png|webp|jpe?g|gif)(?:[?#]|$)/i.exec(strUrl);
+    const guessedFmt = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
+    return { url: strUrl, diskPath: '', format: guessedFmt, width: 0, height: 0, size: '', byteSize: 0 };
+  }
+  const cleanB64 = dataMatch[2].replace(/\s+/g, '');
+  const format = dataMatch[1].toLowerCase().replace('jpeg', 'jpg');
+  const padLen = cleanB64.endsWith('==') ? 2 : (cleanB64.endsWith('=') ? 1 : 0);
+  const byteSize = Math.max(0, Math.floor((cleanB64.length * 3) / 4) - padLen);
+  const dims = sniffImageDimensionsFromDataUrl(strUrl);
+  const width = dims.width || 0;
+  const height = dims.height || 0;
+  const size = classifyStandardPhotoAspect(width, height);
+  const metaFields = { format, width, height, size, byteSize };
+
+  if (typeof context?.getRequestHeaders !== 'function') {
+    return { url: strUrl, diskPath: '', ...metaFields };
   }
   const uploaded = await uploadCyberPhoneImage({
     context,
-    base64: dataMatch[2].replace(/\s+/g, ''),
-    format: dataMatch[1].toLowerCase().replace('jpeg', 'jpg'),
+    base64: cleanB64,
+    format,
     dataUrl: strUrl,
     filenamePrefix,
   });
   if (uploaded.ok && uploaded.url) {
-    return { url: uploaded.url, diskPath: uploaded.offlineFallback ? '' : (uploaded.diskPath || '') };
+    return {
+      url: uploaded.url,
+      diskPath: uploaded.offlineFallback ? '' : (uploaded.diskPath || ''),
+      ...metaFields,
+      format: uploaded.format || format,
+    };
   }
-  return { url: strUrl, diskPath: '' };
+  return { url: strUrl, diskPath: '', ...metaFields };
 }
 
 async function runSilentAiChat({
@@ -3442,54 +3538,83 @@ async function runSilentAiChat({
   if (!regenerate && !cleanText && rawImages.length === 0) {
     throw new Error('先输入想问的内容或添加一张图片吧');
   }
-  if (runtimeState.isGenerating) {
-    throw new Error('上一条还在回复，稍等一下');
+  if (runtimeState.isGenerating || pendingChatChange) {
+    throw new Error('上一条还在回复或正在保存，稍等一下');
   }
 
   const brandLabel = getAiBrandLabel();
   let targetThreadId = String(threadId || '').trim();
   const requestedMode = mode === 'meta' || mode === 'user' ? mode : runtimeState.chatState.apps.ai.mode;
 
-  if (!regenerate) {
-    const persistedImages = [];
-    const uploadedDiskPaths = [];
-    for (const imgUrl of rawImages) {
-      const offloaded = await offloadInlineChatImageIfOnline(context, imgUrl, 'cp_ai_usr');
-      if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
-      if (getChatKey(getHostContext()) !== startChatKey) {
-        cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
-        return;
-      }
-      if (offloaded.url) persistedImages.push(offloaded.url);
-    }
-
-    const prevAiState = runtimeState.chatState;
-    const appended = appendPlayerAiMessage(prevAiState, {
-      threadId: targetThreadId,
-      mode: requestedMode,
-      text: cleanText,
-      images: persistedImages,
-    });
-    if (!appended.applied) {
-      cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
-      throw new Error('这条消息没能发出去，请再试一次');
-    }
-    runtimeState.chatState = appended.state;
-    targetThreadId = appended.threadId;
-    purgeOrphanedChatUploads(context, prevAiState, runtimeState.chatState);
-    saveChatState(getHostContext() || context, runtimeState.chatState);
-  } else {
+  if (regenerate) {
     const aiState = runtimeState.chatState.apps.ai;
     const found = aiState.threads.find((t) => t.id === (targetThreadId || aiState.activeThreadId));
     if (!found || !found.messages.some((m) => m.role === 'user')) return;
     targetThreadId = found.id;
   }
 
-  const genEpoch = acquireGenerationLock(regenerate ? `${brandLabel} 正在重新生成…` : `${brandLabel} 正在思考…`);
+  // Acquire generation lock BEFORE any async image upload so rapid sends never interleave or race.
+  const genEpoch = acquireGenerationLock(
+    regenerate
+      ? `${brandLabel} 正在重新生成…`
+      : (rawImages.length > 0 ? `${brandLabel} 正在接收图片…` : `${brandLabel} 正在思考…`)
+  );
   runtimeState.chatState.apps.ai.lastError = null;
   renderAll();
 
+  let userMsgCommitted = Boolean(regenerate);
   try {
+    if (!regenerate) {
+      const persistedImages = [];
+      const uploadedItems = [];
+      for (const imgUrl of rawImages) {
+        const offloaded = await offloadInlineChatImageIfOnline(context, imgUrl, 'cp_ai_usr');
+        if (offloaded.diskPath) {
+          uploadedItems.push(offloaded);
+        }
+        if (getChatKey(getHostContext()) !== startChatKey || runtimeState.genEpoch !== genEpoch) {
+          cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+          return;
+        }
+        if (offloaded.url) persistedImages.push(offloaded.url);
+      }
+
+      const appended = appendPlayerAiMessage(runtimeState.chatState, {
+        threadId: targetThreadId,
+        mode: requestedMode,
+        text: cleanText,
+        images: persistedImages,
+      });
+      if (!appended.applied) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+        throw new Error('这条消息没能发出去，请再试一次');
+      }
+      let nextState = appended.state;
+      for (let idx = 0; idx < uploadedItems.length; idx += 1) {
+        const up = uploadedItems[idx];
+        nextState = appendPhotoRecord(nextState, {
+          url: up.url,
+          diskPath: up.diskPath,
+          originChatKey: startChatKey,
+          kind: 'upload',
+          sourceApp: 'ai',
+          backend: '玩家上传',
+          format: up.format || 'png',
+          size: up.size || '',
+          width: up.width || 0,
+          height: up.height || 0,
+          byteSize: up.byteSize || 0,
+          title: `${brandLabel} 识图附图`,
+          caption: cleanText ? cleanText.slice(0, 120) : '发送给 AI 助手的图片',
+        }).state;
+      }
+      runtimeState.chatState = nextState;
+      targetThreadId = appended.threadId;
+      userMsgCommitted = true;
+      runtimeState.generatingLabel = `${brandLabel} 正在思考…`;
+      saveChatState(getHostContext() || context, runtimeState.chatState);
+      renderAll();
+    }
     const aiState = runtimeState.chatState.apps.ai;
     const thread = aiState.threads.find((t) => t.id === targetThreadId);
     if (!thread) throw new Error('找不到这个对话了，请新建一个再试');
@@ -3526,7 +3651,7 @@ async function runSilentAiChat({
       phoneSummary: (!isUserMode && useContext) ? buildAiPhoneSummary(runtimeState.chatState, { userName }) : '',
       threadMessages: thread.messages,
       includeContext: useContext,
-      worldbookText: ctxPack.worldbookText,
+      worldbookText: useContext ? ctxPack.worldbookText : '',
       skillId,
       skills: runtimeState.prefs.aiSkills,
     });
@@ -3542,13 +3667,15 @@ async function runSilentAiChat({
       orderedPrompts: presetApplied.orderedPrompts,
       apiConfig: resolvePresetApiConfig(runtimeState.prefs, presetScopeId),
       sampling: resolveSafeBackgroundSampling(presetApplied.sampling, context, null, 8192),
-      onVisionFallback: ({ reason } = {}) => {
+      onVisionFallback: ({ reason, failedCount = 0, loadedCount = 0 } = {}) => {
         notifyIsland(
           reason === 'no_tavern_helper'
             ? '未启用酒馆助手，图片无法多模态直传，已按纯文本发送'
             : reason === 'image_load_failed'
               ? '图片读取失败，已自动降级为纯文本回复'
-              : `当前 ${brandLabel} 所连模型不支持识图，已自动降级为纯文本回复`,
+              : reason === 'partial_image_load_failed'
+                ? `有 ${failedCount} 张图片读取失败已跳过，已附其余 ${loadedCount} 张图识图`
+                : `当前 ${brandLabel} 所连模型不支持识图，已自动降级为纯文本回复`,
           'info'
         );
       },
@@ -3556,20 +3683,29 @@ async function runSilentAiChat({
       tavernHelper: globalThis.TavernHelper,
     });
 
-    if (getChatKey(getHostContext()) !== startChatKey) return;
+    if (getChatKey(getHostContext()) !== startChatKey || runtimeState.genEpoch !== genEpoch) return;
+    const liveThreadStillExists = Array.isArray(runtimeState.chatState?.apps?.ai?.threads)
+      && runtimeState.chatState.apps.ai.threads.some((t) => t && t.id === targetThreadId);
+    if (!liveThreadStillExists) return;
 
-    const replyPayload = { threadId: thread.id, content: rawText };
+    const replyPayload = { threadId: targetThreadId, content: rawText };
     const result = regenerate
       ? replaceAssistantAiReply(runtimeState.chatState, replyPayload)
       : appendAssistantAiReply(runtimeState.chatState, replyPayload);
     if (!result.applied) {
+      const stillThereAfter = Array.isArray(runtimeState.chatState?.apps?.ai?.threads)
+        && runtimeState.chatState.apps.ai.threads.some((t) => t && t.id === targetThreadId);
+      if (!stillThereAfter) return;
       throw new Error(`${brandLabel} 这次没有返回内容，请再试一次或到钱包检查 AI 助手模型设置。`);
     }
     runtimeState.chatState = result.state;
     saveChatState(getHostContext() || context, runtimeState.chatState);
     notifyIsland(regenerate ? `${brandLabel} 已重新生成` : `${brandLabel} 已回复`, 'success');
   } catch (error) {
-    if (getChatKey(getHostContext()) !== startChatKey) return;
+    if (getChatKey(getHostContext()) !== startChatKey || runtimeState.genEpoch !== genEpoch) return;
+    if (!userMsgCommitted) {
+      throw error;
+    }
     const errMsg = error instanceof Error ? error.message : String(error);
     runtimeState.chatState = setAiChatError(runtimeState.chatState, errMsg);
     saveChatState(getHostContext() || context, runtimeState.chatState);
@@ -4198,14 +4334,13 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onDeleteIMessageMessages: ({ contactId = '', contactName = '', messageIds = [] } = {}) => {
+    onDeleteIMessageMessages: async ({ contactId = '', contactName = '', messageIds = [] } = {}) => {
       const context = getHostContext();
       const prevState = runtimeState.chatState;
       const res = deleteIMessageMessages(prevState, { contactId, contactName, messageIds });
       if (res.deletedCount <= 0) return { ok: false, deletedCount: 0 };
-      runtimeState.chatState = res.state;
-      saveChatState(context, runtimeState.chatState);
-      purgeOrphanedChatUploads(context, prevState, runtimeState.chatState);
+      const result = await commitPhoneChange(context, res.state);
+      if (!result.ok) return result;
       syncExtensionPrompt();
       notifyIsland(`已删除 ${res.deletedCount} 条聊天记录`, 'info');
       renderAll();
@@ -4255,35 +4390,80 @@ function createUICallbacks() {
         })
         .filter(Boolean);
       if (!target || rawParts.length === 0) return;
-
-      const structuredParts = [];
-      const uploadedDiskPaths = [];
-      for (const p of rawParts) {
-        if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
-          const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
-          if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
-          if (getChatKey(getHostContext()) !== startChatKey) {
-            cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
-            return;
-          }
-          structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
-        } else {
-          structuredParts.push(p);
-        }
+      if (runtimeState.isGenerating || pendingChatChange) {
+        throw new Error('上一轮后台请求或保存仍在进行中，请稍候');
       }
 
-      const prevImSendState = runtimeState.chatState;
-      const appended = appendPendingIMessage(prevImSendState, {
+      const hasInlineImUpload = rawParts.some((p) => p.imageUrl && p.imageUrl.startsWith('data:image/'));
+      const preGenEpoch = (deliveryMode === 'story_turn' && !hasInlineImUpload)
+        ? null
+        : acquireGenerationLock(`正在向 ${target} 发送消息…`);
+      if (preGenEpoch !== null) renderAll();
+
+      const structuredParts = [];
+      const uploadedItems = [];
+      try {
+        for (const p of rawParts) {
+          if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
+            const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
+            if (offloaded.diskPath) {
+              uploadedItems.push({ ...offloaded, caption: p.text });
+            }
+            if (
+              getChatKey(getHostContext()) !== startChatKey
+              || (preGenEpoch !== null && runtimeState.genEpoch !== preGenEpoch)
+            ) {
+              cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+              if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+              return;
+            }
+            structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
+          } else {
+            structuredParts.push(p);
+          }
+        }
+      } catch (uploadErr) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+        throw uploadErr;
+      }
+
+      const appended = appendPendingIMessage(runtimeState.chatState, {
         contactName: target,
         parts: structuredParts,
         isFaceTime: false,
         fallbackUserName: getUserName(context),
         maxStoredMessages: runtimeState.prefs.imessageConfig?.maxStoredMessages,
       });
-      runtimeState.chatState = appended.state;
+      let nextImState = appended.state;
+      for (let idx = 0; idx < uploadedItems.length; idx += 1) {
+        const up = uploadedItems[idx];
+        const matchedMsg = (appended.messages || []).find((m) => m && m.imageUrl === up.url);
+        nextImState = appendPhotoRecord(nextImState, {
+          url: up.url,
+          diskPath: up.diskPath,
+          originChatKey: startChatKey,
+          kind: 'upload',
+          sourceApp: 'imessage',
+          sourcePostId: matchedMsg?.id || '',
+          sourceContactId: appended.contact?.id || '',
+          sourceContactName: target,
+          backend: '玩家上传',
+          format: up.format || 'png',
+          size: up.size || '',
+          width: up.width || 0,
+          height: up.height || 0,
+          byteSize: up.byteSize || 0,
+          title: `发给 ${target} 的照片`,
+          caption: String(up.caption || '').slice(0, 120),
+        }).state;
+      }
+      runtimeState.chatState = nextImState;
       saveChatState(context, runtimeState.chatState);
-      purgeOrphanedChatUploads(context, prevImSendState, runtimeState.chatState);
       syncExtensionPrompt();
+      if (deliveryMode === 'story_turn' && preGenEpoch !== null) {
+        releaseGenerationLock(preGenEpoch);
+      }
       renderAll();
 
       const conv = appended.contact;
@@ -4314,6 +4494,7 @@ function createUICallbacks() {
         playerParts: structuredParts,
         isFaceTime: false,
         label: isGroup ? `正在等待「${target}」群友回复…` : `正在等待 ${target} 回复…`,
+        preAcquiredGenEpoch: preGenEpoch,
       });
     },
 
@@ -4345,34 +4526,80 @@ function createUICallbacks() {
         })
         .filter(Boolean);
 
-      const structuredParts = [];
-      const uploadedDiskPaths = [];
-      for (const p of rawParts) {
-        if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
-          const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
-          if (offloaded.diskPath) uploadedDiskPaths.push(offloaded.diskPath);
-          if (getChatKey(getHostContext()) !== startChatKey) {
-            cleanupOrphanUploadedDiskPaths(context, ...uploadedDiskPaths);
-            return;
-          }
-          structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
-        } else {
-          structuredParts.push(p);
-        }
+      if (runtimeState.isGenerating || pendingChatChange) {
+        throw new Error('上一轮后台请求或保存仍在进行中，请稍候');
       }
 
-      const prevFtSendState = runtimeState.chatState;
-      const appended = appendPendingIMessage(prevFtSendState, {
+      const hasInlineFtUpload = rawParts.some((p) => p.imageUrl && p.imageUrl.startsWith('data:image/'));
+      const preGenEpoch = (deliveryMode === 'story_turn' && !hasInlineFtUpload)
+        ? null
+        : acquireGenerationLock(`正在呼叫 ${target}…`);
+      if (preGenEpoch !== null) renderAll();
+
+      const structuredParts = [];
+      const uploadedItems = [];
+      try {
+        for (const p of rawParts) {
+          if (p.imageUrl && p.imageUrl.startsWith('data:image/')) {
+            const offloaded = await offloadInlineChatImageIfOnline(context, p.imageUrl, 'cp_im_usr');
+            if (offloaded.diskPath) {
+              uploadedItems.push({ ...offloaded, caption: p.text });
+            }
+            if (
+              getChatKey(getHostContext()) !== startChatKey
+              || (preGenEpoch !== null && runtimeState.genEpoch !== preGenEpoch)
+            ) {
+              cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+              if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+              return;
+            }
+            structuredParts.push({ ...p, imageUrl: sanitizeIMessageImageUrl(offloaded.url) || p.imageUrl });
+          } else {
+            structuredParts.push(p);
+          }
+        }
+      } catch (uploadErr) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedItems.map((x) => x.diskPath));
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+        throw uploadErr;
+      }
+
+      const appended = appendPendingIMessage(runtimeState.chatState, {
         contactName: target,
         parts: structuredParts,
         isFaceTime: true,
         fallbackUserName: getUserName(context),
         maxStoredMessages: runtimeState.prefs.imessageConfig?.maxStoredMessages,
       });
-      runtimeState.chatState = appended.state;
+      let nextFtState = appended.state;
+      for (let idx = 0; idx < uploadedItems.length; idx += 1) {
+        const up = uploadedItems[idx];
+        const matchedMsg = (appended.messages || []).find((m) => m && m.imageUrl === up.url);
+        nextFtState = appendPhotoRecord(nextFtState, {
+          url: up.url,
+          diskPath: up.diskPath,
+          originChatKey: startChatKey,
+          kind: 'upload',
+          sourceApp: 'imessage',
+          sourcePostId: matchedMsg?.id || '',
+          sourceContactId: appended.contact?.id || '',
+          sourceContactName: target,
+          backend: '玩家上传',
+          format: up.format || 'png',
+          size: up.size || '',
+          width: up.width || 0,
+          height: up.height || 0,
+          byteSize: up.byteSize || 0,
+          title: `FaceTime 附带照片（${target}）`,
+          caption: String(up.caption || '').slice(0, 120),
+        }).state;
+      }
+      runtimeState.chatState = nextFtState;
       saveChatState(context, runtimeState.chatState);
-      purgeOrphanedChatUploads(context, prevFtSendState, runtimeState.chatState);
       syncExtensionPrompt();
+      if (deliveryMode === 'story_turn' && preGenEpoch !== null) {
+        releaseGenerationLock(preGenEpoch);
+      }
       renderAll();
 
       const conv = appended.contact;
@@ -4400,6 +4627,7 @@ function createUICallbacks() {
         playerParts: structuredParts,
         isFaceTime: true,
         label: isGroup ? `正在呼叫「${target}」群成员…` : `正在接通 ${target} 的 FaceTime…`,
+        preAcquiredGenEpoch: preGenEpoch,
       });
     },
 
@@ -5283,6 +5511,7 @@ function createUICallbacks() {
       storyMode = false,
       text = '',
       image = '',
+      images = [],
       alt = '',
       audience = 'public',
       music = '',
@@ -5291,13 +5520,65 @@ function createUICallbacks() {
       feeling = '',
       deliveryMode = 'silent_refresh',
     } = {}) => {
+      if (runtimeState.isGenerating || pendingChatChange) {
+        const busyMsg = '上一轮后台请求或保存仍在进行中，请稍候';
+        notifyIsland(busyMsg, 'info');
+        return { ok: false, error: busyMsg };
+      }
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
+      const rawImgCandidates = (Array.isArray(images) && images.length > 0
+        ? images.slice(0, storyMode ? 1 : 4)
+        : (image ? [image] : []))
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(Boolean);
+      const hasInlineUpload = rawImgCandidates.some((u) => u.startsWith('data:image/'));
+      const willAutoRefresh = deliveryMode !== 'story_turn' && !isManualRefreshOnly();
+      const preGenEpoch = (hasInlineUpload || willAutoRefresh)
+        ? acquireGenerationLock(
+            hasInlineUpload
+              ? (storyMode ? '正在上传 Facebook 快拍图片…' : '正在上传 Facebook 动态图片…')
+              : (storyMode ? '正在生成 Story 好友互动…' : '正在生成 Facebook 好友互动…')
+          )
+        : null;
+      if (preGenEpoch !== null) renderAll();
+
+      const persistedFbUrls = [];
+      const uploadedFbItems = [];
+      try {
+        for (const strU of rawImgCandidates) {
+          if (strU.startsWith('data:image/')) {
+            const offloaded = await offloadInlineChatImageIfOnline(context, strU, 'cp_fb_usr');
+            if (offloaded.diskPath) uploadedFbItems.push(offloaded);
+            if (
+              getChatKey(getHostContext()) !== startChatKey
+              || (preGenEpoch !== null && runtimeState.genEpoch !== preGenEpoch)
+            ) {
+              cleanupOrphanUploadedDiskPaths(context, ...uploadedFbItems.map((x) => x.diskPath));
+              if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+              return { ok: false, aborted: true };
+            }
+            if (offloaded.url) persistedFbUrls.push(offloaded.url);
+          } else {
+            persistedFbUrls.push(strU);
+          }
+        }
+      } catch (uploadErr) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedFbItems.map((x) => x.diskPath));
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+        const errMsg = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+        return { ok: false, error: errMsg };
+      }
+
       let published;
       try {
         published = publishPlayerFacebook(runtimeState.chatState, {
           storyMode,
           text,
-          image,
+          image: persistedFbUrls[0] || '',
+          images: persistedFbUrls,
           alt,
           audience,
           music,
@@ -5307,22 +5588,46 @@ function createUICallbacks() {
           viewerName: getUserName(context),
         });
       } catch (error) {
+        cleanupOrphanUploadedDiskPaths(context, ...uploadedFbItems.map((x) => x.diskPath));
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
         const errMsg = error instanceof Error ? error.message : String(error);
         setStatusBanner(errMsg, 'error', 5000);
         notifyIsland(errMsg, 'error');
-        return;
+        return { ok: false, error: errMsg };
       }
 
-      runtimeState.chatState = published.state;
+      let nextFbState = published.state;
+      for (let idx = 0; idx < uploadedFbItems.length; idx += 1) {
+        const up = uploadedFbItems[idx];
+        nextFbState = appendPhotoRecord(nextFbState, {
+          url: up.url,
+          diskPath: up.diskPath,
+          originChatKey: startChatKey,
+          kind: 'upload',
+          sourceApp: 'facebook',
+          sourcePostId: published.post?.id || published.story?.id || '',
+          mediaIndex: idx,
+          backend: '玩家上传',
+          format: up.format || 'png',
+          size: up.size || '',
+          width: up.width || 0,
+          height: up.height || 0,
+          byteSize: up.byteSize || 0,
+          title: storyMode ? 'Facebook 快拍照片' : 'Facebook 动态照片',
+          caption: String(alt || text || '').slice(0, 120),
+        }).state;
+      }
+      runtimeState.chatState = nextFbState;
       saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
-      renderAll();
 
       const request = storyMode
         ? { kind: 'publish', storyId: published.story?.id || '' }
         : { kind: 'publish', postId: published.post?.id || '' };
 
       if (deliveryMode === 'story_turn') {
+        if (preGenEpoch !== null) releaseGenerationLock(preGenEpoch);
+        renderAll();
         try {
           const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
           const sent = dispatchStoryTurnAction(cmd);
@@ -5340,18 +5645,23 @@ function createUICallbacks() {
           setStatusBanner(errMsg, 'error', 5000);
           notifyIsland(errMsg, 'error');
         }
-        return;
+        return { ok: true };
       }
 
       if (isManualRefreshOnly()) {
+        if (preGenEpoch !== null) releaseGenerationLock(preGenEpoch);
+        renderAll();
         notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
-        return;
+        return { ok: true };
       }
 
+      renderAll();
       await runSilentFacebookUpdate({
         request,
         label: storyMode ? '正在生成 Story 好友互动…' : '正在生成 Facebook 好友互动…',
+        preAcquiredGenEpoch: preGenEpoch,
       });
+      return { ok: true };
     },
 
     onCommentFacebook: async ({
@@ -5361,27 +5671,86 @@ function createUICallbacks() {
       image = '',
       deliveryMode = 'silent_refresh',
     } = {}) => {
+      if (runtimeState.isGenerating || pendingChatChange) {
+        const busyMsg = '上一轮后台请求或保存仍在进行中，请稍候';
+        notifyIsland(busyMsg, 'info');
+        return { ok: false, error: busyMsg };
+      }
       const context = getHostContext();
+      const startChatKey = getChatKey(context);
+      let persistedCmtImage = typeof image === 'string' ? image.trim() : '';
+      const hasInlineCmtUpload = persistedCmtImage.startsWith('data:image/');
+      const willAutoRefresh = deliveryMode !== 'story_turn' && !isManualRefreshOnly();
+      const preGenEpoch = (hasInlineCmtUpload || willAutoRefresh)
+        ? acquireGenerationLock(hasInlineCmtUpload ? '正在上传 Facebook 评论配图…' : '正在生成 Facebook 评论回复…')
+        : null;
+      if (preGenEpoch !== null) renderAll();
+
+      let uploadedCmtMeta = null;
+      try {
+        if (hasInlineCmtUpload) {
+          const offloaded = await offloadInlineChatImageIfOnline(context, persistedCmtImage, 'cp_fb_usr');
+          if (offloaded.diskPath) uploadedCmtMeta = offloaded;
+          if (
+            getChatKey(getHostContext()) !== startChatKey
+            || (preGenEpoch !== null && runtimeState.genEpoch !== preGenEpoch)
+          ) {
+            if (uploadedCmtMeta?.diskPath) cleanupOrphanUploadedDiskPaths(context, uploadedCmtMeta.diskPath);
+            if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+            return { ok: false, aborted: true };
+          }
+          if (offloaded.url) persistedCmtImage = offloaded.url;
+        }
+      } catch (uploadErr) {
+        if (uploadedCmtMeta?.diskPath) cleanupOrphanUploadedDiskPaths(context, uploadedCmtMeta.diskPath);
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
+        const errMsg = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
+        setStatusBanner(errMsg, 'error', 5000);
+        notifyIsland(errMsg, 'error');
+        return { ok: false, error: errMsg };
+      }
+
       let added;
       try {
         added = commentPlayerFacebook(runtimeState.chatState, {
           postId,
           parentCommentId,
           text,
-          image,
+          image: persistedCmtImage,
           viewerName: getUserName(context),
         });
       } catch (error) {
+        if (uploadedCmtMeta?.diskPath) cleanupOrphanUploadedDiskPaths(context, uploadedCmtMeta.diskPath);
+        if (preGenEpoch !== null && releaseGenerationLock(preGenEpoch)) renderAll();
         const errMsg = error instanceof Error ? error.message : String(error);
         setStatusBanner(errMsg, 'error', 5000);
         notifyIsland(errMsg, 'error');
-        return;
+        return { ok: false, error: errMsg };
       }
 
-      runtimeState.chatState = added.state;
+      let nextFbCmtState = added.state;
+      if (uploadedCmtMeta?.diskPath && persistedCmtImage) {
+        nextFbCmtState = appendPhotoRecord(nextFbCmtState, {
+          url: persistedCmtImage,
+          diskPath: uploadedCmtMeta.diskPath,
+          originChatKey: startChatKey,
+          kind: 'upload',
+          sourceApp: 'facebook',
+          sourcePostId: added.post?.id || postId || '',
+          sourceCommentId: added.comment?.id || '',
+          backend: '玩家上传',
+          format: uploadedCmtMeta.format || 'png',
+          size: uploadedCmtMeta.size || '',
+          width: uploadedCmtMeta.width || 0,
+          height: uploadedCmtMeta.height || 0,
+          byteSize: uploadedCmtMeta.byteSize || 0,
+          title: 'Facebook 评论配图',
+          caption: String(text || '评论配图').slice(0, 120),
+        }).state;
+      }
+      runtimeState.chatState = nextFbCmtState;
       saveChatState(context, runtimeState.chatState);
       syncExtensionPrompt();
-      renderAll();
 
       const request = {
         kind: 'comment',
@@ -5390,6 +5759,8 @@ function createUICallbacks() {
       };
 
       if (deliveryMode === 'story_turn') {
+        if (preGenEpoch !== null) releaseGenerationLock(preGenEpoch);
+        renderAll();
         try {
           const cmd = buildFacebookRoutePrompt(runtimeState.chatState.apps.facebook, request);
           const sent = dispatchStoryTurnAction(cmd);
@@ -5407,18 +5778,23 @@ function createUICallbacks() {
           setStatusBanner(errMsg, 'error', 5000);
           notifyIsland(errMsg, 'error');
         }
-        return;
+        return { ok: true };
       }
 
       if (isManualRefreshOnly()) {
-        notifyIsland('已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
-        return;
+        if (preGenEpoch !== null) releaseGenerationLock(preGenEpoch);
+        renderAll();
+        notifyIsland('评论已发出 · 可继续操作后点右上角 ↻ 统一刷新', 'success');
+        return { ok: true };
       }
 
+      renderAll();
       await runSilentFacebookUpdate({
         request,
-        label: '正在等待 Facebook 评论回复…',
+        label: '正在生成 Facebook 评论回复…',
+        preAcquiredGenEpoch: preGenEpoch,
       });
+      return { ok: true };
     },
 
     onReactFacebook: ({ postId, commentId = null, reaction = null } = {}) => {
@@ -5665,6 +6041,7 @@ function createUICallbacks() {
     },
 
     onLikeLiveRoom: ({ countDelta = 1 } = {}) => {
+      if (pendingChatChange) return;
       runtimeState.chatState = likePlayerLiveRoom(runtimeState.chatState, countDelta);
       scheduleLiveLikeSave();
     },
@@ -6433,15 +6810,16 @@ function createUICallbacks() {
       renderAll();
     },
 
-    onDeleteAiThread: ({ threadId } = {}) => {
+    onDeleteAiThread: async ({ threadId } = {}) => {
       const context = getHostContext();
       const prevState = runtimeState.chatState;
       const res = deletePlayerAiThread(prevState, { threadId });
-      runtimeState.chatState = res.state;
-      saveChatState(context, runtimeState.chatState);
-      purgeOrphanedChatUploads(context, prevState, runtimeState.chatState);
-      if (res.deletedId) notifyIsland('已删除对话', 'info');
+      if (!res.deletedId) return { ok: false };
+      const result = await commitPhoneChange(context, res.state);
+      if (!result.ok) return result;
+      notifyIsland('已移除对话，原图保留', 'info');
       renderAll();
+      return result;
     },
 
     onSetAiMode: ({ mode } = {}) => {
@@ -6608,30 +6986,49 @@ function createUICallbacks() {
 
       const doc = globalThis.document;
       const urlApi = globalThis.URL || globalThis.webkitURL;
+      let downloaded = false;
+      let downloadErrMsg = '';
       if (doc && typeof doc.createElement === 'function' && typeof Blob === 'function' && urlApi && typeof urlApi.createObjectURL === 'function') {
+        let objectUrl = '';
         try {
           const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-          const objectUrl = urlApi.createObjectURL(blob);
+          objectUrl = urlApi.createObjectURL(blob);
           const link = doc.createElement('a');
           link.href = objectUrl;
           link.download = fileName;
           link.style.display = 'none';
           doc.body?.appendChild(link);
+          if (typeof link.click !== 'function') {
+            throw new Error('当前页面不支持自动触发下载链接');
+          }
           link.click();
-          link.remove();
+          if (typeof link.remove === 'function') link.remove();
+          downloaded = true;
           setTimeout(() => {
             try { urlApi.revokeObjectURL(objectUrl); } catch { /* ignore */ }
           }, 1000);
-        } catch {
-          // Ignore download trigger errors in restricted environments.
+        } catch (err) {
+          if (objectUrl) {
+            try { urlApi.revokeObjectURL(objectUrl); } catch { /* ignore */ }
+          }
+          downloadErrMsg = err instanceof Error ? err.message : '浏览器拦截了文件下载';
         }
+      } else {
+        downloadErrMsg = '当前环境不支持浏览器文件下载接口';
+      }
+
+      if (!downloaded) {
+        const error = `导出小手机数据失败：${downloadErrMsg || '未能触发文件下载'}`;
+        setStatusBanner(error, 'error', 5000);
+        notifyIsland(error, 'error');
+        return { ok: false, error, message: error, fileName, jsonText, counts };
       }
 
       notifyIsland('已导出小手机数据 (.json)', 'success');
       return { ok: true, fileName, jsonText, counts };
     },
 
-    onImportPhoneData: ({ jsonText = '', fileName = '' } = {}) => {
+    onImportPhoneData: async ({ jsonText = '' } = {}) => {
       const context = getHostContext();
       const parsed = parsePhoneDataImportPayload(jsonText);
       if (!parsed.ok) {
@@ -6645,56 +7042,34 @@ function createUICallbacks() {
         };
       }
 
-      const prevBeforeImport = runtimeState.chatState;
-      runtimeState.chatState = parsed.state;
+      const before = summarizeChatStateCounts(runtimeState.chatState).totalItems;
+      const count = parsed.counts.totalItems;
+      const prompt = '将用备份中的 ' + count + ' 条数据覆盖当前聊天的 ' + before
+        + ' 条数据。原图会保留，JSON 不含本地图片文件。建议先导出当前数据。继续导入吗？';
+      if (typeof globalThis.window?.confirm === 'function' && !globalThis.window.confirm(prompt)) {
+        return { ok: false, cancelled: true, message: '已取消导入，当前聊天未修改。' };
+      }
+      const result = await commitPhoneChange(context, parsed.state);
+      if (!result.ok) return result;
+      runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1;
       runtimeState.lastPromptTrace = null;
-      saveChatState(context, runtimeState.chatState, { immediate: true });
-      purgeOrphanedChatUploads(context, prevBeforeImport, runtimeState.chatState);
       syncExtensionPrompt();
-      const shortName = String(fileName || '').trim().slice(0, 48);
-      const message = shortName
-        ? `已从「${shortName}」导入小手机数据（共 ${parsed.counts.totalItems} 条）`
-        : `已导入小手机数据（共 ${parsed.counts.totalItems} 条）`;
-      setStatusBanner(message, 'success', 4000);
-      notifyIsland(`已导入小手机数据（${parsed.counts.totalItems} 条）`, 'success');
-      renderAll();
-      return {
-        ok: true,
-        counts: parsed.counts,
-        message,
-      };
+      const message = '已导入 ' + count + ' 条数据并向酒馆提交保存，原图保留。';
+      setStatusBanner(message, 'info', 4000);
+      return { ok: true, counts: parsed.counts, message };
     },
 
-    onClearPhoneData: () => {
-      const context = getHostContext();
-      const currentChatKey = getChatKey(context);
-      const prevState = runtimeState.chatState;
-      const existingPhotos = Array.isArray(prevState?.apps?.photos?.items)
-        ? prevState.apps.photos.items
-        : [];
-      const allPhotoIds = existingPhotos.map((it) => it?.id).filter(Boolean);
-      const photoDiskPaths = allPhotoIds.length > 0
-        ? removePhotoRecords(prevState, allPhotoIds, { currentChatKey }).diskPathsToDeleteLocal
-        : [];
-
-      const clearedState = clearPhoneChatData(prevState, { keepDesktop: true });
-      const chatUploadDiskPaths = diffOrphanedChatUploadDiskPaths(prevState, clearedState);
-      const diskPathsToPurge = [...new Set([...photoDiskPaths, ...chatUploadDiskPaths])];
-
-      runtimeState.chatState = clearedState;
+    onClearPhoneData: async () => {
+      const cleared = clearPhoneChatData(runtimeState.chatState, { keepDesktop: true });
+      const result = await commitPhoneChange(getHostContext(), cleared);
+      if (!result.ok) return result;
+      runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1;
       runtimeState.lastPromptTrace = null;
-      saveChatState(context, runtimeState.chatState, { immediate: true });
       syncExtensionPrompt();
-      setStatusBanner('已清空当前聊天的小手机数据，主聊天注入已归零', 'info', 4000);
-      notifyIsland('已清空当前小手机数据', 'info');
-      renderAll();
-
-      if (diskPathsToPurge.length > 0) {
-        void Promise.allSettled(
-          diskPathsToPurge.map((dp) => deleteCyberPhoneImage({ context, diskPath: dp }))
-        );
-      }
-      return { ok: true, purgedDiskFiles: diskPathsToPurge.length };
+      const message = '已清空当前聊天的小手机记录并向酒馆提交保存，原图保留。';
+      setStatusBanner(message, 'info', 4000);
+      notifyIsland(message, 'info');
+      return { ok: true, purgedDiskFiles: 0, message };
     },
 
     onToggleNotesDeltaApp: ({ appId, selected } = {}) => {
@@ -7320,29 +7695,38 @@ function createUICallbacks() {
       }
     },
 
-    onDeletePhotos: async ({ photoIds = [], deleteInheritedDisk = false } = {}) => {
+    onDeletePhotos: async ({ photoIds = [], deleteLocalDisk = false, deleteInheritedDisk = false } = {}) => {
       const context = getHostContext();
       const chatKey = getChatKey(context);
+      const metadata = context?.chatMetadata;
       const removed = removePhotoRecords(runtimeState.chatState, photoIds, { currentChatKey: chatKey });
-      runtimeState.chatState = removed.state;
-      saveChatState(getHostContext() || context, runtimeState.chatState);
+      if (!removed.removedItems.length) return { ok: false };
+      const result = await commitPhoneChange(context, removed.state);
+      if (!result.ok) return result;
 
-      const diskTargets = [
-        ...removed.diskPathsToDeleteLocal,
-        ...(deleteInheritedDisk ? removed.diskPathsInherited : []),
-      ];
+      // Imported metadata must not turn an album action into deletion of an unrelated file.
+      const selectedUrls = new Set(removed.removedItems.flatMap(item => [item.url, item.thumbUrl]));
+      const diskTargets = new Set([
+        ...(deleteLocalDisk === true ? removed.diskPathsToDeleteLocal : []),
+        ...(deleteInheritedDisk === true ? removed.diskPathsInherited : []),
+      ].filter(dp => /^user\/images\/st_cyber_phone\/cp_[A-Za-z0-9_.-]+$/.test(dp)
+        && (selectedUrls.has('/' + dp) || selectedUrls.has(dp))));
       let physicalDeleted = 0;
+      const stillHere = () => getChatKey(getHostContext()) === chatKey
+        && getHostContext()?.chatMetadata === metadata;
       for (const dp of diskTargets) {
+        if (!stillHere()) break;
         const res = await deleteCyberPhoneImage({ context, diskPath: dp });
         if (res.ok && res.deleted) physicalDeleted += 1;
       }
-
-      const protectedCount = !deleteInheritedDisk ? removed.diskPathsInherited.length : 0;
-      const msgParts = [`已删除 ${removed.removedItems.length} 张相册图片`];
-      if (physicalDeleted > 0) msgParts.push(`物理清理磁盘 ${physicalDeleted} 个文件`);
-      if (protectedCount > 0) msgParts.push(`保留父分支共享原文件 ${protectedCount} 个`);
-      notifyIsland(msgParts.join(' · '), 'info');
-      renderAll();
+      if (stillHere()) {
+        const detail = diskTargets.size
+          ? '已删除磁盘文件 ' + physicalDeleted + '/' + diskTargets.size + ' 个'
+          : '磁盘文件保留';
+        notifyIsland('已移除 ' + removed.removedItems.length + ' 张照片，' + detail, 'info');
+        renderAll();
+      }
+      return { ok: true, physicalDeleted };
     },
 
     onReapplyPhoto: ({ photoId = '' } = {}) => {
@@ -7810,12 +8194,12 @@ async function mountSettingsDrawer(callbacks) {
   const onExportDataClick = () => {
     callbacks.onExportPhoneData();
   };
-  const onClearDataClick = () => {
+  const onClearDataClick = async () => {
     const confirmed = typeof globalThis.window?.confirm === 'function'
-      ? globalThis.window.confirm('确定清空当前聊天的小手机数据吗？清空前建议先导出 JSON 备份。')
+      ? globalThis.window.confirm('确定清空当前聊天的小手机记录吗？磁盘原图会保留，建议先导出 JSON 备份。')
       : true;
     if (!confirmed) return;
-    callbacks.onClearPhoneData();
+    await callbacks.onClearPhoneData();
   };
   const onShellModeChange = (e) => {
     callbacks.onChangeShellMode(e.target.value);
@@ -7863,6 +8247,19 @@ async function mountSettingsDrawer(callbacks) {
 function attachHostEvents(context) {
   const win = globalThis.window;
   if (win && typeof win.addEventListener === 'function') {
+    const doc = globalThis.document;
+    const flush = () => {
+      const live = getHostContext();
+      flushLiveLikes();
+      flushPendingMetadataSave(live);
+    };
+    const onVisibility = () => { if (doc?.visibilityState === 'hidden') flush(); };
+    win.addEventListener('beforeunload', flush);
+    doc?.addEventListener('visibilitychange', onVisibility);
+    disposers.push(() => {
+      win.removeEventListener('beforeunload', flush);
+      doc?.removeEventListener('visibilitychange', onVisibility);
+    });
     const onBaiBaiEvent = () => {
       runtimeState.imageStatus = probeImageBackendStatus({ globalObj: globalThis, context: getHostContext() });
       renderAll();
@@ -7892,6 +8289,7 @@ function attachHostEvents(context) {
   };
 
   subscribe(eventTypes.CHAT_CHANGED, () => {
+    pendingChatChange = null;
     cancelPendingMetadataSave();
     cancelPendingLiveLikeSave();
     runtimeState.genEpoch = (runtimeState.genEpoch || 0) + 1;
@@ -8187,6 +8585,7 @@ function teardown() {
     clearTimeout(runtimeState.statusBannerTimer);
     runtimeState.statusBannerTimer = null;
   }
+  pendingChatChange = null;
   cancelPendingMetadataSave();
   cancelPendingLiveLikeSave();
   clearExtensionPrompt();

@@ -1201,6 +1201,11 @@
   font-weight: 600;
 }
 
+#st-cyber-phone-root .st-cp-ph-viewer__activepill.is-unused {
+  background: var(--ph-pill-bg);
+  color: var(--ph-text3);
+}
+
 #st-cyber-phone-root .st-cp-ph-viewer__stage {
   position: relative;
   flex: 1 1 auto;

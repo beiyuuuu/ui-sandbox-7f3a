@@ -352,7 +352,8 @@ function scrubVisionPromptTextForFallback(rawContent) {
     )
     .replace(/（对应多模态附图#\d+[^）]*）/g, '')
     .replace(/（其中待回复消息包含真实图片：见多模态附图#[^）]*）/g, '')
-    .replace(/\n?（附图序号区分：多模态附图#[^）]*）/g, '');
+    .replace(/\n?（附图序号区分：多模态附图#[^）]*）/g, '')
+    .replace(/\n?\[系统提示：[^\]]*切勿猜测读取失败的图片内容\]/g, '');
   return txt;
 }
 
@@ -501,56 +502,121 @@ export async function resolveVisionPromptsForApi(
     return fallback;
   };
 
-  let resolvedAny = false;
-  let hadFailedMessage = false;
-  const outPrompts = [];
+  const staged = [];
+  let totalLoadedCount = 0;
+  let totalFailedCount = 0;
+
   for (const m of list) {
     if (!m || typeof m !== 'object' || !m.image) {
-      outPrompts.push(m);
+      staged.push({ kind: 'plain', msg: m });
       continue;
     }
-    const rawArr = Array.isArray(m.image) ? m.image : [m.image];
+    const rawArr = (Array.isArray(m.image) ? m.image : [m.image])
+      .map((u) => (typeof u === 'string' ? u.trim() : ''))
+      .filter(Boolean);
     if (rawArr.length === 0) {
-      const { image: _emptyImg, ...rest } = m;
-      outPrompts.push(rest);
+      const { image: _emptyImg, fallbackContent: _emptyFb, ...rest } = m;
+      staged.push({ kind: 'plain', msg: rest });
       continue;
     }
+    const cappedRaw = rawArr.slice(0, 4);
     const resolvedImgs = [];
-    for (const rawImg of rawArr.slice(0, 4)) {
-      const r = await resolveSingleImage(rawImg);
-      if (r && !resolvedImgs.includes(r)) {
-        resolvedImgs.push(r);
+    const origToNewIdx = new Map();
+    const failedOrigIndices = [];
+    for (let idx = 0; idx < cappedRaw.length; idx += 1) {
+      const origNum = idx + 1;
+      const r = await resolveSingleImage(cappedRaw[idx]);
+      if (r) {
+        let existingPos = resolvedImgs.indexOf(r);
+        if (existingPos === -1) {
+          resolvedImgs.push(r);
+          existingPos = resolvedImgs.length - 1;
+        }
+        origToNewIdx.set(origNum, existingPos + 1);
+      } else {
+        failedOrigIndices.push(origNum);
       }
     }
-    const { image: _origImg, ...rest } = m;
-    if (resolvedImgs.length > 0) {
-      resolvedAny = true;
-      outPrompts.push({
-        ...rest,
-        image: resolvedImgs.length === 1 ? resolvedImgs[0] : resolvedImgs,
-      });
-    } else {
-      hadFailedMessage = true;
-      const { fallbackContent, ...cleanRest } = rest;
-      const baseText = (typeof fallbackContent === 'string' && fallbackContent.trim())
-        ? fallbackContent
-        : cleanRest.content;
-      outPrompts.push({
-        ...cleanRest,
-        ...(typeof baseText === 'string' ? { content: scrubVisionPromptTextForFallback(baseText) } : {}),
-      });
-    }
+    totalLoadedCount += resolvedImgs.length;
+    totalFailedCount += failedOrigIndices.length;
+    staged.push({
+      kind: 'vision',
+      msg: m,
+      resolvedImgs,
+      origToNewIdx,
+      failedOrigIndices,
+    });
   }
 
-  if (!resolvedAny && hadFailedMessage) {
+  const resolvedAny = totalLoadedCount > 0;
+  if (!resolvedAny && totalFailedCount > 0) {
     return {
-      prompts: stripPromptImages(outPrompts),
+      prompts: stripPromptImages(list),
       hasImages: false,
       allImagesFailed: true,
+      partialImagesFailed: false,
+      failedImageCount: totalFailedCount,
+      loadedImageCount: 0,
     };
   }
 
-  return { prompts: outPrompts, hasImages: resolvedAny, allImagesFailed: false };
+  const outPrompts = [];
+  for (const entry of staged) {
+    if (entry.kind === 'plain') {
+      outPrompts.push(entry.msg);
+      continue;
+    }
+    const { image: _origImg, fallbackContent, ...cleanRest } = entry.msg;
+    const { resolvedImgs, origToNewIdx, failedOrigIndices } = entry;
+
+    if (resolvedImgs.length > 0) {
+      let nextContent = cleanRest.content;
+      if (failedOrigIndices.length > 0 && typeof nextContent === 'string') {
+        const hadExplicitRef = /多模态附图#\d+/.test(nextContent);
+        nextContent = nextContent.replace(/多模态附图#(\d+)/g, (_full, digits) => {
+          const origNum = Number(digits);
+          if (origToNewIdx.has(origNum)) {
+            return `多模态附图#${origToNewIdx.get(origNum)}`;
+          }
+          return `原附图#${origNum}（图片读取失败未附带）`;
+        });
+        const skippedLabel = failedOrigIndices.map((n) => `#${n}`).join('、');
+        nextContent = `${nextContent}\n[系统提示：原图 ${skippedLabel} 读取失败已跳过，本条消息实际成功附带 ${resolvedImgs.length} 张图片${hadExplicitRef ? '，上文多模态附图编号已按实际顺序重排为 #1' + (resolvedImgs.length > 1 ? `～#${resolvedImgs.length}` : '') : ''}，请仅基于实际收到的图片作答，切勿猜测读取失败的图片内容]`;
+      }
+      outPrompts.push({
+        ...cleanRest,
+        ...(typeof nextContent === 'string' ? { content: nextContent } : {}),
+        ...(typeof fallbackContent === 'string' && fallbackContent.trim() ? { fallbackContent } : {}),
+        image: resolvedImgs.length === 1 ? resolvedImgs[0] : resolvedImgs,
+      });
+    } else {
+      // Another message in the same request loaded images (Vision channel is active!),
+      // so do NOT use pure-text-channel `fallbackContent` ("当前纯文本模型通道未能传入原图画面").
+      let nextContent = typeof cleanRest.content === 'string' ? cleanRest.content : '';
+      if (nextContent === '请查看我发送的图片并详细回应。') {
+        nextContent = `[本条消息原附带的 ${failedOrigIndices.length} 张图片读取失败未附带]`;
+      } else if (nextContent) {
+        nextContent = nextContent
+          .replace(/（已附多模态附图#\d+）/g, '（原附图读取失败未附带）')
+          .replace(/多模态附图#(\d+)/g, '原附图#$1（图片读取失败未附带）');
+        nextContent = `${nextContent}\n[系统提示：本条消息原附带的 ${failedOrigIndices.length} 张图片读取失败未附带，请仅基于其他消息实际收到的图片作答，切勿猜测读取失败的图片内容]`;
+      }
+      outPrompts.push({
+        ...cleanRest,
+        ...(typeof cleanRest.content === 'string' ? { content: nextContent } : {}),
+        ...(typeof fallbackContent === 'string' && fallbackContent.trim() ? { fallbackContent } : {}),
+      });
+    }
+  }
+
+  return {
+    prompts: outPrompts,
+    hasImages: resolvedAny,
+    allImagesFailed: false,
+    partialImagesFailed: resolvedAny && totalFailedCount > 0,
+    failedImageCount: totalFailedCount,
+    loadedImageCount: totalLoadedCount,
+  };
 }
 
 export function attachHoraeNoInjectionMarkerIfLoaded(orderedPrompts, globalObj = globalThis) {
@@ -686,6 +752,9 @@ export async function runBackgroundGeneration({
     prompts: visionReadyPrompts,
     hasImages,
     allImagesFailed = false,
+    partialImagesFailed = false,
+    failedImageCount = 0,
+    loadedImageCount = 0,
   } = await resolveVisionPromptsForApi(baseSafePrompts, { fetchImpl });
   const inlineImageDetail = normalizeInlineImageDetail(context?.chatCompletionSettings?.inline_image_quality);
 
@@ -759,6 +828,16 @@ export async function runBackgroundGeneration({
           try { onVisionFallback({ reason: 'image_load_failed' }); } catch { /* ignore */ }
         }
         return executeWithPrompts(stripPromptImages(visionReadyPrompts));
+      }
+
+      if (partialImagesFailed && typeof onVisionFallback === 'function') {
+        try {
+          onVisionFallback({
+            reason: 'partial_image_load_failed',
+            failedCount: failedImageCount,
+            loadedCount: loadedImageCount,
+          });
+        } catch { /* ignore */ }
       }
 
       if (hasImages && typeof tavernHelper?.generateRaw !== 'function' && mode === 'main') {

@@ -426,6 +426,7 @@ function normalizeStoryNode(raw, index) {
     text: clean(item.text, 1000),
     time: clean(item.time, 80) || 'Just now',
     viewed: item.viewed === true,
+    aiResponded: item.aiResponded === true,
   };
 }
 
@@ -1587,13 +1588,27 @@ function applyProfileInternal(state, fields, update, target, initializeFriend = 
 
 function addPostInternal(state, actor, data, { automatic = true, strict = false, notifications = null } = {}) {
   const body = clean(data.text, 12000);
+  const rawImagesInput = Array.isArray(data.images) ? data.images : [];
+  const multiSafeImages = [];
+  for (const entry of rawImagesInput) {
+    const u = safeFacebookUrl(typeof entry === 'string' ? entry : entry?.url || '');
+    if (u && !multiSafeImages.includes(u)) {
+      multiSafeImages.push(u);
+      if (multiSafeImages.length >= 4) break;
+    }
+  }
   const rawImageStr = typeof data.image === 'string' ? data.image.trim() : '';
   const safeImage = safeFacebookUrl(rawImageStr);
-  const rawImageFallback = safeImage ? '' : clean(rawImageStr, 2048);
+  const rawImageFallback = (multiSafeImages.length > 0 || safeImage) ? '' : clean(rawImageStr, 2048);
   const cleanAlt = clean(data.alt, 300);
   let images = [];
 
-  if (safeImage) {
+  if (multiSafeImages.length > 0) {
+    images = multiSafeImages.map((u, idx) => ({
+      url: u,
+      alt: cleanAlt || (multiSafeImages.length > 1 ? `Post photo ${idx + 1}` : 'Post photo'),
+    }));
+  } else if (safeImage) {
     images = [{ url: safeImage, alt: cleanAlt || 'Post photo' }];
   } else if (rawImageFallback) {
     if (strict && !cleanAlt) {
@@ -1708,6 +1723,7 @@ function addStoryInternal(state, actor, data, { strict = false } = {}) {
     text: body,
     time: clean(data.time, 80) || 'Just now',
     viewed: false,
+    aiResponded: actor.id !== state.viewer.id,
   };
   state.stories.unshift(story);
   return story;
@@ -1839,12 +1855,28 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
     };
   }
 
+  const req = isPlainObject(request) ? { ...request } : null;
+  const consumeRespondedPlayerStories = () => {
+    const stories = Array.isArray(state.stories) ? state.stories : [];
+    const viewerId = state.viewer?.id || 'viewer';
+    if (!req || req.kind === 'refresh' || req.kind === 'feed') {
+      for (const s of stories) {
+        if (s && s.author === viewerId && !s.aiResponded) s.aiResponded = true;
+      }
+    } else if (req.kind === 'publish' && req.storyId) {
+      for (const s of stories) {
+        if (s && s.id === req.storyId && s.author === viewerId) s.aiResponded = true;
+      }
+    }
+  };
+
   const blocks = Array.isArray(extracted.blocks) ? extracted.blocks : [];
   if (extracted.empty || blocks.length === 0) {
+    if (extracted.empty && req) {
+      consumeRespondedPlayerStories();
+    }
     return { state, applied: false, addedPosts, addedComments, addedNotifications, updatedProfiles, skippedEvents };
   }
-
-  const req = isPlainObject(request) ? { ...request } : null;
 
   if (strict) {
     if (!req || !ALLOWED[req.kind]) {
@@ -2140,6 +2172,9 @@ export function applyFacebookPayload(fbState, extracted, { viewerName = '玩家'
     }
   }
 
+  if (applied) {
+    consumeRespondedPlayerStories();
+  }
   pruneFacebookState(state);
   return {
     state,
@@ -2161,6 +2196,7 @@ export function addFacebookPlayerPost(
   {
     text = '',
     image = '',
+    images = [],
     alt = '',
     audience = 'public',
     music = '',
@@ -2178,6 +2214,7 @@ export function addFacebookPlayerPost(
     {
       text,
       image,
+      images,
       alt,
       audience,
       music,
@@ -2204,6 +2241,7 @@ export function addFacebookPlayerStory(fbState, { text = '', image = '', alt = '
     text: body,
     time: 'Just now',
     viewed: false,
+    aiResponded: false,
   };
   state.stories.unshift(story);
   pruneFacebookState(state);
@@ -2611,11 +2649,13 @@ function formatFacebookImagePromptToken(img, defaultAlt = 'Post photo', uploaded
 
 function summarizeFacebookPostMediaForPrompt(post) {
   if (!Array.isArray(post?.images) || post.images.length === 0) return '';
+  const count = post.images.length;
   const img0 = post.images[0];
   const rawAlt = clean(img0?.alt, 140);
-  const meaningfulAlt = rawAlt && rawAlt !== 'Post photo' ? rawAlt : '';
-  if (meaningfulAlt) return `[配图：${meaningfulAlt}]`;
-  if (typeof img0?.url === 'string' && img0.url.trim()) return '[配图：照片]';
+  const meaningfulAlt = rawAlt && !/^Post photo(?: \d+)?$/i.test(rawAlt) ? rawAlt : '';
+  const countTag = count > 1 ? ` ×${count}张` : '';
+  if (meaningfulAlt) return `[配图${countTag}：${meaningfulAlt}]`;
+  if (post.images.some((im) => typeof im?.url === 'string' && im.url.trim())) return `[配图：照片${countTag}]`;
   return '';
 }
 
@@ -2841,9 +2881,92 @@ export function buildFacebookTurnPrompt({
     .join('\n');
 }
 
+export function collectPendingFacebookVisionImages(fbState, { targetPostId = '' } = {}) {
+  const state = normalizeFacebookState(fbState);
+  const viewerId = state?.viewer?.id || 'viewer';
+  const urls = [];
+  const labels = [];
+  const addUrl = (rawU, desc) => {
+    const u = safeFacebookUrl(rawU);
+    if (!u || urls.includes(u) || urls.length >= 4) return;
+    urls.push(u);
+    labels.push(`多模态附图#${urls.length}：${desc}`);
+  };
+
+  // 1. Unresponded player stories (independent of local UI `viewed` preview state)
+  if (!targetPostId) {
+    for (const s of (Array.isArray(state.stories) ? state.stories : [])) {
+      if (s && s.author === viewerId && !s.aiResponded && s.image?.url) {
+        addUrl(s.image.url, `玩家刚发布的快拍（storyId=${s.id}）`);
+      }
+      if (urls.length >= 4) break;
+    }
+  }
+
+  // 2. Pending player posts (no NPC comment yet) and trailing player photo comments/replies
+  for (const post of (Array.isArray(state.posts) ? state.posts : [])) {
+    if (!post || !post.id) continue;
+    if (targetPostId && post.id !== targetPostId) continue;
+    const comments = Array.isArray(post.comments) ? post.comments : [];
+    const hasNpcComment = comments.some((c) => c && c.author !== viewerId);
+    if (post.author === viewerId && (!hasNpcComment || targetPostId)) {
+      const pImgs = Array.isArray(post.images) ? post.images : [];
+      pImgs.forEach((im, idx) => {
+        if (im?.url) {
+          addUrl(
+            im.url,
+            `玩家动态（postId=${post.id}）${pImgs.length > 1 ? `第${idx + 1}张配图` : '配图'}`
+          );
+        }
+      });
+    }
+    const trailingPlayerComments = [];
+    for (let i = comments.length - 1; i >= 0; i -= 1) {
+      const c = comments[i];
+      if (!c) continue;
+      if (c.author === viewerId) {
+        const hasNpcNested = Array.isArray(c.replies) && c.replies.some((r) => r && r.author !== viewerId);
+        if (!hasNpcNested) trailingPlayerComments.unshift(c);
+      } else {
+        break;
+      }
+    }
+    for (const c of trailingPlayerComments) {
+      if (c.image) addUrl(c.image, `玩家评论（postId=${post.id}, commentId=${c.id}）配图`);
+    }
+    for (const c of comments) {
+      if (!c || !Array.isArray(c.replies) || c.replies.length === 0) continue;
+      const trailingReplies = [];
+      for (let j = c.replies.length - 1; j >= 0; j -= 1) {
+        const r = c.replies[j];
+        if (!r) continue;
+        if (r.author === viewerId) trailingReplies.unshift(r);
+        else break;
+      }
+      for (const r of trailingReplies) {
+        if (r.image) addUrl(r.image, `玩家楼中楼回复（postId=${post.id}, parent=${c.id}）配图`);
+      }
+    }
+    if (urls.length >= 4) break;
+  }
+
+  return { urls, labels };
+}
+
 function collectPendingFacebookActivities(state) {
   const viewerId = state?.viewer?.id || 'viewer';
   const items = [];
+  for (const s of Array.isArray(state?.stories) ? state.stories : []) {
+    if (!s || !s.id || s.author !== viewerId || s.aiResponded) continue;
+    const textSnippet = clean(splitFacebookTranslation(s.text).original, 72);
+    const rawAlt = clean(splitFacebookTranslation(s.image?.alt).original, 72);
+    const meaningfulAlt = rawAlt && !/^Story photo$/i.test(rawAlt) ? rawAlt : '';
+    const mediaNote = s.image?.url
+      ? `[快拍配图${meaningfulAlt ? `：${meaningfulAlt}` : ''}]`
+      : (meaningfulAlt ? `[快拍画面：${meaningfulAlt}]` : '');
+    const snippet = [textSnippet, mediaNote].filter(Boolean).join(' ') || '[图片快拍]';
+    items.push(`- [待回应新快拍 | storyId=${s.id}] 玩家刚发布限时快拍：「${snippet}」`);
+  }
   for (const post of Array.isArray(state?.posts) ? state.posts : []) {
     if (!post || !post.id) continue;
     const comments = Array.isArray(post.comments) ? post.comments : [];

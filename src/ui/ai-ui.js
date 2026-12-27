@@ -1480,7 +1480,7 @@ export function createAiSubApp({ getDoc, getWin, notifyIsland } = {}) {
     const ctxChipOffLabel = isMetaMode ? '不带上下文' : '不带 User 人设';
     const ctxChipTooltip = isMetaMode
       ? '开启后提供角色卡、双世界书、四模式长期记忆、近期正文切片与手机动态摘要'
-      : '开启后 AI 知晓你的个人身份与日常背景，如同长期聊天沉淀的个人记忆；关闭则为无痕临时对话';
+      : '开启后 AI 知晓你的 User 个人身份与日常背景；关闭则本轮不带入个人人设（对话记录仍保存在当前会话中，如需全新上下文请点右上角新建对话）';
 
     const ctxChip = makeEl(
       doc,

@@ -4754,7 +4754,7 @@ export function collectReferencedImageUrls(chatState) {
   return { urlSet, usageMap };
 }
 
-const CHAT_UPLOAD_DISK_PATH_RE = /^user\/images\/st_cyber_phone\/cp_(?:im|ai)_usr_[A-Za-z0-9_.-]+$/;
+const CHAT_UPLOAD_DISK_PATH_RE = /^user\/images\/st_cyber_phone\/cp_(?:im|ai|fb)_usr_[A-Za-z0-9_.-]+$/;
 
 export function extractChatUploadDiskPath(rawUrl) {
   const dp = normalizeDiskImagePath(rawUrl);
@@ -4925,6 +4925,36 @@ export function removePhotoRecords(chatState, photoIds = [], { currentChatKey = 
         if (r.frameUrl && urlsToUnbind.has(toDisplayImageUrl(r.frameUrl))) r.frameUrl = '';
         for (const sc of (Array.isArray(r.scenes) ? r.scenes : [])) {
           if (sc?.imageUrl && urlsToUnbind.has(toDisplayImageUrl(sc.imageUrl))) delete sc.imageUrl;
+        }
+      }
+    }
+    // 9. Unbind AI Assistant thread messages so deleted disk photos never leave 404 URLs in history
+    for (const t of (Array.isArray(next.apps.ai?.threads) ? next.apps.ai.threads : [])) {
+      if (!t || !Array.isArray(t.messages)) continue;
+      for (const m of t.messages) {
+        if (!m) continue;
+        let removedFromMsg = false;
+        if (Array.isArray(m.images)) {
+          const filtered = m.images.filter((u) => {
+            const hit = urlsToUnbind.has(toDisplayImageUrl(u));
+            if (hit) removedFromMsg = true;
+            return !hit;
+          });
+          if (filtered.length > 0) {
+            m.images = filtered;
+          } else {
+            delete m.images;
+          }
+        }
+        if (m.imageUrl && urlsToUnbind.has(toDisplayImageUrl(m.imageUrl))) {
+          delete m.imageUrl;
+          removedFromMsg = true;
+        }
+        if (removedFromMsg && (!Array.isArray(m.images) || m.images.length === 0)) {
+          const curText = typeof (m.content ?? m.text) === 'string' ? String(m.content ?? m.text).trim() : '';
+          if (!curText || curText === '[发送了图片]') {
+            m.content = '[图片已从相册移除]';
+          }
         }
       }
     }

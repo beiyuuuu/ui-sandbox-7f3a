@@ -988,13 +988,21 @@ export function appendAssistantAiMessage(aiState, payload = {}) {
   let targetIdx = -1;
   if (requestedThreadId) {
     targetIdx = next.threads.findIndex((t) => t.id === requestedThreadId);
-  }
-  if (targetIdx === -1 && next.activeThreadId) {
+    if (targetIdx === -1) {
+      return {
+        state: next,
+        thread: null,
+        threadId: requestedThreadId,
+        message: null,
+        applied: false,
+        missingThread: true,
+      };
+    }
+  } else if (next.activeThreadId) {
     targetIdx = next.threads.findIndex((t) => t.id === next.activeThreadId);
   }
   if (targetIdx === -1) {
     const createdRes = createAiThread(next, {
-      id: requestedThreadId || undefined,
       mode: next.mode,
       now,
     });
@@ -1036,7 +1044,8 @@ export function replaceLastAssistantAiMessage(aiState, payload = {}) {
   const now = normalizeTimestamp(opts.createdAt ?? opts.now, Date.now());
   const content = cleanMessageContent(opts.content ?? opts.text, { stripReasoning: true });
 
-  const requestedThreadId = cleanSingleLine(opts.threadId, 80, '') || next.activeThreadId;
+  const explicitThreadId = cleanSingleLine(opts.threadId, 80, '');
+  const requestedThreadId = explicitThreadId || next.activeThreadId;
   const thread = requestedThreadId ? next.threads.find((t) => t.id === requestedThreadId) : null;
 
   if (!thread) {

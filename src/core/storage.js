@@ -175,7 +175,7 @@ const MAX_FORUM_POST_ID_LENGTH = 64;
 const MAX_FORUM_DELETED_POST_TOMBSTONES = 240;
 const MAX_FORUM_DELETED_COMMENT_TOMBSTONES = 600;
 
-let metadataSaveTimer = null;
+let pendingMetadataSave = null;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -1240,7 +1240,9 @@ function repairWeiboHotSearches(rawHotSearches, rawPosts) {
   }
 
   // 2. Collect already-valid tags from rawHotSearches so backfilling never duplicates
-  const capped = rawHotSearches.slice(0, MAX_HOT_SEARCHES);
+  const capped = rawHotSearches
+    .slice(0, MAX_HOT_SEARCHES)
+    .map((item) => (typeof item === 'string' && item.trim() ? { tag: item.trim() } : item));
   const usedTags = new Set();
   for (const item of capped) {
     if (!isPlainObject(item)) continue;
@@ -1473,35 +1475,89 @@ export function loadChatState(context) {
   return normalizeChatState(raw);
 }
 
+// Serialize writes for the current chat. Dropping the queue on a switch prevents
+// a waiting call from invoking the host after it has moved to another chat.
+let saveQueue = { tail: null };
+
+function queueMetadataWrite(write) {
+  const queue = saveQueue;
+  const run = () => queue === saveQueue ? write() : null;
+  const task = queue.tail ? queue.tail.then(run, run) : run();
+  queue.tail = task;
+  const finish = () => { if (queue.tail === task) queue.tail = null; };
+  task.then(finish, finish);
+  return task;
+}
+
 export function saveChatState(context, chatState, { immediate = false, debounceMs = 250 } = {}) {
   const normalized = normalizeChatState(chatState);
-  if (!context || !isPlainObject(context.chatMetadata)) {
-    return normalized;
-  }
+  if (!context || !isPlainObject(context.chatMetadata)) return normalized;
   context.chatMetadata[CHAT_METADATA_KEY] = deepClone(normalized);
-
+  clearSaveTimer();
   if (typeof context.saveMetadata === 'function') {
-    if (metadataSaveTimer !== null) {
-      clearTimeout(metadataSaveTimer);
-      metadataSaveTimer = null;
-    }
-    if (immediate) {
-      Promise.resolve(context.saveMetadata()).catch(() => {});
-    } else {
-      metadataSaveTimer = setTimeout(() => {
-        metadataSaveTimer = null;
-        Promise.resolve(context.saveMetadata()).catch(() => {});
-      }, debounceMs);
-    }
+    scheduleMetadataSave(context, debounceMs);
+    if (immediate) flushPendingMetadataSave(context);
   }
   return normalized;
 }
 
+function scheduleMetadataSave(context, delay) {
+  const timer = setTimeout(() => flushPendingMetadataSave(context), delay);
+  pendingMetadataSave = { timer, metadata: context.chatMetadata };
+}
+
+function clearSaveTimer() {
+  if (!pendingMetadataSave) return;
+  clearTimeout(pendingMetadataSave.timer);
+  pendingMetadataSave = null;
+}
+
 export function cancelPendingMetadataSave() {
-  if (metadataSaveTimer !== null) {
-    clearTimeout(metadataSaveTimer);
-    metadataSaveTimer = null;
+  clearSaveTimer();
+  saveQueue = { tail: null };
+}
+
+export function flushPendingMetadataSave(context) {
+  if (!pendingMetadataSave || context?.chatMetadata !== pendingMetadataSave.metadata) return;
+  clearSaveTimer();
+  const metadata = context.chatMetadata;
+  const snapshot = metadata[CHAT_METADATA_KEY];
+  void queueMetadataWrite(async () => {
+    if (context.chatMetadata === metadata && metadata[CHAT_METADATA_KEY] === snapshot) {
+      await context.saveMetadata();
+    }
+  }).catch(err => console.warn('[Cyber Phone] 聊天保存请求失败', err));
+}
+
+// A resolved host call is not a disk receipt. Never use it to infer file ownership.
+export async function saveChatStateAsync(context, chatState, isCurrent = () => true) {
+  const metadata = context?.chatMetadata;
+  if (!isPlainObject(metadata) || typeof context.saveMetadata !== 'function') {
+    throw new Error('当前聊天无法保存');
   }
+  const normalized = normalizeChatState(chatState);
+  const staged = deepClone(normalized);
+  const hadPrevious = Object.hasOwn(metadata, CHAT_METADATA_KEY);
+  const previous = metadata[CHAT_METADATA_KEY];
+  return queueMetadataWrite(async () => {
+    if (!isCurrent() || metadata[CHAT_METADATA_KEY] !== previous) return null;
+    const resumePending = pendingMetadataSave?.metadata === metadata;
+    metadata[CHAT_METADATA_KEY] = staged;
+    clearSaveTimer();
+    try {
+      const result = await context.saveMetadata();
+      if (result === false || result?.ok === false) throw new Error('宿主保存失败');
+    } catch (err) {
+      // A later edit owns its own snapshot and timer. Never undo it.
+      if (metadata[CHAT_METADATA_KEY] === staged) {
+        if (hadPrevious) metadata[CHAT_METADATA_KEY] = previous;
+        else delete metadata[CHAT_METADATA_KEY];
+        if (resumePending && isCurrent() && !pendingMetadataSave) scheduleMetadataSave(context, 250);
+      }
+      throw err;
+    }
+    return metadata[CHAT_METADATA_KEY] === staged ? normalized : null;
+  });
 }
 
 export function parseFollowerDelta(deltaText) {
@@ -5179,6 +5235,55 @@ export function buildPhoneDataExportPayload({ chatState, charName = '', userName
   };
 }
 
+const BACKUP_PRIMARY_LISTS = {
+  weibo: ['posts', 'hotSearches'],
+  imessage: ['contacts'],
+  forum: ['posts'],
+  facebook: ['posts', 'stories', 'people'],
+  live: ['rooms', 'scenes', 'comments'],
+  x: ['posts'],
+  wechat: ['moments'],
+  contacts: ['items'],
+  ai: ['threads'],
+  notes: ['items'],
+  photos: ['items'],
+};
+
+// Validate the original shape before normalization can turn unrelated data into an empty chat.
+function hasBackupRecords(apps) {
+  if (!isPlainObject(apps)) return false;
+  let recognized = false;
+  for (const [id, fields] of Object.entries(BACKUP_PRIMARY_LISTS)) {
+    if (!Object.hasOwn(apps, id)) continue;
+    const app = apps[id];
+    if (!isPlainObject(app) || !fields.some((key) => Object.hasOwn(app, key))) return false;
+    for (const key of fields) {
+      if (!Object.hasOwn(app, key)) continue;
+      const allowLegacyStringRow = id === 'weibo' && key === 'hotSearches';
+      if (
+        !Array.isArray(app[key])
+        || !app[key].every((row) =>
+          (isPlainObject(row) && Object.keys(row).length > 0)
+          || (allowLegacyStringRow && typeof row === 'string' && row.trim().length > 0)
+        )
+      ) {
+        return false;
+      }
+    }
+    recognized = true;
+  }
+  for (const thread of apps.ai?.threads ?? []) {
+    if ('messages' in thread && (!Array.isArray(thread.messages) || !thread.messages.every(isPlainObject))) {
+      return false;
+    }
+  }
+  for (const contact of apps.imessage?.contacts ?? []) {
+    if (!(typeof contact.name === 'string' && contact.name.trim()) && !Array.isArray(contact.members)) return false;
+    if ('messages' in contact && (!Array.isArray(contact.messages) || !contact.messages.every(isPlainObject))) return false;
+  }
+  return recognized;
+}
+
 export function parsePhoneDataImportPayload(jsonText) {
   const INVALID_ERR = '这不是有效的小手机数据备份 JSON 文件';
   if (typeof jsonText !== 'string' || !jsonText.trim()) {
@@ -5196,17 +5301,19 @@ export function parsePhoneDataImportPayload(jsonText) {
     return { ok: false, error: INVALID_ERR };
   }
 
-  let candidate = null;
-  if (parsed.format === PHONE_DATA_EXPORT_FORMAT) {
-    candidate = isPlainObject(parsed.chatState) ? parsed.chatState : null;
-  } else if (isPlainObject(parsed.chatState) && isPlainObject(parsed.chatState.apps)) {
-    candidate = parsed.chatState;
-  } else if (isPlainObject(parsed.apps)) {
-    candidate = parsed;
+  const formal = Object.hasOwn(parsed, 'format');
+  if (formal && parsed.format !== PHONE_DATA_EXPORT_FORMAT) {
+    return { ok: false, error: '备份格式不匹配，已保留当前聊天。' };
   }
-
-  if (!isPlainObject(candidate) || !isPlainObject(candidate.apps)) {
+  const candidate = formal || Object.hasOwn(parsed, 'chatState') ? parsed.chatState : parsed;
+  if (!isPlainObject(candidate) || (candidate !== parsed && 'format' in candidate)
+      || !hasBackupRecords(candidate.apps)) {
     return { ok: false, error: INVALID_ERR };
+  }
+  const isSupportedSchemaVer = (v) => Number.isInteger(v) && v >= 1 && v <= SCHEMA_VERSION;
+  if (((formal || 'schemaVersion' in parsed) && !isSupportedSchemaVer(parsed.schemaVersion))
+      || ('schemaVersion' in candidate && !isSupportedSchemaVer(candidate.schemaVersion))) {
+    return { ok: false, error: '不支持此备份版本，已保留当前聊天。' };
   }
 
   const rawMeta = isPlainObject(parsed.meta) ? parsed.meta : {};
@@ -5218,6 +5325,24 @@ export function parsePhoneDataImportPayload(jsonText) {
   };
 
   const state = normalizeChatState(candidate);
+  // Reject only when the backup contained primary records, yet normalization discarded every single primary record
+  // (never reject whole backups just because auxiliary index arrays like `facebook.feedIds` or `notes.selectedDeltaApps`
+  // or one invalid `blob:` photo entry were sanitized away while valid posts/messages survived).
+  let rawPrimaryTotal = 0;
+  let restoredPrimaryTotal = 0;
+  for (const [id, fields] of Object.entries(BACKUP_PRIMARY_LISTS)) {
+    const rawApp = isPlainObject(candidate.apps?.[id]) ? candidate.apps[id] : null;
+    const normApp = state.apps?.[id];
+    if (!rawApp || !normApp) continue;
+    for (const key of fields) {
+      if (Array.isArray(rawApp[key])) rawPrimaryTotal += rawApp[key].length;
+      if (Array.isArray(normApp[key])) restoredPrimaryTotal += normApp[key].length;
+    }
+  }
+  const restoredAvatarCount = isPlainObject(state.avatars) ? Object.keys(state.avatars).length : 0;
+  if (rawPrimaryTotal > 0 && restoredPrimaryTotal === 0 && restoredAvatarCount === 0) {
+    return { ok: false, error: INVALID_ERR };
+  }
   return {
     ok: true,
     state,
